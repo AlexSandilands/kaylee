@@ -1,26 +1,48 @@
 [Unit]
 Description=Claude Code Remote Control (%i) in tmux -L kaylee, session claude-rc-%i
 Documentation=file://%h/Projects/kaylee/README.md
-# Stop retrying if it fails 5 times in 5 minutes (e.g. signed out); see deploy/check.sh.
-StartLimitIntervalSec=300
+# Two layers of restart. deploy/bin/rc-run.sh (in the tmux pane) relaunches claude
+# itself, backing off after short runs; it exits non-zero after 5 short runs in a row,
+# or at once when claude is definitely signed out. That ends the tmux session, which
+# fails this unit, and Restart= below starts it again. After 5 failed starts within an
+# hour systemd gives up and the unit stays failed until
+#   systemctl --user reset-failed claude-rc@%i && systemctl --user start claude-rc@%i
+# (One failed start takes 4-9 minutes with rc-run.sh's defaults, hence the long interval.)
+StartLimitIntervalSec=3600
 StartLimitBurst=5
 
 [Service]
 Type=simple
+# install.sh writes a drop-in overriding KAYLEE_REPO when the repo lives elsewhere.
 Environment=KAYLEE_REPO=%h/Projects/kaylee
-# Claude Code is installed at ~/.local/bin/claude on this machine.
+# Claude Code is installed at ~/.local/bin/claude on this machine. This PATH is
+# deliberately minimal; extend it (or add SSH_AUTH_SOCK etc.) in
+# deploy/rc/<instance>.local.env or a unit drop-in — see README.md.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Where rc-run.sh records claude's PID for rc-reap.sh.
+Environment=RC_RUN_DIR=%t
 
-# Clear a stale session of ours (if any), then start rc-run.sh in a fresh one.
+# Fail with a clear journal line if the repo (or the script) is not where we expect.
+ExecStartPre=/usr/bin/test -x ${KAYLEE_REPO}/deploy/bin/rc-run.sh
+# Clear a stale session of ours (if any) and any claude it left behind, then start
+# rc-run.sh in a fresh session.
 ExecStartPre=-/usr/bin/tmux -L kaylee kill-session -t =claude-rc-%i
-ExecStartPre=/usr/bin/tmux -L kaylee new-session -d -s claude-rc-%i -x 200 -y 50 -e PATH=${PATH} ${KAYLEE_REPO}/deploy/bin/rc-run.sh %i
+ExecStartPre=-/bin/bash ${KAYLEE_REPO}/deploy/bin/rc-reap.sh %i
+ExecStartPre=/usr/bin/tmux -L kaylee new-session -d -s claude-rc-%i -x 200 -y 50 -e PATH=${PATH} -e RC_RUN_DIR=${RC_RUN_DIR} ${KAYLEE_REPO}/deploy/bin/rc-run.sh %i
+# The server may have loaded a ~/.tmux.conf with remain-on-exit on; then a dead
+# rc-run.sh would keep the session alive and this unit would never restart.
+ExecStartPre=-/usr/bin/tmux -L kaylee set-option -w -t =claude-rc-%i: remain-on-exit off
 
-# Main process: watch our tmux session. rc-run.sh restarts claude itself;
-# if the session itself goes away unexpectedly, exit 1 so Restart= kicks in.
-ExecStart=/bin/sh -c 'while /usr/bin/tmux -L kaylee has-session -t =claude-rc-%i 2>/dev/null; do sleep 10; done; echo "tmux session claude-rc-%i is gone" >&2; exit 1'
+# Main process: watch our tmux session; if it goes away, exit 1 so Restart= kicks in.
+# ($$ is a literal $ for the shell; the instance name is passed as $1.)
+ExecStart=/bin/sh -c 'stop() { kill "$$!" 2>/dev/null; exit 0; }; trap stop TERM INT; while /usr/bin/tmux -L kaylee has-session -t "=claude-rc-$$1" 2>/dev/null; do sleep 10 & wait "$$!"; done; echo "tmux session claude-rc-$$1 is gone" >&2; exit 1' _ %i
 
-# Kill only our own session, never the tmux server (other instances share the socket).
+# Kill only our own session, never the tmux server (other sessions share the socket).
+# The pane runs outside this unit's cgroup, so systemd cannot kill what is in it:
+# rc-run.sh stops claude when the session hangs up, and rc-reap.sh then kills the
+# recorded claude PID if it is still alive after a few seconds.
 ExecStop=-/usr/bin/tmux -L kaylee kill-session -t =claude-rc-%i
+ExecStopPost=-/bin/bash ${KAYLEE_REPO}/deploy/bin/rc-reap.sh %i
 KillMode=process
 
 Restart=on-failure
