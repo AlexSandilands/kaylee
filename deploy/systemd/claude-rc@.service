@@ -1,0 +1,30 @@
+[Unit]
+Description=Claude Code Remote Control (%i) in tmux -L kaylee, session claude-rc-%i
+Documentation=file://%h/Projects/kaylee/README.md
+# Stop retrying if it fails 5 times in 5 minutes (e.g. signed out); see deploy/check.sh.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Environment=KAYLEE_REPO=%h/Projects/kaylee
+# Claude Code is installed at ~/.local/bin/claude on this machine.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+# Clear a stale session of ours (if any), then start rc-run.sh in a fresh one.
+ExecStartPre=-/usr/bin/tmux -L kaylee kill-session -t =claude-rc-%i
+ExecStartPre=/usr/bin/tmux -L kaylee new-session -d -s claude-rc-%i -x 200 -y 50 -e PATH=${PATH} ${KAYLEE_REPO}/deploy/bin/rc-run.sh %i
+
+# Main process: watch our tmux session. rc-run.sh restarts claude itself;
+# if the session itself goes away unexpectedly, exit 1 so Restart= kicks in.
+ExecStart=/bin/sh -c 'while /usr/bin/tmux -L kaylee has-session -t =claude-rc-%i 2>/dev/null; do sleep 10; done; echo "tmux session claude-rc-%i is gone" >&2; exit 1'
+
+# Kill only our own session, never the tmux server (other instances share the socket).
+ExecStop=-/usr/bin/tmux -L kaylee kill-session -t =claude-rc-%i
+KillMode=process
+
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

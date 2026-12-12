@@ -1,0 +1,10 @@
+# Local overrides and secrets
+*.local.env
+secrets/
+*.secret
+*.key
+.env
+
+# Logs
+logs/
+*.log
