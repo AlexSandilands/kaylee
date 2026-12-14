@@ -460,16 +460,17 @@ The server runs the installed program, not this folder. After a change: steps B2
 All tools got new names that start with `kaylee_`: `start_t3_thread` became `kaylee_t3_start_thread`, for example. The old names
 can no longer be called. When you update from a version with the old names:
 
-1. Where Claude Code has rules for the old names (step G2), add the new names first. Rules go by name, so the old ones
-   no longer ask or block.
+1. First pause the scheduled tasks in Claude that use the connector, such as mail triage. Where Claude Code has rules for the
+   old names (step G2), add the new names. Rules go by name, so the old ones no longer ask or block.
 2. Install the server and the script together: steps B2 to B5, then the restart. With only one of them new, a switch can
    look off in the script and be on in the server. Also end open `claude-mail.sh` sessions, as each runs its own server.
 3. Reconnect the connector in Claude, and **set the three start tools to "Always ask" again** (step E2). That setting goes by
    name too, and Kaylee cannot carry it over. Do this before you use the connector.
-4. For scheduled tasks such as mail triage, check again that they do not have the start tools (step E5).
+4. Check again that the scheduled tasks do not have the start tools (step E5), and only then let them run.
 
 Tools that were switched off with `kaylee tool off` stay off. `kaylee check` lists them by their new names. If you
-go back to the older version, it does not know the new names: switch those tools off again with its own script.
+go back to the older version, it does not know the new names: install its script, switch those tools off again with it, and
+only then install and restart its server.
 
 ## Not tested
 

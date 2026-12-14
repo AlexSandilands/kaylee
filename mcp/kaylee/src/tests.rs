@@ -558,6 +558,17 @@ async fn a_tool_is_off_for_every_client_until_it_is_on_again() {
     assert!(switch("on", "kaylee_mail_list").contains("now on"));
     assert_eq!(names().await.len(), 4);
 
+    // There too, the name a tool had before counts in the file, and cannot be called.
+    let file = kaylee.projects.list.with_file_name("disabled-tools");
+    let before = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{before}read_mail\n")).unwrap();
+    assert_eq!(names().await, ["kaylee_mail_list", "kaylee_mail_list_mailboxes", "kaylee_mail_search"]);
+    let refused = client.call_tool(CallToolRequestParams::new("kaylee_mail_read")).await.unwrap();
+    assert!(serde_json::to_string(&refused).unwrap().contains("switched this tool off"));
+    assert!(switch("on", "kaylee_mail_read").contains("now on"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    assert!(client.call_tool(CallToolRequestParams::new("read_mail")).await.is_err());
+
     assert!(switch("on", "kaylee_t3_start_thread").contains("now on"));
     assert!(switch("on", "kaylee_t3_start_thread").contains("already on"));
     assert_eq!(kaylee.tools().await, all);
