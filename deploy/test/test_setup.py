@@ -52,7 +52,9 @@ case "$name $*" in
         [[ ! -e $FAKE/t3-refuses ]] || exit 1
         touch "$FAKE/t3-login"
         echo '{"token": "x", "expires_at": 99999999999}' >"$HOME/.config/kaylee/t3-token" ;;
-    "kaylee-server projects") echo "approved   garden  /home/me/garden" ;;
+    "kaylee-server projects")
+        [[ -e $FAKE/no-projects ]] || echo "approved   garden  /home/me/garden"
+        echo "machine    box  id-1, all projects  (sudo /usr/bin/kaylee approve-machine box id-1 scratch)" ;;
     "systemctl "*)
         shift # --user
         verb=$1; shift
@@ -329,6 +331,13 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.calls("sudo"), [])
         self.assertNotIn("t3 service install", self.calls())
         self.assertIn("systemctl --user start kaylee-mcp.service", self.calls())
+
+    def test_mcp_says_when_no_project_is_approved(self):
+        hint = "No project is approved yet"
+        self.assertNotIn(hint, self.run_script("setup mcp", [*MCP_ANSWERS, *["y"] * 7]))
+        # An approved machine is not a project.
+        self.set("no-projects", "")
+        self.assertIn(hint, self.run_script("setup mcp", ["y"] * 7))
 
     def test_mcp_does_not_start_when_a_check_fails(self):
         self.set("check-fails", "")

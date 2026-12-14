@@ -3,8 +3,9 @@
 Lets Claude Duet, and Claude on your own devices, start, message and check T3 threads and Aboard tasks on your
 Linux machine, and optionally read your mail. It is written in Rust, in [mcp/kaylee](../mcp/kaylee).
 
-This is a general guide for one owner and one machine, called "the host" here. It does not record how any
-particular installation is set up. The tests use fakes only, see [Not tested](#not-tested).
+This is a general guide for one owner and one machine, called "the host" here. Through T3, Kaylee can also start agents on
+[other machines](#other-machines) that you approve. The guide does not record how any particular installation is set up.
+The tests use fakes only, see [Not tested](#not-tested).
 
 It speaks [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog), the current version, and the
 older ones back to 2024-11-05, through the official Rust library. The tests in the repo cover
@@ -25,12 +26,12 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 
 | File in `mcp/kaylee/src` | Job |
 | - | - |
-| [`kaylee`](../mcp/kaylee/kaylee), one folder up | `sudo /usr/bin/kaylee approve` and `… tool`: the only code that runs as root. Passes other commands on |
+| [`kaylee`](../mcp/kaylee/kaylee), one folder up | `sudo /usr/bin/kaylee approve`, `… approve-machine` and `… tool`: the only code that runs as root. Passes other commands on |
 | `main.rs` | The other commands of the server: `serve`, `mail`, `check`, `projects`, `t3-login`, `version` |
 | `config.rs` | Settings, see [example.env](../mcp/kaylee/example.env) |
 | `http.rs`, `auth.rs` | The public side: origin and token checks, limits, sign-in metadata |
 | `tools.rs` | Every tool Claude can see, the start limit, the log |
-| `projects.rs` | The approved list, and requests |
+| `projects.rs` | The approved projects and machines, and requests |
 | `switches.rs` | The tools that are switched off |
 | `t3/` | `mod.rs` has the thread tools, and decides which threads Kaylee may see; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
 | `aboard.rs` | Aboard |
@@ -52,7 +53,7 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 | `kaylee_aboard_create_task` | Creates a task with a plan; `run=true` also lets Autopilot start it |
 | `kaylee_aboard_run_task` | Lets Autopilot start a task that is in Planned |
 | `kaylee_aboard_list_tasks`, `kaylee_aboard_get_task` | Status, plan, pull request, how a run went |
-| `kaylee_projects_list`, `kaylee_projects_request` | Approved and requested projects; leaves a request for the owner |
+| `kaylee_projects_list`, `kaylee_projects_request` | Approved and requested projects, and the other machines with theirs; leaves a request for the owner |
 | `kaylee_mail_list_mailboxes`, `kaylee_mail_list`, `kaylee_mail_search`, `kaylee_mail_read` | Read-only mail, once it is set up |
 
 - **Names.** Every tool is called `kaylee_<area>_<action>`, in lowercase with underscores, so that it is clear whose it
@@ -62,6 +63,8 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
   `t3` command, as Kaylee's are. Of the threads without a project, she never shows or touches the ones that you opened in
   the app, their forks and subagents, or those that came from another machine. A separate thread that an agent in one of
   them starts does show. See [T3](#t3).
+- **Which machine.** The host, unless a call to start, list or search threads or to list models has `machine`, the name of another
+  machine that you [approved](#other-machines). Claude is told to give one only when you name it.
 - **The acting tools** are `kaylee_t3_start_thread`, `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`,
   `kaylee_t3_stop_thread`, `kaylee_t3_settle_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. All
   but stopping and settling can set an agent to work.
@@ -74,7 +77,7 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 - **Aboard projects** are matched by folder, not by name. Titles on the board can have line breaks and so
   imitate another task; Kaylee refuses a task whose text is not clear about its project. Aboard itself
   refuses to change a task that another of its machines holds, and Kaylee passes that on.
-- **Limits.** Each counts the last hour. To change one, set it in `~/.config/kaylee/kaylee.env` and run
+- **Limits.** Each counts the last hour, on all machines together. To change one, set it in `~/.config/kaylee/kaylee.env` and run
   `kaylee restart mcp`; `0` allows none. A refusal names the setting and says when the limit frees up.
 
   | Setting | Default | Counts |
@@ -227,8 +230,8 @@ about once a month.
 - **A new sign-in works at once**, without a restart, and ends the one before.
 - **It needs Full access.** T3 refuses to message, stop or settle a thread that may do more than the client that asks.
 - **The file** is `~/.config/kaylee/t3-token`, which only your user can read. It allows everything T3's MCP server offers, also
-  changing projects and settings. Kaylee calls only the eleven T3 tools that `client.rs` names. To end the sign-in, revoke
-  Kaylee in T3 under Settings > Sharing & access, and delete the file.
+  changing projects and settings. Kaylee calls only the twelve T3 tools that `client.rs` names. One of those, which lists the linked
+  machines, may be missing. To end the sign-in, revoke Kaylee in T3 under Settings > Sharing & access, and delete the file.
 
 ### What a thread may do
 
@@ -260,6 +263,66 @@ use `sudo`, but that is only text.
 
 Checked against the source of T3 Code 0.1.16-nightly.20261211.6081. Kaylee finds the threads outside any project by the folder
 `~/.t3/scratch`, so a T3 with its data elsewhere shows none.
+
+## Other machines
+
+T3 on the host can be [linked](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md#link-another-environment) to
+T3 on another machine, and passes Kaylee's calls on to it. So one connector is enough, and the other machine needs no Kaylee, no
+public address and no monthly sign-in. Aboard, mail and requests for projects stay on the host.
+
+**What you allow with this:** whoever can use the connector can then also start agents on that machine, in **every project that T3
+has there**, also in ones that are added later. An agent there runs as the user of T3 on that machine, and can reach all that this
+user can. See [Risks](#risks).
+
+### Linking and approving
+
+Two steps, and both are yours. No tool of Kaylee links a machine or approves one.
+
+1. **Link it in T3**, on the host: Settings > Environments > Linked environments > Link. One way is enough, from the host to the other
+   machine. Choose the link's access:
+
+   | Access | What Kaylee can do there |
+   | - | - |
+   | Full access | Start threads in the mode that the project has there. Message, stop and settle **every** thread in the projects there |
+   | Auto | Start threads, at most in Auto. Change only threads that came through this link |
+   | Auto-accept edits, or Supervised | The same, at most in that mode. Starts with `worktree=false` and outside a project are refused, as they need Auto |
+   | Read only | Only list, search and read threads. She cannot start, message, stop or settle any |
+
+   Reading is not limited: with any access, she can read all threads in the projects there. Below Full access, T3 also skips the
+   setup scripts of the projects.
+2. **Approve it**, on the host. `kaylee projects` shows each linked machine with its T3 id and the command:
+
+   ```sh
+   sudo /usr/bin/kaylee approve-machine bridge T3-ID
+   ```
+
+   It says what you allow and asks you to type the name. You can choose another name than T3 has. The server picks it up by itself.
+   `kaylee check` then shows whether the machine answers, the link's access, and how many days it has left. A problem there is a
+   `note`, not a failure, as the host works without it.
+
+Threads outside any project need an approval of their own: the same command with `scratch` at the end, at once or later. Until then,
+Kaylee neither starts nor shows any there.
+
+Approvals are in `/etc/kaylee/machines`, one `NAME T3-ID` or `NAME T3-ID scratch` per line. The file belongs to root and is
+checked like the list of projects. The id counts, not the name, so another machine that calls itself `bridge` gets nothing. If the
+file is damaged, the host itself goes on working. Never approve the host's own id: that would open all its projects, also the ones you
+did not approve. `kaylee projects` does not offer it.
+
+**To take a machine off**, delete its line with `/usr/bin/sudoedit /etc/kaylee/machines`. That works at once for new calls, but does not
+stop agents that are running there. Removing the link in T3 stops Kaylee too, and everything else that uses the link.
+
+### Using one
+
+- **Ask for it by name:** "start a thread on bridge". `kaylee_projects_list` shows the approved machines, whether they answer, and
+  their projects.
+- **Projects there** go by the last part of their folder, not by their title in T3. If two have the same name, neither can be used until
+  you rename a folder or take one out of T3. A project in a folder called `scratch` is left out. For a worktree, a project needs a
+  branch called `main`, as on the host.
+- **Thread ids** start with the machine's name, as in `bridge/…`, so that messages and stops go to the right one. If you
+  approve the machine under another name, ids from before no longer work.
+- **If it does not work,** the answer says why: the machine does not answer, is not linked, its link has expired, the link does not
+  allow it, or links are switched off in T3. Kaylee never falls back to the host.
+- **Links expire** after 30 days without use. Then link the machine again in T3. The approval stays.
 
 ## Mail
 
@@ -293,7 +356,8 @@ them off, [switch off each of the four](#switching-a-tool-off), which works at o
 ## Risks
 
 **A started agent has a shell, as your user.** Whoever controls the prompt can in effect do anything that you
-can, and read what you can read. The project list limits where an agent starts, not what it can reach.
+can, and read what you can read. The project list limits where an agent starts, not what it can reach. The same goes for every
+other machine that you approve.
 Nothing in Kaylee can prevent that, so treat being able to start an agent as full access to your account.
 
 | Risk | What limits it | What remains |
@@ -305,6 +369,7 @@ Nothing in Kaylee can prevent that, so treat being able to start an agent as ful
 | A stolen token | It lasts five minutes | Renewal has [no end date](https://workos.com/docs/authkit/mcp#token-and-authorization-lifetimes), until revoked |
 | An agent without a worktree damages your uncommitted work, or the host | It is told to look first and to leave alone what is not its own. T3's Auto mode asks about risky steps | Auto decides by itself what is risky. Worktrees are the default for projects; switch off `kaylee_t3_start_scratch_thread` if you do not need it |
 | Someone reads the file with Kaylee's T3 sign-in | Only your user can read it, T3 listens on the host only, and it ends after 30 days | Full use of T3. Any program of yours could read it, but it could also use T3's own files |
+| An approved [other machine](#other-machines) gives whoever controls the connector a shell there too | Only you can link and approve one, with sudo on the host. The link's access in T3 limits the mode, and below Full access also which threads can be changed | Every project T3 has there, also later ones, and all that its user can reach. Whoever can add a project to T3 there adds it for Kaylee too |
 | Work reaches main unseen | No auto-merge; threads are told not to push or merge unless the request asks for it | Telling is not a lock. Branch protection is |
 | An agent plants code that root then runs | Root only runs a short script from the signed package, never the compiled server. It is not built on your machine | Whoever has your GitHub login can publish a release ([more](releases.md#what-you-trust)). Your own shell can have been changed, see step B |
 
@@ -418,7 +483,7 @@ first, and runs only after a yes. You can also do them by hand.
    `t3 auth pairing create` on the host makes one. Choose **Full access** and approve. The browser then shows a page that cannot
    be reached: paste its whole address into the terminal within a minute. By hand, also every month: `kaylee t3-login`, or, if
    you changed `KAYLEE_T3_URL`, `(set -a; . ~/.config/kaylee/kaylee.env; kaylee t3-login)`.
-7. `kaylee check`, with the settings from the file. Every line should say `ok`. If not, it stops here. By hand:
+7. `kaylee check`, with the settings from the file. No line should say `FAILED`. If one does, it stops here. By hand:
    `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`
 8. `systemctl --user enable --now kaylee-mcp`
 9. **[sudo]** The first command of step D.
@@ -433,6 +498,8 @@ place of `$USER`.
 
 This is yours to do, so setup only reminds you. If you want to read the script that runs as root there before its first
 use: `/usr/bin/less /usr/bin/kaylee`.
+
+To let agents start on another machine too, see [Other machines](#other-machines).
 
 ### D. Funnel
 
@@ -573,6 +640,8 @@ The automated tests use fakes, so they do not cover the real services: Tailscale
 systemd, `sudo` and Proton's mail app. Check each in your own setup with the steps above.
 With T3 Code 0.1.16-nightly.20261211.6081, `kaylee t3-login` and `kaylee check` were tried by hand on a separate, empty T3
 server. Starting, messaging and stopping a real thread through Kaylee was not.
+Of [other machines](#other-machines), only `kaylee projects` was tried with a real link, and it listed the machine. Everything else
+about them comes from T3's source and from tests with a fake T3: no thread was started on one yet.
 WorkOS does not document whether it accepts the changing port that Claude Code signs in on. If it refuses,
 step G fails at the sign-in, and Claude Duet is not affected. `kaylee claude-mail` was checked with a fake server and a
 throwaway Claude Code folder with a made-up sign-in and a fake Claude API: only the mail server's tools were left, they

@@ -44,7 +44,12 @@ When a thread asks a question, show it to the owner and send their answer, not o
 result has a sign_in_warning, tell the owner.
 
 Only approved projects can be used. kaylee_projects_request asks for another one; the owner approves it on \
-the host, and nothing you can do here approves it.";
+the host, and nothing you can do here approves it.
+
+The owner may have approved other machines too; kaylee_projects_list names them. Everything happens on the host \
+unless you give a machine, so give one only when the owner names it, and say in your answer where a thread \
+runs. An agent there has full access to that machine. If it does not answer, tell the owner. Do not use \
+the host or another machine instead.";
 
 const MAIL: &str = "\
 Mail: read-only access to the owner's Proton mailbox. Nothing here can send, delete, move or mark \
@@ -202,7 +207,9 @@ pub struct ProjectName {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct NewThread {
-    /// Name of an approved project
+    /// Another machine, by its name from kaylee_projects_list. Only if the owner named it; left out, it is the host
+    machine: Option<String>,
+    /// Name of an approved project, or with machine, of a project there
     project_name: String,
     /// Short title, 1 to 120 characters
     title: String,
@@ -217,6 +224,8 @@ pub struct NewThread {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct NewScratchThread {
+    /// Another machine, by its name from kaylee_projects_list. Only if the owner named it; left out, it is the host
+    machine: Option<String>,
     /// Short title, 1 to 120 characters
     title: String,
     /// The whole request, at most 20,000 characters. The agent sees nothing else
@@ -227,19 +236,22 @@ pub struct NewScratchThread {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ThreadsOf {
-    /// Name of an approved project. If left out: threads outside any project that were started through Kaylee
+    /// Another machine, by its name from kaylee_projects_list. Only if the owner named it; left out, it is the host
+    machine: Option<String>,
+    /// Name of an approved project, or with machine, of a project there. If left out: threads outside any project
+    /// that were started through Kaylee
     project_name: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ThreadId {
-    /// thread_id from kaylee_t3_start_thread or kaylee_t3_list_threads
+    /// thread_id from kaylee_t3_start_thread or kaylee_t3_list_threads, whole: it also says which machine
     thread_id: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct Message {
-    /// thread_id from kaylee_t3_start_thread or kaylee_t3_list_threads
+    /// thread_id from kaylee_t3_start_thread or kaylee_t3_list_threads, whole: it also says which machine
     thread_id: String,
     /// A follow-up, or the answer if the thread asks one question: an option's label, or the owner's own
     /// words. At most 20,000 characters
@@ -252,7 +264,7 @@ pub struct Message {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct Settle {
-    /// thread_id from kaylee_t3_start_thread or kaylee_t3_list_threads
+    /// thread_id from kaylee_t3_start_thread or kaylee_t3_list_threads, whole: it also says which machine
     thread_id: String,
     /// True, the default, to settle it; false to undo that
     settled: Option<bool>,
@@ -260,10 +272,19 @@ pub struct Settle {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ThreadSearch {
+    /// Another machine, by its name from kaylee_projects_list. Only if the owner named it; left out, it is the host
+    machine: Option<String>,
     /// Words from the title or the messages, 2 to 200 characters
     query: String,
-    /// Name of an approved project; all that Kaylee may see if left out
+    /// Name of an approved project, or with machine, of a project there; all that Kaylee may see on that one
+    /// machine if left out
     project_name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ModelsOf {
+    /// Another machine, by its name from kaylee_projects_list. Only if the owner named it; left out, it is the host
+    machine: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -290,8 +311,8 @@ pub struct TaskNumber {
 // Starting an agent counts as destructive, since an agent with a shell can do anything.
 #[tool_router(router = work_tools)]
 impl Kaylee {
-    /// Start a coding agent on the host, in a new branch and worktree of one project. Returns its id
-    /// at once, without waiting for the work. The agent has a shell. The result says which provider,
+    /// Start a coding agent on the host, or on the given machine, in a new branch and worktree of one project.
+    /// Returns its id at once, without waiting for the work. The agent has a shell. The result says which provider,
     /// model, effort and permission mode it runs with.
     #[tool(annotations(
         read_only_hint = false,
@@ -302,16 +323,16 @@ impl Kaylee {
     async fn kaylee_t3_start_thread(&self, Parameters(new): Parameters<NewThread>) -> Answer {
         let start = self.t3(async {
             let work = self.work()?;
-            let project = work.projects.find(&new.project_name)?;
-            let place =
-                if new.worktree.unwrap_or(true) { Place::Worktree(&project) } else { Place::Checkout(&project) };
-            work.t3.start(place, &new.title, &new.prompt, &new.wanted, || work.starts.take()).await
+            let project = &new.project_name;
+            let place = if new.worktree.unwrap_or(true) { Place::Worktree(project) } else { Place::Checkout(project) };
+            let machine = new.machine.as_deref();
+            work.t3.start(machine, place, &new.title, &new.prompt, &new.wanted, || work.starts.take()).await
         });
         answer("kaylee_t3_start_thread", start).await
     }
 
-    /// Start an agent on the host for a general job outside any project, such as checking a system
-    /// setting or what is running. It has a shell as the owner's user, and asks only about risky steps.
+    /// Start an agent on the host, or on the given machine, for a general job outside any project, such as
+    /// checking a system setting or what is running. It has a shell as the owner's user, and asks only about risky steps.
     /// For work on a project, use kaylee_t3_start_thread. Returns the id at once.
     #[tool(annotations(
         read_only_hint = false,
@@ -322,7 +343,8 @@ impl Kaylee {
     async fn kaylee_t3_start_scratch_thread(&self, Parameters(new): Parameters<NewScratchThread>) -> Answer {
         let start = self.t3(async {
             let work = self.work()?;
-            work.t3.start(Place::Nowhere, &new.title, &new.prompt, &new.wanted, || work.starts.take()).await
+            let machine = new.machine.as_deref();
+            work.t3.start(machine, Place::Nowhere, &new.title, &new.prompt, &new.wanted, || work.starts.take()).await
         });
         answer("kaylee_t3_start_scratch_thread", start).await
     }
@@ -370,7 +392,7 @@ impl Kaylee {
     /// List the 20 newest threads of a project, or of those outside any project: id, title and status.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn kaylee_t3_list_threads(&self, Parameters(of): Parameters<ThreadsOf>) -> Answer {
-        let list = self.t3(async { self.work()?.t3.list(of.project_name.as_deref()).await });
+        let list = self.t3(async { self.work()?.t3.list(of.machine.as_deref(), of.project_name.as_deref()).await });
         answer("kaylee_t3_list_threads", list).await
     }
 
@@ -385,14 +407,18 @@ impl Kaylee {
     /// Find threads by words in their title or messages. Not exhaustive.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn kaylee_t3_search_threads(&self, Parameters(search): Parameters<ThreadSearch>) -> Answer {
-        let found = self.t3(async { self.work()?.t3.search(&search.query, search.project_name.as_deref()).await });
+        let found = self.t3(async {
+            let (machine, project) = (search.machine.as_deref(), search.project_name.as_deref());
+            self.work()?.t3.search(machine, &search.query, project).await
+        });
         answer("kaylee_t3_search_threads", found).await
     }
 
     /// List the providers, models and effort levels a thread can be started with, and the defaults.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
-    async fn kaylee_t3_list_models(&self) -> Answer {
-        answer("kaylee_t3_list_models", self.t3(async { self.work()?.t3.models().await })).await
+    async fn kaylee_t3_list_models(&self, Parameters(of): Parameters<ModelsOf>) -> Answer {
+        let models = self.t3(async { self.work()?.t3.models(of.machine.as_deref()).await });
+        answer("kaylee_t3_list_models", models).await
     }
 
     /// Create a planned task on the Aboard board, and with run=true let Autopilot start it. Never
@@ -458,13 +484,20 @@ impl Kaylee {
         answer("kaylee_aboard_get_task", async { self.work()?.aboard.get(&task.task).await }).await
     }
 
-    /// List the approved projects, and the requested ones that wait for the owner.
+    /// List the approved projects on the host, and the requested ones that wait for the owner. If the owner
+    /// approved other machines too: their names, whether they answer, and the projects there.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn kaylee_projects_list(&self) -> Answer {
         answer("kaylee_projects_list", async {
-            let projects = &self.work()?.projects;
+            let Work { projects, t3, .. } = self.work()?;
             let approved: Vec<_> = projects.approved()?.into_iter().map(|project| project.name).collect();
-            Ok(serde_json::json!({ "approved": approved, "requested": projects.requested() }))
+            let mut list = serde_json::json!({ "approved": approved, "requested": projects.requested() });
+            match t3.machines().await {
+                Ok(machines) if machines.is_empty() => {}
+                Ok(machines) => list["other_machines"] = serde_json::json!(machines),
+                Err(Refusal(why)) => list["other_machines_problem"] = why.into(),
+            }
+            Ok(list)
         })
         .await
     }

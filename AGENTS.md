@@ -23,12 +23,14 @@ Repo for the always-on Claude Code ("Kaylee") setup on the owner's Linux machine
   the installer). A new job goes in the `needs` of `check`, the only required check. Give CI no path filters: a required
   check that never reports blocks the PR.
 - Kaylee's MCP server (`mcp/kaylee`, Rust; `docs/kaylee-mcp.md`) faces the internet and starts agents, so keep it small, and
-  never add a tool that approves projects, switches tools on or off, turns on auto-merge or changes mail.
+  never add a tool that approves projects or machines, links a machine, switches tools on or off, turns on auto-merge or changes mail.
   Name every tool `kaylee_<area>_<action>`, in lowercase with underscores. The areas are `t3`, `aboard`, `projects` and
   `mail`; add a new one here, in the docs and in the test that checks the names. A renamed tool also goes into
   `RENAMED` in `switches.rs` and `OLD_NAMES` in the script, so that one the owner switched off stays off.
   Kaylee's sign-in to T3 allows everything there, so she calls only the T3 tools that `src/t3/client.rs` names, and no caller
-  may choose a thread's permission mode.
+  may choose a thread's permission mode. `t3_environment_link` must never be one of those tools.
+  Other machines: `docs/kaylee-mcp.md`, Other machines. The machine's T3 id comes only from root's `/etc/kaylee/machines`, never
+  from a caller, and every T3 call about a thread or project there must carry it, or it would act on the host.
   If mail is set up, signed-in remote callers can read it.
 - `mcp/kaylee/kaylee` is the only code that runs as root: keep it a short script that the owner can read, and never run the
   compiled server or the shell scripts as root. The package must not get an install script, which pacman would run as root.

@@ -1,9 +1,9 @@
-//! Which projects remote callers may use.
+//! Which projects remote callers may use, and which other machines.
 //!
 //! The approved list belongs to root, so nothing running as the owner's user can add to it. Only
-//! `kaylee approve`, run with sudo, does: a separate script, `mcp/kaylee/kaylee`, which never runs this code. A
-//! remote caller can only leave a request: a small file in a folder of the owner's user. All paths are
-//! fixed here on purpose; no setting or environment variable can move them.
+//! `kaylee approve` and `approve-machine`, run with sudo, do: a separate script, `mcp/kaylee/kaylee`, which
+//! never runs this code. A remote caller can only leave a request: a small file in a folder of the owner's
+//! user. All paths are fixed here on purpose; no setting or environment variable can move them.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -22,6 +22,16 @@ const MAX_REQUESTS: usize = 20;
 pub struct Project {
     pub name: String,
     pub folder: PathBuf,
+}
+
+/// Another machine, whose T3 the one on the host is linked to. Approving it covers every project there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Machine {
+    pub name: String,
+    /// T3's own id for it. A machine that only has the same name is another one.
+    pub id: String,
+    /// Whether threads outside any project may be used there too.
+    pub scratch: bool,
 }
 
 #[derive(Clone)]
@@ -63,6 +73,44 @@ impl Projects {
         };
         check_folder(&project.folder)?;
         Ok(project.clone())
+    }
+
+    /// The approved machines, from a file beside the list. Nothing on the host itself depends on it.
+    pub fn machines(&self) -> Result<Vec<Machine>> {
+        let file = self.list.with_file_name("machines");
+        let text = read_protected(&file, self.list_owner, "the list of approved machines")?.unwrap_or_default();
+        let mut machines: Vec<Machine> = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty() && !line.starts_with('#')) {
+            let (name, id, scratch) = match line.split(' ').collect::<Vec<_>>()[..] {
+                [name, id] if is_name(name) && is_machine_id(id) => (name, id, false),
+                [name, id, "scratch"] if is_name(name) && is_machine_id(id) => (name, id, true),
+                _ => {
+                    return refuse(
+                        "the list of approved machines has a line that is not `name id` or `name id scratch`, so it is \
+                         not used",
+                    );
+                }
+            };
+            if machines.iter().any(|known| known.name.eq_ignore_ascii_case(name) || known.id == id) {
+                return refuse("the list of approved machines has a name or an id twice, so it is not used");
+            }
+            machines.push(Machine { name: name.into(), id: id.into(), scratch });
+        }
+        Ok(machines)
+    }
+
+    /// The approved machine with this name. The refusal is the same for one that T3 knows and one that it does not.
+    pub fn machine(&self, name: &str) -> Result<Machine> {
+        let machines = self.machines()?;
+        if let Some(machine) = machines.iter().find(|known| known.name.eq_ignore_ascii_case(name.trim())) {
+            return Ok(machine.clone());
+        }
+        let names: Vec<_> = machines.iter().map(|known| known.name.as_str()).collect();
+        let names = if names.is_empty() { "none yet".into() } else { names.join(", ") };
+        refuse(format!(
+            "that machine is not approved. Approved: {names}. For the host itself, leave machine out. Only the owner can \
+             approve another one, on the host"
+        ))
     }
 
     /// Leave a request for the owner. `home` is the folder that holds their projects.
@@ -146,7 +194,14 @@ fn check_folder(folder: &Path) -> Result<()> {
     }
 }
 
-fn is_name(name: &str) -> bool {
+/// The script has the same rule.
+pub fn is_machine_id(id: &str) -> bool {
+    id.len() <= 100
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c))
+}
+
+pub fn is_name(name: &str) -> bool {
     name.len() <= 40
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
@@ -205,18 +260,32 @@ except kaylee.Refusal as why:
         run_script(run, &[name, &folder, &etc, &state, &projects.list_owner.to_string(), answer])
     }
 
+    /// `sudo kaylee approve-machine`, on the folders of the test. What it refuses, or nothing.
+    pub fn approve_machine(projects: &Projects, name: &str, id: &str, scratch: bool, answer: &str) -> String {
+        let run = "
+name, id, scratch, etc, root, answer = sys.argv[2:]
+try:
+    kaylee.approve_machine(name, id, scratch == 'true', etc=etc, root=int(root), confirm=lambda *shown: answer == 'yes')
+except kaylee.Refusal as why:
+    print(why)
+";
+        let etc = projects.list.parent().unwrap().to_str().unwrap();
+        run_script(run, &[name, id, &scratch.to_string(), etc, &projects.list_owner.to_string(), answer])
+    }
+
     /// `sudo kaylee tool`, on the folders of the test. What it says or refuses.
     pub fn switch_tool(projects: &Projects, switch: &str, tool: &str) -> String {
         command_line(projects, 0, &["tool", switch, tool])
     }
 
-    /// The script's command line as this user runs it, on the folders of the test. `approve` and the
+    /// The script's command line as this user runs it, on the folders of the test. The approvals and the
     /// server are only named, not run.
     pub fn command_line(projects: &Projects, user: u32, args: &[&str]) -> String {
         let run = "
 etc, root, user, *args = sys.argv[2:]
 kaylee.switch_tool.__kwdefaults__.update(etc=etc, root=int(root))
 kaylee.approve = lambda *args: f'approve{args}'
+kaylee.approve_machine = lambda *args, scratch: f'approve_machine{args} {scratch}'
 os.geteuid = lambda: int(user)
 def execv(*args):
     print('runs', *args)
@@ -413,5 +482,107 @@ loader.exec_module(kaylee)
         fs::rename(&folder, folder.with_extension("old")).unwrap();
         symlink(folder.with_file_name("other"), &folder).unwrap();
         assert!(why(projects.find("kaylee")).contains("is really"));
+    }
+    const BRIDGE: &str = "291830e0-c85c-4b9b-be22-95f586487e55";
+
+    #[test]
+    fn a_machine_is_approved_by_its_id_and_scratch_threads_on_their_own() {
+        let temp = tempfile::tempdir().unwrap();
+        let projects = fake_projects(temp.path(), &["kaylee"]);
+        let file = projects.list.with_file_name("machines");
+        let machine = |scratch| Machine { name: "bridge".into(), id: BRIDGE.into(), scratch };
+        assert!(projects.machines().unwrap().is_empty());
+        assert!(why(projects.machine("bridge")).contains("Approved: none yet"));
+
+        assert!(approve_machine(&projects, "bridge", BRIDGE, false, "no").contains("nothing was changed"));
+        assert!(!file.exists());
+        assert_eq!(approve_machine(&projects, "bridge", BRIDGE, false, "yes"), "");
+        assert_eq!(projects.machine(" Bridge ").unwrap(), machine(false));
+        for other in [BRIDGE, "bridge2", "", "bridge/x"] {
+            assert!(why(projects.machine(other)).contains("not approved. Approved: bridge."), "{other}");
+        }
+
+        // One approval does not become another: not of the same name, and not of the same machine.
+        for (name, id, said) in [
+            ("bridge", BRIDGE, "already approved"),
+            ("BRIDGE", BRIDGE, "take that line out first"),
+            ("bridge", "another-id", "take that line out first"),
+            ("bridge2", BRIDGE, "take that line out first"),
+        ] {
+            assert!(approve_machine(&projects, name, id, false, "yes").contains(said), "{name} {id}");
+        }
+        assert_eq!(projects.machines().unwrap(), [machine(false)]);
+
+        fs::write(&file, format!("# mine\n\nbridge {BRIDGE}\n")).unwrap();
+        assert_eq!(approve_machine(&projects, "laptop", "id:2", true, "yes"), "");
+        assert_eq!(approve_machine(&projects, "bridge", BRIDGE, true, "yes"), "");
+        assert!(approve_machine(&projects, "bridge", BRIDGE, false, "yes").contains("already approved"));
+        assert!(approve_machine(&projects, "bridge", BRIDGE, true, "yes").contains("already approved"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("# mine\n\nlaptop id:2 scratch\nbridge {BRIDGE} scratch\n")
+        );
+        assert_eq!(projects.machine("bridge").unwrap(), machine(true));
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o644);
+        assert!(projects.find("kaylee").is_ok());
+
+        // It asks for the machine's name and nothing else will do.
+        for (typed, same) in [("bridge", "True"), ("yes", "False"), ("", "False")] {
+            let run = "import io
+sys.stdin = io.StringIO(sys.argv[2] + chr(10))
+print(kaylee.ask_machine('bridge', 'id', False))";
+            let shown = run_script(run, &[typed]);
+            assert!(shown.contains("EVERY project") && shown.contains("added later"), "{shown}");
+            assert!(shown.contains("outside any project: not allowed") && shown.trim().ends_with(same), "{shown}");
+        }
+    }
+
+    #[test]
+    fn odd_machines_are_refused_by_the_script_and_the_server() {
+        let temp = tempfile::tempdir().unwrap();
+        let projects = fake_projects(temp.path(), &["kaylee"]);
+        let file = projects.list.with_file_name("machines");
+        for name in ["", "..", "a/b", "a b", "bell\x07", "ünïcode", "new\n", &"x".repeat(41)] {
+            assert!(approve_machine(&projects, name, BRIDGE, false, "yes").contains("a machine name is"), "{name:?}");
+        }
+        for id in ["", "-x", "a b", "a/b", "id\n", "$(id)", &"x".repeat(101)] {
+            assert!(approve_machine(&projects, "bridge", id, false, "yes").contains("not the id of"), "{id:?}");
+            assert!(!is_machine_id(id), "{id:?}");
+        }
+        assert!(!file.exists());
+
+        for odd in ["bridge\n", "bridge  id\n", "bridge id \n", "bridge id all\n", "bridge id scratch x\n", "/ id\n"] {
+            fs::write(&file, odd).unwrap();
+            assert!(why(projects.machines()).contains("is not used"), "{odd:?}");
+            assert!(approve_machine(&projects, "laptop", "id", false, "yes").contains("neither an entry"), "{odd:?}");
+        }
+        for twice in ["bridge id\nBridge id-2\n", "bridge id\nlaptop id\n", "bridge id\nbridge id scratch\n"] {
+            fs::write(&file, twice).unwrap();
+            assert!(why(projects.machine("bridge")).contains("twice"), "{twice:?}");
+        }
+
+        // Nor a file that others could have written, or that is somewhere else.
+        let unsafe_file = |said: &str| {
+            assert!(projects.machines().is_err(), "{said}");
+            assert!(
+                approve_machine(&projects, "laptop", "id-2", false, "yes").contains("must belong to root"),
+                "{said}"
+            );
+            assert!(projects.find("kaylee").is_ok(), "{said}");
+        };
+        fs::write(&file, "bridge id\n").unwrap();
+        assert!(projects.machines().is_ok());
+        fs::set_permissions(&file, Permissions::from_mode(0o664)).unwrap();
+        unsafe_file("the group can write it");
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        fs::rename(&file, file.with_extension("moved")).unwrap();
+        symlink(file.with_extension("moved"), &file).unwrap();
+        unsafe_file("a link");
+        fs::remove_file(&file).unwrap();
+        make_pipe(&file);
+        unsafe_file("a pipe");
+        let not_root = Projects { list_owner: projects.list_owner + 1, ..projects.clone() };
+        assert!(not_root.machines().is_err());
+        assert!(approve_machine(&not_root, "laptop", "id-2", false, "yes").contains("must belong to root"));
     }
 }

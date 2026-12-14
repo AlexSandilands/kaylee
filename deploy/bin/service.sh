@@ -244,7 +244,7 @@ To set it up again: kaylee setup. To remove the rest, run what applies:
 
     sudo /usr/bin/tailscale funnel --https=443 off     # takes the server's public address offline
     sudo /usr/bin/pacman -Rns kaylee
-    sudo /usr/bin/rm -r /etc/kaylee /var/lib/kaylee    # approved projects, and requests for them
+    sudo /usr/bin/rm -r /etc/kaylee /var/lib/kaylee    # approved projects and machines, and requests
 EOF
     return "$failed"
 }

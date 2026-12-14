@@ -1,6 +1,9 @@
 //! T3 Code threads, through T3's MCP server. Only threads of approved projects can be seen or touched, and
 //! threads outside any project that were started through MCP, as Kaylee's are. Never the ones that the
 //! owner opened in the app.
+//!
+//! The same goes for another machine that the owner approved, where every project of T3 counts as approved, and
+//! threads outside any project only if the owner approved those too.
 
 mod client;
 mod login;
@@ -14,12 +17,12 @@ use std::{
     sync::LazyLock,
 };
 
-use futures_util::future::try_join_all;
+use futures_util::future::{join_all, try_join_all};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use self::client::{CHANGED, Client, Failure, Tool};
+use self::client::{CHANGED, Client, Link, Site, Tool};
 pub use self::{
     login::{Login, file as sign_in_file},
     models::{Models, Wanted},
@@ -28,7 +31,7 @@ pub use self::{
 use crate::{
     Refusal, Result,
     config::Config,
-    projects::{Project, Projects},
+    projects::{Machine, Project, Projects, is_machine_id, is_name},
     refuse,
 };
 
@@ -62,7 +65,6 @@ for exactly that. Do not use sudo: if something needs it, give the command for t
 reply.\n\n";
 
 const NEXT: &str = "It runs on its own. Call kaylee_t3_get_thread with this thread_id later for its status and result.";
-const CHECK_LIST: &str = "check kaylee_t3_list_threads before trying again";
 const CHECK_THREAD: &str = "check kaylee_t3_get_thread before trying again";
 const NO_THREAD: &str = "\
 no such thread in the approved projects, or among the threads outside a project that were started through Kaylee";
@@ -82,6 +84,9 @@ static THREAD_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9:%_-]{0,399}\z").expect("valid pattern"));
 static NOT_SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9]+").expect("valid pattern"));
 
+/// Where a T3 on another machine keeps the threads outside any project.
+const SCRATCH_FOLDER: &str = "/.t3/scratch";
+
 #[derive(Clone)]
 pub struct T3 {
     client: Client,
@@ -94,9 +99,9 @@ pub struct T3 {
 /// Where a new thread works, which also decides its permission mode. A caller cannot choose the mode.
 pub enum Place<'a> {
     /// A new branch and worktree, in the project's default mode.
-    Worktree(&'a Project),
+    Worktree(&'a str),
     /// The project's own folder, in Auto.
-    Checkout(&'a Project),
+    Checkout(&'a str),
     /// Outside any project, in Auto.
     Nowhere,
 }
@@ -104,6 +109,8 @@ pub enum Place<'a> {
 #[derive(Serialize)]
 pub struct Started {
     thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
     project: Option<String>,
     branch: Option<String>,
     provider: String,
@@ -118,6 +125,8 @@ pub struct Started {
 #[derive(Serialize)]
 pub struct ThreadList {
     notice: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
     project: Option<String>,
     pub threads: Vec<Summary>,
 }
@@ -136,6 +145,8 @@ pub struct Summary {
 pub struct Thread {
     notice: &'static str,
     thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
     project: Option<String>,
     title: String,
     status: String,
@@ -198,6 +209,8 @@ pub struct Settled {
 #[derive(Serialize)]
 pub struct Found {
     notice: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
     matches: Vec<Match>,
 }
 
@@ -213,6 +226,28 @@ struct Match {
     at: Option<String>,
 }
 
+/// An approved machine, for the list of projects.
+#[derive(Serialize)]
+pub struct MachineProjects {
+    machine: String,
+    answers: bool,
+    /// Why it cannot be used now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+    scratch_threads_allowed: bool,
+    projects: Vec<String>,
+}
+
+/// A thread that Kaylee may see. Everything about one thread goes through here, and so to its own machine.
+struct Open<'a> {
+    site: Site<'a>,
+    /// As T3 there knows it.
+    id: String,
+    area: Area,
+    /// What T3 says about it, with its newest messages.
+    read: Value,
+}
+
 /// What a thread waits for.
 struct Waits {
     /// The request with its question.
@@ -223,8 +258,8 @@ struct Waits {
     owner: Option<&'static str>,
 }
 
-/// One of T3's projects that Kaylee may look into. `project` is None for the one that holds the threads
-/// outside any project, and only some of those are hers to see.
+/// One of T3's projects that Kaylee may look into. On another machine it goes by the name of its folder.
+/// `project` is None for the one that holds the threads outside any project, and only some of those are hers to see.
 struct Area {
     id: String,
     project: Option<Project>,
@@ -279,43 +314,113 @@ impl T3 {
         self.client.check().await
     }
 
-    pub async fn models(&self) -> Result<Models> {
-        models::list(&self.client, &self.model).await
+    /// For `kaylee check`: a line for each approved machine, with how its link is and how many projects it has.
+    /// What is wrong there is only a note. The host works without it, and `kaylee setup` stops at a failed check.
+    pub async fn check_machines(&self) -> Vec<String> {
+        let line = |what: &str, state: Result<String>| match state {
+            Ok(text) => format!("ok      {what}: {text}"),
+            Err(why) => format!("note    {what}: {why}"),
+        };
+        let machines = match self.projects.machines() {
+            Ok(machines) if machines.is_empty() => return Vec::new(),
+            Ok(machines) => machines,
+            Err(why) => return vec![line("other machines", Err(why))],
+        };
+        let links = match self.client.links().await {
+            Ok(links) => links,
+            Err(why) => return vec![line("other machines", Err(why))],
+        };
+        join_all(machines.into_iter().map(async |machine| {
+            let name = machine.name.clone();
+            let state = async {
+                let link = Link::describe(links.iter().find(|link| link.id == machine.id), &name)?;
+                let areas = self.areas(&self.client.on(Some(machine))).await?;
+                Ok(format!("{link}, {} projects", areas.iter().filter_map(Area::name).count()))
+            };
+            line(&format!("machine {name}"), state.await)
+        }))
+        .await
+    }
+
+    /// The approved machines with their projects. One that cannot be used now does not hide the others.
+    pub async fn machines(&self) -> Result<Vec<MachineProjects>> {
+        let ask = async |machine: Machine| {
+            let (name, scratch) = (machine.name.clone(), machine.scratch);
+            let areas = self.areas(&self.client.on(Some(machine))).await;
+            let (areas, problem) = match areas {
+                Ok(areas) => (areas, None),
+                Err(Refusal(why)) => (Vec::new(), Some(why)),
+            };
+            MachineProjects {
+                machine: name,
+                answers: problem.is_none(),
+                problem,
+                scratch_threads_allowed: scratch,
+                projects: areas.iter().filter_map(Area::name).collect(),
+            }
+        };
+        Ok(join_all(self.projects.machines()?.into_iter().map(ask)).await)
+    }
+
+    pub async fn models(&self, machine: Option<&str>) -> Result<Models> {
+        models::list(&self.site(machine)?, &self.model).await
+    }
+
+    /// The host, or an approved machine. Only its id from the list of root's goes to T3, never what a caller gave.
+    fn site(&self, machine: Option<&str>) -> Result<Site<'_>> {
+        let name = machine.map(str::trim).filter(|name| !name.is_empty());
+        Ok(self.client.on(name.map(|name| self.projects.machine(name)).transpose()?))
     }
 
     /// `allow` has the last word, once everything else is fine.
     pub async fn start(
         &self,
+        machine: Option<&str>,
         place: Place<'_>,
         title: &str,
         prompt: &str,
         wanted: &Wanted,
         allow: impl FnOnce() -> Result<()>,
     ) -> Result<Started> {
+        let site = self.site(machine)?;
+        let project_name = match place {
+            Place::Worktree(name) | Place::Checkout(name) => Some(name),
+            Place::Nowhere => None,
+        };
+        match (&site.machine, project_name) {
+            (None, Some(name)) => drop(self.projects.find(name)?),
+            (Some(machine), None) if !machine.scratch => return refuse(no_scratch(&machine.name)),
+            _ => {}
+        }
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() || title.chars().count() > 120 {
             return refuse("title must be 1 to 120 characters");
         }
         check_length("prompt", prompt)?;
-        let chosen = models::choose(&self.client, wanted, &self.model).await?;
+        let chosen = models::choose(&site, wanted, &self.model).await?;
         let mut branch = None;
+        let mut project = None;
         let mut launch = match place {
-            Place::Worktree(project) => {
+            Place::Worktree(name) => {
+                let area = self.project(&site, name).await?;
+                project = area.name();
                 let slug: String = NOT_SLUG.replace_all(&title.to_lowercase(), "-").chars().take(40).collect();
-                let name = format!("kaylee/{}-{:06x}", slug.trim_matches('-'), rand::random::<u32>() >> 8);
+                let new = format!("kaylee/{}-{:06x}", slug.trim_matches('-'), rand::random::<u32>() >> 8);
                 // No mode: T3 then takes the project's own default.
                 let launch = json!({
-                    "projectId": self.id_of(project).await?,
-                    "workspaceStrategy": { "type": "worktree", "baseRef": BASE_BRANCH, "branch": name },
+                    "projectId": area.id,
+                    "workspaceStrategy": { "type": "worktree", "baseRef": BASE_BRANCH, "branch": new },
                     "message": format!("{PREAMBLE}{prompt}"),
                 });
-                branch = Some(name);
+                branch = Some(new);
                 launch
             }
-            Place::Checkout(project) => {
+            Place::Checkout(name) => {
                 chosen.need_auto()?;
+                let area = self.project(&site, name).await?;
+                project = area.name();
                 json!({
-                    "projectId": self.id_of(project).await?,
+                    "projectId": area.id,
                     "workspaceStrategy": { "type": "root" },
                     "runtimeMode": models::AUTO,
                     "message": format!("{PREAMBLE}{CHECKOUT}{prompt}"),
@@ -334,22 +439,25 @@ impl T3 {
         launch["modelSelection"] = chosen.selection.clone();
 
         allow()?;
-        let answer = self.client.act_once(Tool::Launch, launch, CHECK_LIST).await?;
+        // Without the machine, the list would be the one of the host, where this thread never is.
+        let check = match site.name() {
+            Some(machine) => format!("check kaylee_t3_list_threads with machine {machine} before trying again"),
+            None => "check kaylee_t3_list_threads before trying again".into(),
+        };
+        let answer = site.act_once(Tool::Launch, launch, &check).await?;
         let Some(id) = answer["threadId"].as_str() else {
-            return refuse(format!("T3 gave no thread id, but it may have started: {CHECK_LIST}"));
+            return refuse(format!("T3 gave no thread id, but it may have started: {check}"));
         };
         // The thread runs, so it is reported as started even if this fails.
-        let mode = self.client.read(Tool::Configure, json!({ "threadId": id })).await.unwrap_or_default();
+        let mode = site.read(Tool::Configure, json!({ "threadId": id })).await.unwrap_or_default();
         let used = match &answer["modelSelection"] {
             Value::Null => &chosen.selection,
             used => used,
         };
         Ok(Started {
-            thread_id: id.into(),
-            project: match place {
-                Place::Worktree(project) | Place::Checkout(project) => Some(project.name.clone()),
-                Place::Nowhere => None,
-            },
+            thread_id: site.thread_id(id),
+            machine: site.name(),
+            project,
             branch,
             provider: text(&used["instanceId"]),
             model: text(&used["model"]),
@@ -360,17 +468,18 @@ impl T3 {
     }
 
     /// The newest threads of a project, or without one, of those outside any project.
-    pub async fn list(&self, project_name: Option<&str>) -> Result<ThreadList> {
-        let project = project_name.map(|name| self.projects.find(name)).transpose()?;
-        let threads = match self.area(project.as_ref()).await? {
-            Some(area) => self.threads_in(&area, MAX_LISTED).await?,
-            None => Vec::new(),
+    pub async fn list(&self, machine: Option<&str>, project_name: Option<&str>) -> Result<ThreadList> {
+        let site = self.site(machine)?;
+        let (project, threads) = match self.area(&site, project_name).await? {
+            Some(area) => (area.name(), self.threads_in(&site, &area, MAX_LISTED).await?),
+            // Approved, but T3 on the host does not have it.
+            None => (project_name.map(|name| self.projects.find(name)).transpose()?.map(|one| one.name), Vec::new()),
         };
-        Ok(ThreadList { notice: NOTICE, project: project.map(|project| project.name), threads })
+        Ok(ThreadList { notice: NOTICE, machine: site.name(), project, threads })
     }
 
     /// The newest threads of an area that Kaylee may see, at most `most`.
-    async fn threads_in(&self, area: &Area, most: usize) -> Result<Vec<Summary>> {
+    async fn threads_in(&self, site: &Site<'_>, area: &Area, most: usize) -> Result<Vec<Summary>> {
         // Only the area without a project has threads to leave out, and so may need more pages.
         let limit = if area.project.is_some() { most.min(MAX_PAGE) } else { MAX_PAGE };
         let mut threads = Vec::new();
@@ -380,8 +489,10 @@ impl T3 {
             if !cursor.is_null() {
                 page["cursor"] = cursor;
             }
-            let page = self.client.read(Tool::List, page).await?;
-            threads.extend(array(&page["threads"])?.iter().filter(|thread| area.shows(thread)).map(summary));
+            let page = site.read(Tool::List, page).await?;
+            threads.extend(
+                array(&page["threads"])?.iter().filter(|thread| area.shows(thread)).map(|one| summary(site, one)),
+            );
             cursor = page["nextCursor"].clone();
             if threads.len() >= most || cursor.is_null() {
                 break;
@@ -392,19 +503,20 @@ impl T3 {
     }
 
     pub async fn show(&self, thread_id: &str) -> Result<Thread> {
-        let (area, found) = self.thread(thread_id).await?;
-        let thread = &found["thread"];
-        let waits = self.waits(thread_id, thread).await?;
+        let open = self.open(thread_id).await?;
+        let thread = &open.read["thread"];
+        let waits = open.waits().await?;
         let questions = match &waits.question {
-            Some(request) => questions::parse(&self.question(thread_id, request).await?)?,
+            Some(request) => questions::parse(&open.question(request).await?)?,
             None => Vec::new(),
         };
-        let runs_with = self.client.read(Tool::Configure, json!({ "threadId": thread_id })).await?;
+        let runs_with = open.site.read(Tool::Configure, json!({ "threadId": open.id })).await?;
         let status = text(&thread["status"]);
         Ok(Thread {
             notice: NOTICE,
-            thread_id: thread_id.into(),
-            project: area.name(),
+            thread_id: open.full_id(),
+            machine: open.site.name(),
+            project: open.area.name(),
             title: text(&thread["title"]),
             settled: thread["settled"] == true,
             questions: questions.into_iter().map(Into::into).collect(),
@@ -417,8 +529,8 @@ impl T3 {
             branch: thread["branch"].as_str().map(Into::into),
             pull_requests: pull_requests(thread),
             updated_at: text(&thread["updatedAt"]),
-            reply: self.reply(thread_id, &found, &status).await?,
-            error: self.error(thread_id, thread, &status).await?,
+            reply: open.reply(&status).await?,
+            error: open.error(&status).await?,
             status,
         })
     }
@@ -444,11 +556,11 @@ impl T3 {
         if answers.iter().flat_map(|one| &one.answer).map(|text| text.chars().count()).sum::<usize>() > MAX_PROMPT {
             return refuse(format!("answers can have at most {MAX_PROMPT} characters"));
         }
-        let (_, found) = self.thread(thread_id).await?;
-        let waits = self.waits(thread_id, &found["thread"]).await?;
+        let open = self.open(thread_id).await?;
+        let waits = open.waits().await?;
         let request = waits.question.filter(|_| waits.held_up || message.is_none());
         let mut sent = Sent {
-            thread_id: thread_id.into(),
+            thread_id: open.full_id(),
             answered: None,
             delivery: None,
             waits_for_owner: waits.owner,
@@ -456,20 +568,20 @@ impl T3 {
         };
         match (request, message) {
             (Some(request), _) => {
-                let asked = questions::parse(&self.question(thread_id, &request).await?)?;
+                let asked = questions::parse(&open.question(&request).await?)?;
                 let answers = questions::answers(&asked, message, answers)?;
                 let answer =
-                    json!({ "action": "respond", "threadId": thread_id, "requestId": request, "answers": answers });
+                    json!({ "action": "respond", "threadId": open.id, "requestId": request, "answers": answers });
                 allow()?;
-                self.client.act(Tool::PendingRequest, answer, CHECK_THREAD).await?;
+                open.site.act(Tool::PendingRequest, answer, CHECK_THREAD).await?;
                 sent.answered = Some(asked.iter().map(questions::Asked::text).collect());
             }
             (None, Some(message)) => {
                 allow()?;
                 // T3 starts a turn, or passes it on to the one that runs. If the thread has asked something in
                 // the meantime, T3 refuses.
-                let message = json!({ "threadId": thread_id, "message": message, "mode": "auto" });
-                let answer = self.client.act_once(Tool::Send, message, CHECK_THREAD).await?;
+                let message = json!({ "threadId": open.id, "message": message, "mode": "auto" });
+                let answer = open.site.act_once(Tool::Send, message, CHECK_THREAD).await?;
                 sent.delivery = answer["delivery"].as_str().map(Into::into);
             }
             (None, None) => return refuse("the thread asks nothing now; give a message to send a follow-up"),
@@ -479,11 +591,11 @@ impl T3 {
 
     /// Like the Stop button in the app.
     pub async fn stop(&self, thread_id: &str) -> Result<Stopped> {
-        let (_, found) = self.thread(thread_id).await?;
-        let thread = &found["thread"];
+        let open = self.open(thread_id).await?;
+        let thread = &open.read["thread"];
         let ran = !thread["activeRunId"].is_null() || works(&text(&thread["status"]));
-        let stop = json!({ "threadId": thread_id, "stop": true });
-        let answer = self.client.act_once(Tool::Interrupt, stop, CHECK_THREAD).await?;
+        let stop = json!({ "threadId": open.id, "stop": true });
+        let answer = open.site.act_once(Tool::Interrupt, stop, CHECK_THREAD).await?;
         let result = match answer["status"].as_str() {
             Some("interrupt_requested") => "It is stopping.".into(),
             // T3 also says this if it could not stop the one that runs.
@@ -496,49 +608,50 @@ impl T3 {
             Some(status) => format!("It had ended already: {status}."),
             None => return refuse(format!("{CHANGED} {CHECK_THREAD}")),
         };
-        Ok(Stopped { thread_id: thread_id.into(), result })
+        Ok(Stopped { thread_id: open.full_id(), result })
     }
 
     pub async fn settle(&self, thread_id: &str, settled: bool) -> Result<Settled> {
-        self.thread(thread_id).await?;
+        let open = self.open(thread_id).await?;
         let action = if settled { "settle" } else { "unsettle" };
-        self.client.act(Tool::Organize, json!({ "threadId": thread_id, "action": action }), CHECK_THREAD).await?;
-        Ok(Settled { thread_id: thread_id.into(), settled })
+        open.site.act(Tool::Organize, json!({ "threadId": open.id, "action": action }), CHECK_THREAD).await?;
+        Ok(Settled { thread_id: open.full_id(), settled })
     }
 
-    /// In one project, or in everything that Kaylee may see.
-    pub async fn search(&self, query: &str, project_name: Option<&str>) -> Result<Found> {
+    /// In one project, or in everything that Kaylee may see on that machine.
+    pub async fn search(&self, machine: Option<&str>, query: &str, project_name: Option<&str>) -> Result<Found> {
         let query = query.trim();
         if !(2..=200).contains(&query.chars().count()) {
             return refuse("query must be 2 to 200 characters");
         }
+        let site = self.site(machine)?;
         let areas = match project_name {
-            Some(name) => self.area(Some(&self.projects.find(name)?)).await?.into_iter().collect(),
-            None => self.areas().await?,
+            Some(_) => self.area(&site, project_name).await?.into_iter().collect(),
+            None => self.areas(&site).await?,
         };
         // T3 is asked about one project at a time, so it never gives anything from the others.
-        let found = try_join_all(areas.iter().map(|area| self.search_in(area, query))).await?;
+        let found = try_join_all(areas.iter().map(|area| self.search_in(&site, area, query))).await?;
         // T3 gives the best first, so the best of each come before the second best.
         let mut matches: Vec<_> = found.into_iter().flat_map(|matches| matches.into_iter().enumerate()).collect();
         matches.sort_by_key(|(rank, _)| *rank);
         let mut matches: Vec<_> = matches.into_iter().map(|(_, one)| one).collect();
         matches.truncate(MAX_LISTED);
-        Ok(Found { notice: NOTICE, matches })
+        Ok(Found { notice: NOTICE, machine: site.name(), matches })
     }
 
-    async fn search_in(&self, area: &Area, query: &str) -> Result<Vec<Match>> {
+    async fn search_in(&self, site: &Site<'_>, area: &Area, query: &str) -> Result<Vec<Match>> {
         // T3 keeps some of these for what was said in threads, so it has to know how many are shown.
         let limit = if area.project.is_some() { MAX_LISTED } else { MAX_MATCHES };
         let arguments = json!({ "query": query, "projectId": area.id, "limit": limit });
-        let found = self.client.read(Tool::Search, arguments).await?;
+        let found = site.read(Tool::Search, arguments).await?;
         let mut matches: Vec<_> = array(&found["matches"])?.iter().filter(|one| one["projectId"] == *area.id).collect();
         if area.project.is_none() && !matches.is_empty() {
             // A match does not say who started the thread.
-            let seen = self.threads_in(area, usize::MAX).await?;
-            matches.retain(|one| seen.iter().any(|thread| one["threadId"] == *thread.thread_id));
+            let seen = self.threads_in(site, area, usize::MAX).await?;
+            matches.retain(|one| seen.iter().any(|thread| site.thread_id(&text(&one["threadId"])) == thread.thread_id));
         }
         let matches = matches.into_iter().map(|one| Match {
-            thread_id: text(&one["threadId"]),
+            thread_id: site.thread_id(&text(&one["threadId"])),
             project: area.name(),
             title: text(&one["title"]),
             found_in: text(&one["source"]),
@@ -548,86 +661,130 @@ impl T3 {
         Ok(matches.collect())
     }
 
-    /// Every tool for one thread comes through here first: what T3 says about the thread, with its newest
-    /// messages, if Kaylee may see it. The refusal does not tell whether there is such a thread.
-    async fn thread(&self, thread_id: &str) -> Result<(Area, Value)> {
-        if !THREAD_ID.is_match(thread_id) {
+    /// Every tool for one thread comes through here first. It opens only what Kaylee may see. The refusal does not
+    /// tell whether there is such a thread.
+    async fn open(&self, thread_id: &str) -> Result<Open<'_>> {
+        // Ids of T3's own have no slash.
+        let (machine, id) = match thread_id.split_once('/') {
+            Some((machine, id)) => (Some(machine), id),
+            None => (None, thread_id),
+        };
+        if !THREAD_ID.is_match(id) || !machine.is_none_or(is_name) {
             return refuse("that is not a thread id; use one from kaylee_t3_start_thread or kaylee_t3_list_threads");
         }
-        let areas = self.areas().await?;
-        let read = json!({ "threadId": thread_id, "view": "messages", "limit": 20, "maxCharsPerItem": MAX_PART });
-        let found = match self.client.try_read(Tool::Read, read).await {
-            Ok(found) => found,
-            Err(Failure::Refused(_)) => return refuse(NO_THREAD),
-            Err(Failure::NotAsked(why)) => return Err(why),
-            Err(Failure::Lost) => return refuse("T3 did not answer; try again later"),
-        };
-        let thread = &found["thread"];
+        let site = self.site(machine)?;
+        let areas = self.areas(&site).await?;
+        let read = json!({ "threadId": id, "view": "messages", "limit": 20, "maxCharsPerItem": MAX_PART });
+        let Some(read) = site.find(read).await? else { return refuse(NO_THREAD) };
+        let thread = &read["thread"];
         // T3 also takes the id of a task for the thread that works on it. Kaylee does not.
-        let same = thread["threadId"] == thread_id;
+        let same = thread["threadId"] == id;
         match areas.into_iter().find(|area| thread["projectId"] == *area.id) {
-            Some(area) if same && area.shows(thread) => Ok((area, found)),
+            Some(area) if same && area.shows(thread) => Ok(Open { site, id: id.into(), area, read }),
             _ => refuse(NO_THREAD),
         }
     }
 
-    async fn id_of(&self, project: &Project) -> Result<String> {
-        match self.area(Some(project)).await? {
-            Some(area) => Ok(area.id),
+    /// The area of a project that a thread can start in.
+    async fn project(&self, site: &Site<'_>, name: &str) -> Result<Area> {
+        match self.area(site, Some(name)).await? {
+            Some(area) => Ok(area),
             None => refuse(format!(
                 "T3 has no project for {}; the owner can add one for its folder in the T3 app",
-                project.name
+                self.projects.find(name)?.name
             )),
         }
     }
 
-    /// The area of an approved project, or the one for threads outside any. None if T3 has none yet.
-    async fn area(&self, project: Option<&Project>) -> Result<Option<Area>> {
-        Ok(self.areas().await?.into_iter().find(|area| area.project.as_ref() == project))
+    /// The area of one project, or the one for threads outside any. None if T3 has none yet, for a project
+    /// that is approved on the host or for threads outside any.
+    async fn area(&self, site: &Site<'_>, project_name: Option<&str>) -> Result<Option<Area>> {
+        let (Some(machine), Some(name)) = (&site.machine, project_name) else {
+            if let Some(machine) = site.machine.as_ref().filter(|machine| !machine.scratch) {
+                return refuse(no_scratch(&machine.name));
+            }
+            let project = project_name.map(|name| self.projects.find(name)).transpose()?;
+            return Ok(self.areas(site).await?.into_iter().find(|area| area.project == project));
+        };
+        let mut areas = self.areas(site).await?;
+        areas.retain(|area| area.project.is_some());
+        let names: Vec<_> = areas.iter().filter_map(Area::name).collect();
+        areas.retain(|area| area.name().is_some_and(|known| known.eq_ignore_ascii_case(name.trim())));
+        match &areas[..] {
+            [] if names.is_empty() => refuse(format!("T3 on {} has no projects", machine.name)),
+            [] => refuse(format!("T3 on {} has no project with that name. It has: {}", machine.name, names.join(", "))),
+            [_] => Ok(areas.pop()),
+            _ => {
+                let folders = areas.iter().filter_map(|area| area.project.as_ref());
+                let folders: Vec<_> = folders.map(|project| project.folder.display().to_string()).collect();
+                refuse(format!(
+                    "T3 on {} has several projects with that name: {}. Only the owner can change that",
+                    machine.name,
+                    folders.join(", ")
+                ))
+            }
+        }
     }
 
     /// All that Kaylee may look into, found by folder, as a title can be anything.
-    async fn areas(&self) -> Result<Vec<Area>> {
+    async fn areas(&self, site: &Site<'_>) -> Result<Vec<Area>> {
+        if let Some(machine) = &site.machine {
+            let known = known_projects(site).await?.into_iter();
+            let area = |(id, folder): (String, String)| Some(Area { id, project: there(&folder, machine.scratch)? });
+            return Ok(known.filter_map(area).collect());
+        }
         let approved = self.projects.approved()?.into_iter();
         // Without the ones whose folder is no longer what was approved.
         let approved: Vec<_> = approved.filter_map(|project| self.projects.find(&project.name).ok()).collect();
         let scratch = real(&self.scratch);
         let mut areas = Vec::new();
-        let mut cursor = Value::Null;
-        for _ in 0..MAX_PAGES {
-            let mut page = json!({ "limit": MAX_PAGE });
-            if !cursor.is_null() {
-                page["cursor"] = cursor;
-            }
-            let page = self.client.read(Tool::Projects, page).await?;
-            for known in array(&page["projects"])? {
-                let (id, folder) = (text(&known["id"]), real(Path::new(&text(&known["workspaceRoot"]))));
-                if id.is_empty() {
-                    return refuse(CHANGED);
-                }
-                if let Some(project) = approved.iter().find(|project| project.folder == folder) {
-                    areas.push(Area { id, project: Some(project.clone()) });
-                } else if folder == scratch {
-                    areas.push(Area { id, project: None });
-                }
-            }
-            cursor = page["nextCursor"].clone();
-            if cursor.is_null() {
-                break;
+        for (id, folder) in known_projects(site).await? {
+            let folder = real(Path::new(&folder));
+            if let Some(project) = approved.iter().find(|project| project.folder == folder) {
+                areas.push(Area { id, project: Some(project.clone()) });
+            } else if folder == scratch {
+                areas.push(Area { id, project: None });
             }
         }
         Ok(areas)
     }
+}
 
-    async fn waits(&self, thread_id: &str, thread: &Value) -> Result<Waits> {
+/// The id and folder of every project that T3 has there.
+async fn known_projects(site: &Site<'_>) -> Result<Vec<(String, String)>> {
+    let mut projects = Vec::new();
+    let mut cursor = Value::Null;
+    for _ in 0..MAX_PAGES {
+        let mut page = json!({ "limit": MAX_PAGE });
+        if !cursor.is_null() {
+            page["cursor"] = cursor;
+        }
+        let page = site.read(Tool::Projects, page).await?;
+        projects
+            .extend(array(&page["projects"])?.iter().map(|known| (text(&known["id"]), text(&known["workspaceRoot"]))));
+        cursor = page["nextCursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    if projects.iter().any(|(id, _)| id.is_empty()) { refuse(CHANGED) } else { Ok(projects) }
+}
+
+impl Open<'_> {
+    fn full_id(&self) -> String {
+        self.site.thread_id(&self.id)
+    }
+
+    async fn waits(&self) -> Result<Waits> {
+        let thread = &self.read["thread"];
         let pending = thread["pendingRequestCount"].as_u64().unwrap_or_default();
         if pending == 0 {
-            let owner = if self.has_card(thread_id, thread).await? { Some(CARD) } else { None };
+            let owner = if self.has_card().await? { Some(CARD) } else { None };
             return Ok(Waits { question: None, held_up: false, owner });
         }
         // All questions that can be answered, also those from before T3 restarted. The thread itself only names
         // the live ones, which hold up the agent and so come first.
-        let list = self.client.read(Tool::PendingRequest, json!({ "action": "list", "threadId": thread_id })).await?;
+        let list = self.site.read(Tool::PendingRequest, json!({ "action": "list", "threadId": self.id })).await?;
         let questions = array(&list["requestIds"])?;
         let live = thread["pendingQuestionRequestIds"].as_array().and_then(|live| live.first());
         Ok(Waits {
@@ -639,23 +796,25 @@ impl T3 {
 
     /// Whether the agent has asked for something on a card in the app, which T3 does not count as a request. It
     /// waits for a secret, but may end its turn after it asked for a link. That card counts until the next message.
-    async fn has_card(&self, thread_id: &str, thread: &Value) -> Result<bool> {
-        let read = json!({ "threadId": thread_id, "view": "activity", "limit": 20, "maxCharsPerItem": 1 });
-        let activity = self.client.read(Tool::Read, read).await?;
+    async fn has_card(&self) -> Result<bool> {
+        let read = json!({ "threadId": self.id, "view": "activity", "limit": 20, "maxCharsPerItem": 1 });
+        let activity = self.site.read(Tool::Read, read).await?;
         let items = array(&activity["items"])?;
         let message = |item: &Value| item["type"] == "user_message" && item["createdBy"] != "system";
         let last = items.iter().rposition(message).unwrap_or_default();
         let asks =
             |kind: &str, items: &[Value]| items.iter().any(|item| item["type"] == kind && item["status"] == "waiting");
-        Ok((!thread["activeRunId"].is_null() && asks("secret_request", items)) || asks("link_request", &items[last..]))
+        Ok((!self.read["thread"]["activeRunId"].is_null() && asks("secret_request", items))
+            || asks("link_request", &items[last..]))
     }
 
-    async fn question(&self, thread_id: &str, request: &str) -> Result<Value> {
-        let read = json!({ "action": "read", "threadId": thread_id, "requestId": request });
-        self.client.read(Tool::PendingRequest, read).await
+    async fn question(&self, request: &str) -> Result<Value> {
+        let read = json!({ "action": "read", "threadId": self.id, "requestId": request });
+        self.site.read(Tool::PendingRequest, read).await
     }
 
-    async fn reply(&self, thread_id: &str, found: &Value, status: &str) -> Result<Reply> {
+    async fn reply(&self, status: &str) -> Result<Reply> {
+        let found = &self.read;
         let works = works(status);
         let none = |why| Ok(Reply { last_reply_note: Some(why), ..Reply::default() });
         // Messages from T3 itself, such as about a finished task, are not for the agent's reader.
@@ -669,8 +828,8 @@ impl T3 {
             if newest.is_some() || before.is_null() {
                 break;
             }
-            let earlier = json!({ "threadId": thread_id, "beforePosition": before, "maxCharsPerItem": MAX_PART });
-            let earlier = self.client.read(Tool::Read, earlier).await?;
+            let earlier = json!({ "threadId": self.id, "beforePosition": before, "maxCharsPerItem": MAX_PART });
+            let earlier = self.site.read(Tool::Read, earlier).await?;
             newest = array(&earlier["items"])?.iter().rfind(from_anyone).cloned();
             before = earlier["earlierPosition"].clone();
         }
@@ -686,9 +845,9 @@ impl T3 {
         let mut more = item["nextTextOffset"].as_u64();
         if let (Some(offset), Some(id)) = (more, item["itemId"].as_str()) {
             let rest = json!({
-                "threadId": thread_id, "itemId": id, "textOffset": offset, "maxCharsPerItem": MAX_PART,
+                "threadId": self.id, "itemId": id, "textOffset": offset, "maxCharsPerItem": MAX_PART,
             });
-            let rest = self.client.read(Tool::Read, rest).await?;
+            let rest = self.site.read(Tool::Read, rest).await?;
             let rest = array(&rest["items"])?.first().cloned().unwrap_or_default();
             reply.push_str(rest["text"].as_str().unwrap_or_default());
             more = rest["nextTextOffset"].as_u64();
@@ -701,13 +860,13 @@ impl T3 {
     }
 
     /// Why the latest run ended, if it went wrong.
-    async fn error(&self, thread_id: &str, thread: &Value, status: &str) -> Result<Option<String>> {
+    async fn error(&self, status: &str) -> Result<Option<String>> {
         if !["failed", "interrupted", "cancelled"].contains(&status) {
             return Ok(None);
         }
-        let read = json!({ "threadId": thread_id, "view": "activity", "limit": 20, "maxCharsPerItem": 2000 });
-        let found = self.client.read(Tool::Read, read).await?;
-        let run = &thread["latestRunId"];
+        let read = json!({ "threadId": self.id, "view": "activity", "limit": 20, "maxCharsPerItem": 2000 });
+        let found = self.site.read(Tool::Read, read).await?;
+        let run = &self.read["thread"]["latestRunId"];
         let error = array(&found["items"])?.iter().rev().find(|item| item["type"] == "error" && item["runId"] == *run);
         Ok(error.map(|item| text(&item["text"]).chars().take(2000).collect()))
     }
@@ -725,9 +884,9 @@ fn works(status: &str) -> bool {
     ["queued", "preparing", "starting", "running", "waiting"].contains(&status)
 }
 
-fn summary(thread: &Value) -> Summary {
+fn summary(site: &Site<'_>, thread: &Value) -> Summary {
     Summary {
-        thread_id: text(&thread["threadId"]),
+        thread_id: site.thread_id(&text(&thread["threadId"])),
         title: text(&thread["title"]),
         status: text(&thread["status"]),
         waiting_for_input: thread["waitingForInput"] == true,
@@ -749,6 +908,50 @@ fn pull_requests(thread: &Value) -> Vec<PullRequest> {
         all.push(PullRequest { url: url.into(), state: None });
     }
     all
+}
+
+/// What Kaylee may use a project of T3 on another machine for, by its folder there: Some(None) is the one for
+/// threads outside any project. The folder is not on this machine, so there is nothing to check here.
+fn there(folder: &str, scratch: bool) -> Option<Option<Project>> {
+    let folder = folder.trim_end_matches(['/', '\\']);
+    if folder.replace('\\', "/").ends_with(SCRATCH_FOLDER) {
+        return scratch.then_some(None);
+    }
+    let name = folder.rsplit(['/', '\\']).next().unwrap_or_default();
+    // A T3 with its data elsewhere also calls that folder `scratch`, and its threads need an approval of their own.
+    let is_usable = !name.is_empty() && name != "scratch" && !folder.contains(char::is_control);
+    is_usable.then(|| Some(Project { name: name.into(), folder: folder.into() }))
+}
+
+fn no_scratch(machine: &str) -> String {
+    format!(
+        "threads outside a project are not approved on {machine}, only those in its projects. Only the owner can approve \
+         them, on the host: `kaylee projects` shows the command"
+    )
+}
+
+/// For `kaylee projects`: an approved machine. `kaylee setup mcp` takes the word "approved" for a project.
+pub fn show_machine(machine: &Machine) -> String {
+    let Machine { name, id, scratch } = machine;
+    let more = format!("sudo /usr/bin/kaylee approve-machine {name} {id} scratch");
+    let scratch = if *scratch { "and threads outside any" } else { &more };
+    format!("machine    {name}  {id}, all projects  ({scratch})")
+}
+
+/// For `kaylee projects`: what T3 is linked to, with the command that approves a machine, if it can be.
+pub async fn show_links(url: &str, home: &Path, approved: &[Machine]) -> Result<Vec<String>> {
+    let links = Client::new(url, home).links().await?;
+    let new = links.iter().filter(|link| !approved.iter().any(|machine| machine.id == link.id));
+    Ok(new
+        .map(|link| {
+            // The other machine chose the label, so it may hold anything.
+            let name: String = NOT_SLUG.replace_all(&link.label.to_lowercase(), "-").chars().take(40).collect();
+            let name = Some(name.trim_matches('-')).filter(|name| !name.is_empty()).unwrap_or("NAME");
+            let command = format!("sudo /usr/bin/kaylee approve-machine {name} {}", link.id);
+            let command = if is_machine_id(&link.id) { &command } else { "its id cannot be used" };
+            format!("linked     {:?}  ({command})", link.label)
+        })
+        .collect())
 }
 
 fn real(folder: &Path) -> PathBuf {
