@@ -58,10 +58,10 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 - **Names.** Every tool is called `kaylee_<area>_<action>`, in lowercase with underscores, so that it is clear whose it
   is next to the tools of other connectors. The areas are `t3`, `aboard`, `projects` and `mail`. New tools follow
   this too, and a test checks it.
-- **Which threads.** Those of approved projects, and those outside any project that were started through MCP or the
-  `t3` command, as Kaylee's are. She never shows or touches the ones without a project that you opened in the app, nor a fork or
-  subagent of one, nor a thread that you moved here from another machine. A separate thread that an agent in one of them
-  starts does show. See [T3](#t3).
+- **Which threads.** All those of approved projects, and those outside any project that were started through MCP or the
+  `t3` command, as Kaylee's are. Of the threads without a project, she never shows or touches the ones that you opened in
+  the app, their forks and subagents, or those that came from another machine. A separate thread that an agent in one of
+  them starts does show. See [T3](#t3).
 - **The acting tools** are `kaylee_t3_start_thread`, `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`,
   `kaylee_t3_stop_thread`, `kaylee_t3_settle_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. All
   but stopping and settling can set an agent to work.
@@ -236,10 +236,10 @@ deleting files and running commands, and asks about what looks risky. The agent 
 can. The folder it starts in limits nothing. The opening instructions tell it to look before it changes anything, to leave your uncommitted work alone, and not to
 use `sudo`, but that is only text.
 
-- **Questions and approvals.** Claude can answer an agent's questions with `kaylee_t3_send_message`. An approval, such as for a
-  risky command, can only be given in the T3 app, and so can a secret that an agent asks for. `kaylee_t3_get_thread` says when a
-  thread waits for one. Some questions do not hold up the agent, such as those from before T3 restarted. Claude can answer
-  them too, but a plain message then goes to the agent as a follow-up.
+- **Questions and approvals.** Claude can answer an agent's questions with `kaylee_t3_send_message`. Only you can approve a risky
+  command, give a secret or link another machine, in the T3 app. `kaylee_t3_get_thread` says when a thread waits for that.
+  Some questions do not hold up the agent, such as those from before T3 restarted. Claude can answer them too, but a plain
+  message then goes to the agent as a follow-up.
 - **Providers without Auto** are refused for the two starts that need it.
 - **Provider, model and effort** can be chosen for each start. Left out, they are `claudeAgent`, `KAYLEE_T3_MODEL` and the model's own
   default effort. Another provider needs a model too. Unknown values are refused, with the ones there are.

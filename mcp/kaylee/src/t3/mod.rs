@@ -637,15 +637,17 @@ impl T3 {
         })
     }
 
-    /// Whether a running agent has asked for something on a card in the app, which T3 does not count as a request.
+    /// Whether the agent has asked for something on a card in the app, which T3 does not count as a request. It
+    /// waits for a secret, but may end its turn after it asked for a link. That card counts until the next message.
     async fn has_card(&self, thread_id: &str, thread: &Value) -> Result<bool> {
-        if thread["activeRunId"].is_null() {
-            return Ok(false);
-        }
         let read = json!({ "threadId": thread_id, "view": "activity", "limit": 20, "maxCharsPerItem": 1 });
         let activity = self.client.read(Tool::Read, read).await?;
-        let card = |item: &Value| item["type"] == "secret_request" || item["type"] == "link_request";
-        Ok(array(&activity["items"])?.iter().any(|item| card(item) && item["status"] == "waiting"))
+        let items = array(&activity["items"])?;
+        let message = |item: &Value| item["type"] == "user_message" && item["createdBy"] != "system";
+        let last = items.iter().rposition(message).unwrap_or_default();
+        let asks =
+            |kind: &str, items: &[Value]| items.iter().any(|item| item["type"] == kind && item["status"] == "waiting");
+        Ok((!thread["activeRunId"].is_null() && asks("secret_request", items)) || asks("link_request", &items[last..]))
     }
 
     async fn question(&self, thread_id: &str, request: &str) -> Result<Value> {

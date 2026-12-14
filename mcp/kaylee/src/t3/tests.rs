@@ -952,7 +952,8 @@ async fn a_thread_shows_the_reply_to_its_latest_message() {
     assert!(thread["last_reply_note"].as_str().unwrap().contains("waits in T3"));
     kaylee.t3.add("thread-1", "p-kaylee", json!({}));
 
-    let mut long = reply(&"x".repeat(20_000));
+    let x = "x".repeat(20_000);
+    let mut long = reply(&x);
     long["nextTextOffset"] = 20_000.into();
     kaylee.t3.set_items("thread-1", &[ask("One"), long]);
     let thread = show().await;
@@ -966,11 +967,19 @@ async fn a_thread_shows_the_reply_to_its_latest_message() {
     assert_eq!(thread["questions"], json!([]));
 
     // A card in the app does not count as a request.
-    let card = |status: &str| json!({ "type": "secret_request", "status": status, "text": "Asked the user for x" });
-    kaylee.t3.add("thread-1", "p-kaylee", json!({ "status": "running", "activeRunId": "run-1" }));
-    for (status, waits) in [("waiting", true), ("completed", false)] {
-        kaylee.t3.set_items("thread-1", &[ask("One"), card(status)]);
-        assert_eq!(show().await["waits_for_owner"].is_string(), waits);
+    let card = |kind: &str, status: &str| json!({ "type": kind, "status": status, "text": "Asked the user for x" });
+    let runs = json!({ "status": "running", "activeRunId": "run-1" });
+    let (secret, link) = (card("secret_request", "waiting"), card("link_request", "waiting"));
+    for (thread, items, waits) in [
+        (&runs, vec![ask("One"), secret.clone()], true),
+        (&runs, vec![ask("One"), card("secret_request", "completed")], false),
+        (&json!({}), vec![ask("One"), secret], false),
+        (&json!({}), vec![ask("One"), link.clone(), reply("Please link it")], true),
+        (&json!({}), vec![ask("One"), link, ask("Never mind")], false),
+    ] {
+        kaylee.t3.add("thread-1", "p-kaylee", thread.clone());
+        kaylee.t3.set_items("thread-1", &items);
+        assert_eq!(show().await["waits_for_owner"].is_string(), waits, "{items:?}");
     }
 
     kaylee.t3.add("thread-1", "p-kaylee", json!({ "status": "failed", "latestRunId": "run-2" }));
