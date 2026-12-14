@@ -8,8 +8,8 @@ use super::client::{CHANGED, Client, Tool};
 use crate::{Refusal, Result, refuse};
 
 const DEFAULT_PROVIDER: &str = "claudeAgent";
-/// What the providers call their effort setting: Claude, Codex and Antigravity.
-const EFFORT: [&str; 3] = ["effort", "reasoningEffort", "thought_level"];
+/// What the providers call their effort setting. A model can have more than one of these, and the first counts.
+const EFFORT: [&str; 6] = ["effort", "reasoningEffort", "thought_level", "reasoning", "variant", "thinking"];
 /// The permission mode that Kaylee asks for herself.
 pub const AUTO: &str = "auto";
 
@@ -104,7 +104,9 @@ impl Provider {
 
 impl Model {
     fn effort(&self) -> Option<&ModelOption> {
-        self.options.iter().find(|option| EFFORT.contains(&option.id.as_str()))
+        // Some have only a switch by one of these names, which has no levels.
+        let option = |id: &&str| self.options.iter().find(|option| option.id == *id && !option.levels().is_empty());
+        EFFORT.iter().find_map(option)
     }
 }
 
@@ -131,8 +133,8 @@ impl Chosen {
 /// The effort in T3's `modelSelection`, if one is set.
 pub fn effort(selection: &Value) -> Option<String> {
     let options = selection["options"].as_array()?;
-    let effort = options.iter().find(|option| option["id"].as_str().is_some_and(|id| EFFORT.contains(&id)))?;
-    effort["value"].as_str().map(Into::into)
+    let value = |id: &&str| options.iter().find(|option| option["id"] == **id)?["value"].as_str();
+    EFFORT.iter().find_map(value).map(Into::into)
 }
 
 pub async fn list(t3: &Client, default_model: &str) -> Result<Models> {

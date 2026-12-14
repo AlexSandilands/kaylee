@@ -26,7 +26,7 @@ use crate::{Refusal, Result, refuse};
 /// These add up to less than the whole request may take: see `MAX_TIME` in `http.rs`.
 const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(15);
-const ACT: Duration = Duration::from_secs(50);
+const ACT: Duration = Duration::from_secs(40);
 const BEFORE_RETRY: Duration = Duration::from_secs(2);
 
 pub const CHANGED: &str = "T3 gave an answer Kaylee does not understand; was it updated?";
@@ -86,7 +86,8 @@ impl Tool {
 pub enum Failure {
     /// Kaylee did not get to ask, so nothing happened.
     NotAsked(Refusal),
-    /// T3 said no.
+    /// T3 said no. For a tool that changes something, that alone does not mean that nothing was done: T3 also
+    /// fails like this after the change, while it gathers the answer.
     Refused(Refusal),
     /// No answer, so it may have happened or not.
     Lost,
@@ -127,29 +128,26 @@ impl Client {
         self.ask(tool, arguments, READ).await
     }
 
-    /// For tools that change something. `unsure` tells the caller what to do when the outcome is not known.
-    pub async fn act(&self, tool: Tool, arguments: Value, unsure: &str) -> Result<Value> {
-        match self.ask(tool, arguments, ACT).await {
-            Ok(answer) => Ok(answer),
-            Err(Failure::NotAsked(why) | Failure::Refused(why)) => Err(why),
-            Err(Failure::Lost) => refuse(format!("T3 did not answer. {unsure}")),
-        }
+    /// For tools that change something. `check` tells the caller where to look when the outcome is not known.
+    pub async fn act(&self, tool: Tool, arguments: Value, check: &str) -> Result<Value> {
+        self.ask(tool, arguments, ACT).await.or_else(|failure| unsure(failure, check))
     }
 
-    /// Like `act`, for tools that do a request only once however often it comes. So a lost answer is asked
-    /// for once more.
-    pub async fn act_once(&self, tool: Tool, mut arguments: Value, unsure: &str) -> Result<Value> {
+    /// Like `act`, for tools that do a request only once however often it comes, and then give the same
+    /// answer again. So this asks twice before it gives up.
+    pub async fn act_once(&self, tool: Tool, mut arguments: Value, check: &str) -> Result<Value> {
         arguments["clientRequestId"] = format!("kaylee-{:032x}", rand::random::<u128>()).into();
         match self.ask(tool, arguments.clone(), ACT).await {
             Ok(answer) => return Ok(answer),
-            Err(Failure::NotAsked(why) | Failure::Refused(why)) => return Err(why),
+            Err(Failure::NotAsked(why)) => return Err(why),
+            Err(Failure::Refused(_)) => {}
             Err(Failure::Lost) => tokio::time::sleep(BEFORE_RETRY).await,
         }
-        // Whatever goes wrong now, the first request may have gone through.
-        match self.ask(tool, arguments, ACT).await {
-            Ok(answer) => Ok(answer),
-            Err(_) => refuse(format!("T3 did not answer. {unsure}")),
-        }
+        self.ask(tool, arguments, ACT).await.or_else(|failure| match failure {
+            // Not asked again, but it was the first time.
+            Failure::NotAsked(_) => unsure(Failure::Lost, check),
+            failure => unsure(failure, check),
+        })
     }
 
     /// For `kaylee check`.
@@ -202,6 +200,14 @@ fn read(answer: CallToolResult) -> Result<Value, Failure> {
         return refused(&text);
     }
     Ok(answer.structured_content.or_else(|| serde_json::from_str(&text).ok()).unwrap_or_default())
+}
+
+fn unsure<T>(failure: Failure, check: &str) -> Result<T> {
+    match failure {
+        Failure::NotAsked(why) => Err(why),
+        Failure::Refused(Refusal(why)) => refuse(format!("{why}\nUnless that means that nothing was done, {check}")),
+        Failure::Lost => refuse(format!("T3 did not answer, so it may have been done: {check}")),
+    }
 }
 
 fn refused<T>(why: &str) -> Result<T, Failure> {

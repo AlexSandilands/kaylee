@@ -339,7 +339,7 @@ impl Kaylee {
         answer("kaylee_t3_send_message", send).await
     }
 
-    /// Stop what a thread is doing, like the Stop button in T3. A message starts it again.
+    /// Stop what a thread is doing, like the Stop button in T3. Its queued messages wait too.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,

@@ -60,7 +60,7 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
   this too, and a test checks it.
 - **Which threads.** Those of approved projects, and those outside any project that were started through MCP or the
   `t3` command, as Kaylee's are. She never shows or touches the ones without a project that you opened in the app, nor a fork or
-  subagent of one. See [T3](#t3).
+  subagent of one. A separate thread that an agent in one of them starts does show. See [T3](#t3).
 - **The acting tools** are `kaylee_t3_start_thread`, `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`,
   `kaylee_t3_stop_thread`, `kaylee_t3_settle_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. All
   but stopping and settling can set an agent to work.
@@ -211,7 +211,7 @@ Kaylee uses T3's own MCP server, at `KAYLEE_T3_URL`, which can only be on the ho
 `kaylee t3-login` signs Kaylee in to T3 (step C3). T3 gives a sign-in for 30 days and no way to renew it, so you do this
 about once a month.
 
-- **In the last seven days**, every T3 result has a warning, and Claude is told to pass it on. `kaylee check` shows the days that are left.
+- **In the last seven days**, every result of a T3 tool that worked has a warning, and Claude is told to pass it on. `kaylee check` shows the days that are left.
 - **When it has ended**, the T3 tools say so and do nothing. Aboard and mail go on.
 - **A new sign-in works at once**, without a restart, and ends the one before.
 - **It needs Full access.** T3 refuses to message, stop or settle a thread that may do more than the client that asks.
@@ -240,8 +240,10 @@ use `sudo`, but that is only text.
 - **Providers without Auto** are refused for the two starts that need it.
 - **Provider, model and effort** can be chosen for each start. Left out, they are `claudeAgent`, `KAYLEE_T3_MODEL` and the model's own
   default effort. Another provider needs a model too. Unknown values are refused, with the ones there are.
-- **A lost answer.** Kaylee asks once more with the same request id, so T3 does not start or send twice. If that fails too, she says
-  that it may have happened.
+- **A lost answer or an error.** T3 can fail after it has done what was asked. So when it starts a thread, sends a message or stops
+  a thread, Kaylee asks once more with the same request id, which T3 does only once. If that fails too, she passes on what T3 said and
+  where to check. She does not repeat settling a thread or answering a question, and says where to check at once.
+- **A message that waits for its turn** hides the reply to the one before it, so that Claude does not take that for the new one.
 
 Checked against the source of T3 Code 0.1.16-nightly.20261211.6081. Kaylee finds the threads outside any project by the folder
 `~/.t3/scratch`, so a T3 with its data elsewhere shows none.

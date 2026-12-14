@@ -77,6 +77,8 @@ struct State {
     /// The launches and messages that were done, by request id.
     done: HashMap<String, Value>,
     tokens: Vec<String>,
+    /// So many times this tool does its work and then says that it failed.
+    fail: (String, usize),
     /// So many answers to this tool get lost on the way, after it has done its work.
     lose: (String, usize),
     /// What the owner chooses on the approval page.
@@ -167,7 +169,7 @@ impl FakeT3 {
             "relationshipToParent": null, "status": "completed", "latestRunId": "run-1",
             "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "runtimeMode": "full-access",
             "linkedPullRequest": null, "pullRequests": [], "branch": null, "pendingRequestCount": 0, "settled": false,
-            "updatedAt": "2026-12-14T00:00:00Z",
+            "updatedAt": "2026-12-14T00:00:00Z", "recentRuns": [{ "runId": "run-1", "status": "completed" }],
         });
         thread.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
         let items = vec![message("user", "user_message", "Do it"), message("agent", "assistant_message", "Done.")];
@@ -266,7 +268,9 @@ impl FakeT3 {
         let id = asked["threadId"].as_str().unwrap_or_default().to_owned();
         let at = state.threads.iter().position(|thread| thread["threadId"] == id.as_str());
         let repeated = asked["clientRequestId"].as_str().and_then(|id| state.done.get(id).cloned());
-        if let Some(answer) = repeated {
+        if let Some(answer) = repeated
+            && state.fail.1 == 0
+        {
             return Ok(answer);
         }
         let answer = match tool {
@@ -279,13 +283,22 @@ impl FakeT3 {
             "t3_thread_search" => {
                 assert!(asked["projectId"].is_string(), "this would search every project");
                 let threads = state.threads.iter().filter(|thread| thread["projectId"] == asked["projectId"]);
-                let matches = threads.map(|thread| {
-                    json!({
-                        "threadId": thread["threadId"], "projectId": thread["projectId"], "title": thread["title"],
-                        "source": "title", "snippet": "A title", "messageCreatedAt": thread["updatedAt"],
+                let mut matches: Vec<_> = threads
+                    .map(|thread| {
+                        let mut found = json!({
+                            "threadId": thread["threadId"], "projectId": thread["projectId"],
+                            "title": thread["title"], "source": "title",
+                        });
+                        if let Some(said) = thread["said"].as_str() {
+                            found["source"] = "user".into();
+                            found["snippet"] = said.into();
+                            found["messageCreatedAt"] = thread["updatedAt"].clone();
+                        }
+                        found
                     })
-                });
-                json!({ "matches": matches.collect::<Vec<_>>() })
+                    .collect();
+                matches.sort_by_key(|found| found["source"] != "title");
+                json!({ "matches": matches })
             }
             "t3_thread_launch" => {
                 let new = format!("thread-{}", state.threads.len() + 1);
@@ -306,14 +319,26 @@ impl FakeT3 {
             "t3_thread_read" if asked["itemId"].is_string() => {
                 json!({ "thread": {}, "items": [{ "text": "y".repeat(15_000), "nextTextOffset": 35_000 }] })
             }
-            "t3_thread_read" => json!({ "thread": state.threads[at.unwrap()], "items": state.items[&id] }),
+            "t3_thread_read" => {
+                let (thread, items) = (&state.threads[at.unwrap()], &state.items[&id]);
+                // A null item stands for the end of the newest page.
+                let cut = items.iter().rposition(Value::is_null);
+                let (items, earlier) = match (cut, asked["beforePosition"].is_null()) {
+                    (Some(cut), true) => (&items[cut + 1..], json!(cut)),
+                    (Some(cut), false) => (&items[..cut], Value::Null),
+                    (None, _) => (&items[..], Value::Null),
+                };
+                let runs = &thread["recentRuns"];
+                json!({ "thread": thread, "items": items, "recentRuns": runs, "earlierPosition": earlier })
+            }
             "t3_thread_configure" => {
                 let thread = &state.threads[at.unwrap()];
                 json!({ "modelSelection": thread["modelSelection"], "runtimeMode": thread["runtimeMode"] })
             }
             "t3_pending_request" if asked["action"] == "list" => {
-                let live = &state.threads[at.unwrap()]["pendingQuestionRequestIds"];
-                json!({ "requestIds": live.as_array().cloned().unwrap_or_default() })
+                let thread = &state.threads[at.unwrap()];
+                let [old, live] = ["oldQuestions", "pendingQuestionRequestIds"].map(|name| thread[name].as_array());
+                json!({ "requestIds": old.into_iter().chain(live).flatten().collect::<Vec<_>>() })
             }
             "t3_pending_request" if asked["action"] == "read" => json!({ "questions": state.questions }),
             "t3_thread_send" => json!({ "delivery": "started" }),
@@ -323,6 +348,10 @@ impl FakeT3 {
         };
         if let Some(request) = asked["clientRequestId"].as_str() {
             state.done.insert(request.into(), answer.clone());
+        }
+        if state.fail.1 > 0 && state.fail.0 == tool {
+            state.fail.1 -= 1;
+            return Err("The operation could not be completed.".into());
         }
         Ok(answer)
     }
@@ -359,7 +388,7 @@ fn capabilities(search: Option<&str>) -> Value {
         Some(_) => json!([]),
         None => json!([
             { "id": "claude-opus-5-5", "label": "Opus", "options": effort("effort") },
-            { "id": "claude-haiku-5-5" },
+            { "id": "claude-haiku-5-5", "options": [{ "id": "thinking", "values": [false, true], "default": true }] },
         ]),
     };
     let provider = |id: &str, works: bool, models: Value| json!({ "providerInstanceId": id, "displayName": null, "models": models, "canRunChildTask": works });
@@ -368,7 +397,7 @@ fn capabilities(search: Option<&str>) -> Value {
     let mut gemini = provider("antigravity", true, json!([{ "id": "gemini-x", "options": effort("thought_level") }]));
     gemini["runtimeModes"] = json!(["approval-required", "auto", "full-access"]);
     let codex = provider("codex", true, json!([{ "id": "gpt-x", "options": effort("reasoningEffort") }]));
-    let mut careful = provider("careful", true, json!([{ "id": "slow" }]));
+    let mut careful = provider("careful", true, json!([{ "id": "slow", "options": effort("variant") }]));
     careful["runtimeModes"] = json!(["approval-required"]);
     json!({ "providers": [claude, gemini, codex, careful, provider("cursor", false, json!([{ "id": "c" }]))] })
 }
@@ -647,7 +676,7 @@ async fn provider_model_and_effort_must_exist() {
     // One that T3 does not list.
     let started = start(project, json!({ "model": "claude-old-1" })).await.unwrap();
     assert_eq!([&started["model"], &started["effort"]], [&json!("claude-old-1"), &Value::Null]);
-    start(project, slow).await.unwrap();
+    assert_eq!(start(project, slow).await.unwrap()["effort"], "low");
 
     let models = kaylee.call("kaylee_t3_list_models", json!({})).await.unwrap();
     assert_eq!([&models["default_provider"], &models["default_model"]], ["claudeAgent", "claude-opus-5-5"]);
@@ -670,7 +699,7 @@ async fn only_threads_kaylee_may_see_can_be_seen_or_touched() {
             assert!(why.starts_with("no such thread in the approved projects"), "{tool} {thread}: {why}");
         }
     }
-    for thread in ["--help", "", "a b", "../x"] {
+    for thread in ["--help", "", "a b", "../x", "x/%2e"] {
         for (tool, arguments) in thread_tools(thread) {
             assert!(kaylee.call(tool, arguments).await.unwrap_err().contains("not a thread id"), "{tool}");
         }
@@ -705,6 +734,13 @@ async fn only_threads_kaylee_may_see_can_be_seen_or_touched() {
             .all(|call| ["p-kaylee", "p-aboard", "p-scratch"].contains(&call["projectId"].as_str().unwrap()))
     );
     assert!(kaylee.call("kaylee_t3_search_threads", json!({ "query": " x " })).await.is_err());
+
+    // Titles have no time, and still come before what was said.
+    kaylee.t3.add("said", "p-kaylee", json!({ "said": "a title" }));
+    let found = kaylee.call("kaylee_t3_search_threads", json!({ "query": "title" })).await.unwrap();
+    assert_eq!(found["matches"].as_array().unwrap().len(), 3);
+    let last = &found["matches"][2];
+    assert_eq!([&last["thread_id"], &last["found_in"], &last["snippet"]], ["said", "user", "a title"]);
 
     // What she may see, she may use.
     for thread in ["thread-1", "scratch-mcp"] {
@@ -822,6 +858,24 @@ async fn a_message_is_the_answer_if_the_thread_waits_for_one() {
     assert_eq!(answered()["answers"], json!({ "colour": "Blue", "several": ["Blue", "r"] }));
     assert!(t3.calls_to("t3_thread_send").is_empty());
 
+    // One from before T3 restarted can still be answered. One that holds up the agent goes first.
+    t3.lock().questions = json!([colour]);
+    let old = json!({ "pendingRequestCount": 1, "oldQuestions": ["request-0"] });
+    t3.add("asking", "p-kaylee", old);
+    let thread = kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "asking" })).await.unwrap();
+    assert_eq!(
+        [&thread["questions"][0]["question_id"], &thread["waits_for_approval"]],
+        [&json!("colour"), &Value::Null]
+    );
+    send(json!({ "message": "Red" })).await.unwrap();
+    assert_eq!(answered()["requestId"], "request-0");
+    let both = json!({
+        "pendingRequestCount": 3, "oldQuestions": ["request-0"], "pendingQuestionRequestIds": ["request-1"],
+    });
+    t3.add("asking", "p-kaylee", both);
+    assert!(send(json!({ "message": "Red" })).await.unwrap()["waits_for_approval"].is_string());
+    assert_eq!(answered()["requestId"], "request-1");
+
     // Without a question it is a follow-up.
     t3.add("asking", "p-kaylee", json!({}));
     assert!(send(json!({ "answers": [one("colour", &["Red"])] })).await.unwrap_err().contains("asks nothing now"));
@@ -877,6 +931,17 @@ async fn a_thread_shows_the_reply_to_its_latest_message() {
     kaylee.t3.set_items("thread-1", &[ask("One"), reply("Two"), notice]);
     assert_eq!(show().await["last_reply"], "Two");
 
+    let notice = message("system", "user_message", "A task finished");
+    kaylee.t3.set_items("thread-1", &[ask("One"), reply("Long"), Value::Null, notice]);
+    assert_eq!(show().await["last_reply"], "Long");
+    // A message that waits for its turn shows up only as a run.
+    let runs = json!([{ "runId": "run-2", "status": "queued" }, { "runId": "run-1", "status": "completed" }]);
+    kaylee.t3.add("thread-1", "p-kaylee", json!({ "recentRuns": runs }));
+    let thread = show().await;
+    assert_eq!(thread["last_reply"], Value::Null);
+    assert!(thread["last_reply_note"].as_str().unwrap().contains("waits in T3"));
+    kaylee.t3.add("thread-1", "p-kaylee", json!({}));
+
     let mut long = reply(&"x".repeat(20_000));
     long["nextTextOffset"] = 20_000.into();
     kaylee.t3.set_items("thread-1", &[ask("One"), long]);
@@ -913,13 +978,23 @@ async fn a_lost_answer_does_not_start_or_send_twice() {
 
     t3.lock().lose = ("t3_thread_launch".into(), 2);
     let why = kaylee.call(start, new.clone()).await.unwrap_err();
-    assert!(why.contains("may have started") && why.contains("kaylee_t3_list_threads"), "{why}");
+    assert!(why.contains("may have been done") && why.contains("kaylee_t3_list_threads"), "{why}");
     assert_eq!(t3.calls_to("t3_thread_launch").len(), 4);
+
+    // T3 can also fail after it has started the thread.
+    let before = t3.lock().threads.len();
+    t3.lock().fail = ("t3_thread_launch".into(), 1);
+    kaylee.call(start, new.clone()).await.unwrap();
+    assert_eq!(t3.lock().threads.len(), before + 1);
+    t3.lock().fail = ("t3_thread_send".into(), 2);
+    let why =
+        kaylee.call("kaylee_t3_send_message", json!({ "thread_id": "thread-1", "message": "m" })).await.unwrap_err();
+    assert!(why.contains("could not be completed") && why.contains("check kaylee_t3_get_thread"), "{why}");
 
     // T3 has no such guard for settling, so that is asked for once.
     t3.lock().lose = ("t3_thread_organize".into(), 1);
     let why = kaylee.call("kaylee_t3_settle_thread", json!({ "thread_id": "thread-1" })).await.unwrap_err();
-    assert!(why.contains("may have gone through"), "{why}");
+    assert!(why.contains("may have been done"), "{why}");
     assert_eq!(t3.calls_to("t3_thread_organize").len(), 1);
     // The thread runs, even if nothing more is known about it.
     t3.lock().lose = ("t3_thread_configure".into(), 1);
