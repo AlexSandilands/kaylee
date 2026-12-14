@@ -365,10 +365,11 @@ To take it offline: **[sudo]** `sudo /usr/bin/tailscale funnel --https=443 off`
 
 1. Customize > Connectors > Add custom connector, with `https://<machine>.<tailnet>.ts.net/mcp` and
    no client ID or secret. Connect, and sign in.
-   Claude's list shows a grid of dots for Kaylee, not its own icon. Anthropic does not document where that comes from;
-   [users report](https://github.com/anthropics/claude-ai-mcp/issues/838) that Claude looks up the icon of the domain, here `ts.net`. Leave it:
-   users also report that `icons` in the server's own details are [ignored](https://github.com/anthropics/claude-ai-mcp/issues/152)
-   or [break the connection](https://github.com/anthropics/claude-ai-mcp/issues/474), and the address check should not be loosened for an icon.
+   Claude's list shows a generic symbol for Kaylee, or Tailscale's logo, and nothing here can change that: users report that Claude
+   [looks up the icon of the domain](https://github.com/anthropics/claude-ai-mcp/issues/838), here `ts.net`, and
+   [ignores `icons` in the server's own details](https://github.com/anthropics/claude-ai-mcp/issues/152). Anthropic documents those only for
+   [MCP Apps](https://claude.com/docs/connectors/building/mcp-apps/design-guidelines#declare-an-app-icon-for-claude), which Kaylee has none of, and they have
+   [broken connections](https://github.com/anthropics/claude-ai-mcp/issues/474). Do not loosen the address check for an icon.
 2. On the connector's Permissions tab, set `start_t3_thread`, `create_aboard_task` and `run_aboard_task`
    to "Always ask". Never choose "Always allow" for these. The four mail tools only read, so they can be allowed.
 3. Ask for the projects and for the threads of one. Then try a harmless start, also by voice, if you use that:
