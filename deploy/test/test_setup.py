@@ -595,12 +595,5 @@ class AsRoot(unittest.TestCase):
                 self.assertIn("run as root", done.stderr)
 
 
-class TemporaryFailure(unittest.TestCase):
-    """To show that a failing test turns CI's `check` red. Reverted in the next commit."""
-
-    def test_fails(self):
-        self.fail("temporary")
-
-
 if __name__ == "__main__":
     unittest.main()
