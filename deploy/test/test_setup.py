@@ -48,6 +48,10 @@ case "$name $*" in
     "protonmail-bridge-core --cli") touch "$HOME/.config/kaylee/cert.pem" "$HOME/.config/kaylee/key.pem" ;;
     "tmux "*) exit 1 ;;
     "kaylee-server check") echo "ok      KAYLEE_PUBLIC_URL=$KAYLEE_PUBLIC_URL"; [[ ! -e $FAKE/check-fails ]] ;;
+    "kaylee-server t3-login")
+        [[ ! -e $FAKE/t3-refuses ]] || exit 1
+        touch "$FAKE/t3-login"
+        echo '{"token": "x", "expires_at": 99999999999}' >"$HOME/.config/kaylee/t3-token" ;;
     "kaylee-server projects") echo "approved   garden  /home/me/garden" ;;
     "systemctl "*)
         shift # --user
@@ -181,7 +185,7 @@ class Setup(unittest.TestCase):
 
     def test_a_second_run_changes_nothing(self):
         self.run_script("setup rc", ["y", "y"])
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
         before = self.files()
         self.forget_calls()
         # A "yes" to anything that it might still ask, so that a question would show.
@@ -284,7 +288,7 @@ class Setup(unittest.TestCase):
         """For systemd it is active for a moment, for example when something else has its port."""
         self.set("never-listens", "")
         # The second time it counts as running already.
-        for answers in ([*MCP_ANSWERS, *["y"] * 6], ["y"] * 6):
+        for answers in ([*MCP_ANSWERS, *["y"] * 7], ["y"] * 7):
             output = self.run_script("setup mcp", answers, works=False)
             self.assertIn("did not start, or stopped again", output)
             self.assertNotRegex(output, "done   started|is running")
@@ -293,7 +297,7 @@ class Setup(unittest.TestCase):
     # --- The MCP server
 
     def test_mcp_sets_everything_up(self):
-        answers = ["not an address", *MCP_ANSWERS, "y", "y", "y", "y", "y", "y"]
+        answers = ["not an address", *MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"]
         output = self.run_script("setup mcp", answers)
         self.assertIn("does not look right", output)
         settings = self.config / "kaylee.env"
@@ -316,26 +320,45 @@ class Setup(unittest.TestCase):
         self.assertIn("systemctl --user start kaylee-mcp.service", self.calls())
 
     def test_each_root_command_is_shown_exactly(self):
-        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"])
         shown = re.findall(r"^    (sudo .*)$", output, re.M)
         self.assertEqual(shown, self.calls("sudo"))
 
     def test_mcp_goes_on_without_what_was_declined(self):
-        self.run_script("setup mcp", [*MCP_ANSWERS, "n", "n", "n", "y", "n"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "n", "n", "n", "n", "y", "n"])
         self.assertEqual(self.calls("sudo"), [])
         self.assertNotIn("t3 service install", self.calls())
         self.assertIn("systemctl --user start kaylee-mcp.service", self.calls())
 
     def test_mcp_does_not_start_when_a_check_fails(self):
         self.set("check-fails", "")
-        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"], works=False)
+        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"], works=False)
         self.assertIn("some checks failed", output)
         self.assertEqual(self.calls("systemctl --user start"), [])
         self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
 
+    def test_mcp_signs_in_to_t3_when_needed(self):
+        done = self.fake / "t3-login"
+        self.set("t3-refuses", "")
+        output = self.run_script("setup mcp", [*MCP_ANSWERS, *["y"] * 7], works=False)
+        self.assertIn("not signed in to T3", output)
+        self.assertEqual(self.calls("systemctl --user start"), [])
+        (self.fake / "t3-refuses").unlink()
+        self.run_script("setup mcp", ["y"] * 7)
+        self.assertTrue(done.exists())
+        # Not again while that lasts, but once it has ended, or when the file is damaged.
+        done.unlink()
+        self.assertIn("signed in to T3", self.run_script("setup mcp", ["y"] * 7))
+        self.assertFalse(done.exists())
+        for text in ('{"token": "x", "expires_at": 1}', "nonsense"):
+            (self.config / "t3-token").write_text(text)
+            self.run_script("setup mcp", ["y"] * 7)
+            self.assertTrue(done.exists())
+            done.unlink()
+
     def test_another_service_on_the_same_port_is_left_alone(self):
         self.set("serve", '{"Web": {"box.example.ts.net:443": {"Proxy": "http://127.0.0.1:3000"}}}')
-        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"])
         self.assertIn("already serves something else", output)
         self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
 
@@ -343,7 +366,7 @@ class Setup(unittest.TestCase):
 
     def test_mail(self):
         self.assertIn("kaylee setup mcp", self.run_script("setup mail", works=False))
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
         before = (self.config / "kaylee.env").read_text()
         dropin = self.home / ".config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf"
         dropin.parent.mkdir(parents=True)
@@ -377,7 +400,7 @@ class Setup(unittest.TestCase):
         return any(call.startswith("gpg ") and " --decrypt " in call for call in before)
 
     def test_mail_asks_for_its_packages(self):
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
         # The system's programs without these two, which may be installed here.
         programs = self.temp / "programs"
         programs.mkdir()
@@ -394,7 +417,7 @@ class Setup(unittest.TestCase):
         self.assertTrue((self.config / "mail-password").exists())
 
     def test_mail_never_opens_the_app_with_a_locked_keyring(self):
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
         self.set("wrong-passphrase", "")
         output = self.run_script("setup mail", ["y"], works=False)
         self.assertIn("still locked", output)
@@ -422,7 +445,7 @@ class Setup(unittest.TestCase):
 
     def set_up(self):
         self.run_script("setup rc", ["y", "y"])
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
         self.forget_calls()
 
     def test_status(self):

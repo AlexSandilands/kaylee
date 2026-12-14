@@ -33,7 +33,8 @@ TOOLS = """
     kaylee_aboard_create_task kaylee_aboard_get_task kaylee_aboard_list_tasks kaylee_aboard_run_task
     kaylee_mail_list kaylee_mail_list_mailboxes kaylee_mail_read kaylee_mail_search
     kaylee_projects_list kaylee_projects_request
-    kaylee_t3_get_thread kaylee_t3_list_threads kaylee_t3_start_thread
+    kaylee_t3_get_thread kaylee_t3_list_models kaylee_t3_list_threads kaylee_t3_search_threads kaylee_t3_send_message
+    kaylee_t3_settle_thread kaylee_t3_start_scratch_thread kaylee_t3_start_thread kaylee_t3_stop_thread
 """.split()
 # What renamed tools were called before. The file may still have these names, and the server still follows them.
 OLD_NAMES = {

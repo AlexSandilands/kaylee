@@ -204,10 +204,10 @@ async fn failures_say_what_to_do() {
     fs::write(&other.certificate, generate_simple_self_signed(["127.0.0.1".into()]).unwrap().cert.pem()).unwrap();
     assert!(why(Mail::new(other).list("INBOX", Search::default(), 0).await).contains("TLS check"));
 
-    // Bound, so that no other test gets the port, but it never listens.
-    let nothing_there = tokio::net::TcpSocket::new_v4().unwrap();
-    nothing_there.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = nothing_there.local_addr().unwrap().port();
-    let stopped = Mail::new(MailConfig { port, ..app.mail.config.clone() });
+    // Held, so that no other test gets the port, but nothing listens on it.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let nothing_there = held.local_addr().unwrap().port();
+    let stopped = Mail::new(MailConfig { port: nothing_there, ..app.mail.config.clone() });
     assert!(why(stopped.list("INBOX", Search::default(), 0).await).contains("Mail is locked"));
 }

@@ -215,17 +215,36 @@ make_requests_folder() {
 }
 
 offer_t3_service() {
-    local t3
-    t3="$(mcp_setting KAYLEE_T3_BIN)"
-    t3="${t3:-$HOME/.local/bin/t3}"
-    if [[ ! -x "$t3" ]]; then
-        echo "note   T3 Code was not found at $t3, so Kaylee cannot start threads"
+    local t3="$HOME/.local/bin/t3"
+    [[ -x "$t3" ]] || t3="$(command -v t3 || true)"
+    if [[ -z "$t3" ]]; then
+        echo "note   the t3 command was not found, so make sure yourself that T3 Code is back after a reboot"
     elif [[ "$("$t3" service status 2>/dev/null)" == *"Status: installed"* ]]; then
         echo "ok     T3 Code runs as a service"
     elif confirm "T3 Code does not run as a service, so it is gone after a reboot. Run \"$t3 service install\"?"; then
         "$t3" service install || echo "note   that did not work; Kaylee itself does not depend on it"
     else
         echo "Skipped. To do it later: $t3 service install"
+    fi
+}
+
+# Whether there is a sign-in that has not ended. The server reads the same file, and checks more.
+t3_signed_in() {
+    /usr/bin/python3 -Ic 'import json, sys, time; sys.exit(json.load(open(sys.argv[1]))["expires_at"] <= time.time())' \
+        "$CONFIG/t3-token" 2>/dev/null
+}
+
+offer_t3_sign_in() {
+    if t3_signed_in; then
+        echo "ok     Kaylee is signed in to T3"
+        return
+    fi
+    echo
+    echo "Kaylee needs a sign-in to T3, which lasts 30 days. T3 has to be running, and you need a browser."
+    if confirm "Sign in now?"; then
+        mcp_server t3-login || fail "Kaylee is not signed in to T3. Run this again to go on from here."
+    else
+        echo "Skipped. The check below needs it."
     fi
 }
 
@@ -255,6 +274,7 @@ setup_mcp() {
     make_requests_folder
     offer_t3_service
     offer_linger
+    offer_t3_sign_in
 
     step "Checking what the server needs"
     if ! mcp_server check; then
@@ -269,7 +289,7 @@ setup_mcp() {
     echo
     if enable_and_start kaylee-mcp.service; then offer_funnel; fi
     echo
-    echo "What is left is in Claude: adding the connector, and \"Always ask\" for the tools that start agents."
+    echo "What is left is in Claude: adding the connector, and \"Always ask\" for the tools that act."
     echo "See step E of $DOCS"
     echo "To check the server later: kaylee status"
 }

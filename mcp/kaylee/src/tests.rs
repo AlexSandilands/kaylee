@@ -1,4 +1,4 @@
-//! The whole server over HTTP, with a fake AuthKit, a fake `t3` command and a fake Aboard.
+//! The whole server over HTTP, with a fake AuthKit, a fake T3 and a fake Aboard.
 
 use std::{
     collections::HashMap,
@@ -37,6 +37,7 @@ use crate::{
         tests::{command_line, fake_projects, make_pipe, run_script, switch_tool},
     },
     switches::{RENAMED, Switches},
+    t3::tests::FakeT3,
     tools,
 };
 
@@ -56,19 +57,23 @@ const VERSION: &str = "MCP-Protocol-Version";
 const METHOD: &str = "Mcp-Method";
 const NAME: &str = "Mcp-Name";
 
-struct Kaylee {
-    temp: TempDir,
+/// What the tools of all tests logged.
+pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub struct Kaylee {
+    pub temp: TempDir,
     address: String,
     key: EncodingKey,
     board: Board,
-    projects: Projects,
+    pub t3: FakeT3,
+    pub projects: Projects,
     /// What the fake AuthKit publishes.
     published: Arc<Mutex<JwkSet>>,
 }
 
 impl Kaylee {
     /// Two approved projects, and the given settings on top of the ones that are always needed.
-    async fn start(settings: &[(&str, &str)]) -> Kaylee {
+    pub async fn start(settings: &[(&str, &str)]) -> Kaylee {
         let temp = tempfile::tempdir().unwrap();
         let projects = fake_projects(temp.path(), &["kaylee", "aboard"]);
         let key = rsa_key();
@@ -86,20 +91,20 @@ impl Kaylee {
         );
         let board_address = listen(Router::new().route_service("/mcp", fake)).await;
 
-        let t3 = fake_t3(temp.path());
+        let t3 = FakeT3::start(&temp.path().canonicalize().unwrap()).await;
         let mut env: HashMap<&str, String> = HashMap::from([
             ("HOME", temp.path().canonicalize().unwrap().display().to_string()),
             ("KAYLEE_PUBLIC_URL", URL.into()),
             ("KAYLEE_AUTHKIT_URL", ISSUER.into()),
             ("KAYLEE_OWNER_ID", OWNER.into()),
             ("KAYLEE_ABOARD_URL", format!("{board_address}/mcp")),
-            ("KAYLEE_T3_BIN", t3.display().to_string()),
+            ("KAYLEE_T3_URL", t3.url.clone()),
         ]);
         env.extend(settings.iter().map(|(name, value)| (*name, value.to_string())));
         let config = Config::load(|name| env.get(name).cloned()).unwrap();
         let auth = Auth::new(&config).with_keys_from(format!("{keys}/jwks"));
         let address = listen(http::app(&config, auth, http::kaylee(&config, projects.clone()))).await;
-        Kaylee { temp, address, key, board, projects, published }
+        Kaylee { temp, address, key, board, t3, projects, published }
     }
 
     fn token(&self, change: Value) -> String {
@@ -125,7 +130,7 @@ impl Kaylee {
         request.send().await.unwrap()
     }
 
-    async fn ask(&self, method: &str, params: Value) -> Value {
+    pub async fn ask(&self, method: &str, params: Value) -> Value {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         let answer = self.post(Some(&self.token(json!({}))), &body).await;
         assert_eq!(answer.status(), StatusCode::OK);
@@ -162,26 +167,20 @@ impl Kaylee {
         (answer.status(), answer.json().await.unwrap())
     }
 
-    async fn tools(&self) -> Vec<String> {
+    pub async fn tools(&self) -> Vec<String> {
         let tools = self.ask("tools/list", json!({})).await;
         tools["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().into()).collect()
     }
 
     /// The tool's result, or why it refused.
-    async fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+    pub async fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
         let result = self.ask("tools/call", json!({ "name": tool, "arguments": arguments })).await;
         let text = result["content"][0]["text"].as_str().unwrap();
         if result["isError"] == true { Err(text.into()) } else { Ok(serde_json::from_str(text).unwrap()) }
     }
-
-    /// What the fake `t3` was called with, one line per call.
-    fn t3_calls(&self) -> Vec<String> {
-        let log = fs::read_to_string(self.temp.path().join("t3.log")).unwrap_or_default();
-        log.lines().map(Into::into).collect()
-    }
 }
 
-async fn listen(app: Router) -> String {
+pub async fn listen(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -211,28 +210,6 @@ fn token_by(key: &EncodingKey, id: &str, change: Value) -> String {
     claims.as_object_mut().unwrap().retain(|_, value| !value.is_null());
     let header = Header { kid: Some(id.into()), ..Header::new(Algorithm::RS256) };
     encode(&header, &claims, key).unwrap()
-}
-
-fn fake_t3(folder: &Path) -> PathBuf {
-    let path = folder.join("t3");
-    let script = format!(
-        r#"#!/bin/sh
-cd '{}'
-echo "$*" >> t3.log
-case "$2" in
-  start) cat > prompt; echo '{{"threadId":"thread-1"}}' ;;
-  list) case "$*" in
-    */code/kaylee*) echo '[{{"threadId":"thread-1","title":"One","status":"completed"}}]' ;;
-    *) echo '[]' ;;
-  esac ;;
-  show) echo '{{"thread":{{"title":"One","status":"completed","pendingRequestCount":0}},"messages":[{{"role":"assistant","text":"Done."}}]}}' ;;
-esac
-"#,
-        folder.display()
-    );
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
 }
 
 /// Answers like Aboard, and remembers what it was asked.
@@ -562,19 +539,13 @@ async fn agents_start_only_in_approved_projects_and_not_too_often() {
 
     assert!(start("elsewhere").await.unwrap_err().contains("Approved: kaylee, aboard"));
     assert!(start("../kaylee").await.is_err());
-    assert!(kaylee.t3_calls().is_empty());
+    assert!(kaylee.t3.calls().is_empty());
 
     let started = start("Kaylee").await.unwrap();
-    assert_eq!(started["thread_id"], "thread-1");
-    let call = &kaylee.t3_calls()[0];
-    assert!(call.starts_with("thread start --title=Fix it; now --provider=claudeAgent "), "{call}");
-    assert!(call.contains("--worktree=main --branch=kaylee/fix-it-now-") && call.ends_with("/code/kaylee -"), "{call}");
-    assert!(fs::read_to_string(kaylee.temp.path().join("prompt")).unwrap().ends_with("\n\nPlease $(fix) it"));
-
-    let thread = kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "thread-1" })).await.unwrap();
-    assert_eq!(thread["last_reply"], "Done.");
-    assert!(kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "thread-2" })).await.is_err());
-    assert!(kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "--help" })).await.is_err());
+    assert_eq!(started["project"], "kaylee");
+    let call = &kaylee.t3.calls_to("t3_thread_launch")[0];
+    assert_eq!([&call["projectId"], &call["title"]], ["p-kaylee", "Fix it; now"]);
+    assert!(call["message"].as_str().unwrap().ends_with("\n\nPlease $(fix) it"));
 
     // Threads and tasks share the limit. What was refused does not count.
     assert!(kaylee.call("kaylee_aboard_run_task", json!({ "task": "#10" })).await.is_err());
@@ -635,7 +606,7 @@ async fn a_tool_is_off_for_every_client_until_it_is_on_again() {
     let without: Vec<_> = all.iter().filter(|name| *name != "kaylee_t3_start_thread").cloned().collect();
     assert_eq!(kaylee.tools().await, without);
     assert!(kaylee.call("kaylee_t3_start_thread", start.clone()).await.unwrap_err().contains("switched this tool off"));
-    assert!(kaylee.t3_calls().is_empty());
+    assert!(kaylee.t3.calls().is_empty());
     kaylee.call("kaylee_projects_list", json!({})).await.unwrap();
 
     // The mail-only server, in one long session.
@@ -861,7 +832,7 @@ async fn a_tool_that_was_off_by_its_old_name_stays_off() {
     let start = json!({ "project_name": "kaylee", "title": "t", "prompt": "p" });
     let refused = kaylee.call("kaylee_t3_start_thread", start.clone()).await.unwrap_err();
     assert!(refused.contains("switched this tool off"), "{refused}");
-    assert!(kaylee.t3_calls().is_empty());
+    assert!(kaylee.t3.calls().is_empty());
 
     // It is off already, and the script says so. Switching it on clears both names, and nothing else.
     assert!(switch("off", "kaylee_t3_start_thread").contains("already off"));

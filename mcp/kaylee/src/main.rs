@@ -14,7 +14,7 @@ mod t3;
 mod tests;
 mod tools;
 
-use std::{fmt, os::unix::fs::MetadataExt, process::ExitCode};
+use std::{fmt, os::unix::fs::MetadataExt, path::Path, process::ExitCode};
 
 use crate::{
     aboard::Aboard,
@@ -23,7 +23,7 @@ use crate::{
     mail::Mail,
     projects::Projects,
     switches::Switches,
-    t3::T3,
+    t3::{Login, T3, sign_in_file},
 };
 
 /// The only error type: a sentence for the caller. It never holds mail, prompts or secrets.
@@ -47,6 +47,7 @@ usage: kaylee serve     serve Claude over HTTP on 127.0.0.1
        kaylee mail      serve only the mail tools, over stdio
        kaylee check     try everything the server needs, changing nothing
        kaylee projects  show approved and requested projects
+       kaylee t3-login  sign in to T3 for another month
        kaylee version   the installed version
        sudo /usr/bin/kaylee approve NAME [FOLDER]
                         let remote callers start agents in a project
@@ -89,6 +90,7 @@ fn main() -> ExitCode {
         ["serve"] => with_settings(|config| run(http::serve(config))),
         ["mail"] => with_settings_for_mail(|config| run(tools::serve_mail(Mail::new(config)))),
         ["check"] => with_settings(|config| run(check(config))),
+        ["t3-login"] => sign_in_to_t3(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -133,6 +135,37 @@ fn show_projects() -> Done {
     Ok(())
 }
 
+/// Needs none of the other settings, so it also works before they are all there.
+fn sign_in_to_t3() -> Done {
+    let url = config::t3_url(setting).map_err(|why| (BAD_SETTINGS, why))?;
+    let Some(home) = setting("HOME").filter(|home| !home.is_empty()) else {
+        return Err((BAD_SETTINGS, Refusal("HOME is not set".into())));
+    };
+    run(async {
+        let login = Login::begin(&url).await?;
+        println!(
+            "Open this address in a browser on this machine. From another one, first run there:\n\
+             ssh -L {port}:127.0.0.1:{port} <this machine>\n\n{link}\n\n\
+             1. If T3 asks for a code, `t3 auth pairing create` on this machine gives one.\n\
+             2. Choose Full access, and approve.\n\
+             3. The browser then shows a page that cannot be reached. Copy its whole address, paste it here and \
+             press Enter. It is good for one minute.",
+            port = url.trim_start_matches("http://127.0.0.1:").trim_end_matches("/mcp"),
+            link = login.link,
+        );
+        let mut address = String::new();
+        if std::io::stdin().read_line(&mut address).is_err() {
+            return refuse("nothing could be read");
+        }
+        let sign_in = login.finish(&address, &sign_in_file(Path::new(&home))).await?;
+        println!(
+            "Signed in to T3 for {} days. The server uses it from now on, without a restart.",
+            sign_in.days_left()
+        );
+        Ok(())
+    })
+}
+
 /// Read-only: lists threads, tool names and mailboxes, and prints only counts.
 async fn check(config: Config) -> Result<()> {
     let projects = Projects::system();
@@ -155,9 +188,15 @@ async fn check(config: Config) -> Result<()> {
     let off = Switches::beside(&projects).names();
     report("switched-off tools", off.map(|names| if names.is_empty() { "none".into() } else { names.join(", ") }));
     let t3 = T3::new(&config, projects.clone());
-    for project in approved.unwrap_or_default() {
-        let threads = t3.list(&project.name).await;
-        report(&format!("T3 threads in {}", project.name), threads.map(|list| list.threads.len().to_string()));
+    let sign_in = t3.check_sign_in();
+    let signed_in = sign_in.is_ok();
+    report("T3 sign-in", sign_in);
+    if signed_in {
+        report("T3", t3.check().await);
+        for project in approved.unwrap_or_default() {
+            let threads = t3.list(Some(&project.name)).await;
+            report(&format!("T3 threads in {}", project.name), threads.map(|list| list.threads.len().to_string()));
+        }
     }
     report("Aboard", aboard.check().await);
     match config.mail {

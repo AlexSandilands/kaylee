@@ -10,7 +10,7 @@
 #
 # The Remote Control here signs in as you, and shows up in Claude as a machine of its own. The server here
 # reads the real approved projects and saves requests in the real folder, as those paths are fixed, and it
-# talks to the real T3 and Aboard.
+# talks to the real T3 and Aboard, with the same T3 sign-in (~/.config/kaylee/t3-token).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
