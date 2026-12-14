@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Unlock the keyring of Proton Mail Bridge, then start it. Run this after each reboot; see
-# docs/kaylee-mcp.md. The app must never start with a locked keyring, because after a few tries it
+# /usr/share/doc/kaylee/kaylee-mcp.md. The app must never start with a locked keyring, because after a few tries it
 # throws away the accounts stored in it.
 set -euo pipefail
 
-keyring="$HOME/.local/share/kaylee-mail"
+# shellcheck source=common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-# Asks for the passphrase. gpg-agent then remembers it until the next reboot.
-GNUPGHOME="$keyring/gnupg" gpg --quiet --yes --pinentry-mode=loopback \
-  --output /dev/null --decrypt "$keyring/unlocked.gpg"
-
+unlock_mail_keyring
 systemctl --user start protonmail-bridge
 echo "Proton's mail app: $(systemctl --user is-active protonmail-bridge)"

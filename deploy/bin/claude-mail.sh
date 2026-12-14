@@ -14,7 +14,7 @@ exec claude --setting-sources "" --tools "" --allowedTools "mcp__kaylee-mail__*"
   "mcpServers": {
     "kaylee-mail": {
       "command": "sh",
-      "args": ["-c", "set -a; . \"$HOME/.config/kaylee/kaylee.env\"; exec /usr/local/bin/kaylee mail"]
+      "args": ["-c", "set -a; . \"$HOME/.config/kaylee/kaylee.env\"; exec /usr/bin/kaylee mail"]
     }
   }
 }' --strict-mcp-config "$@" # an option that takes no value goes last, or it would swallow the question

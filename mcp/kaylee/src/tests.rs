@@ -749,14 +749,35 @@ fn only_root_can_change_something_with_the_script() {
     for args in [&["tool"][..], &["tool", "kaylee_mail_read"], &["tool", "maybe", "kaylee_mail_read"], &["approve"]] {
         assert!(command_line(&projects, 0, args).starts_with("usage"), "{args:?}");
     }
-    assert!(command_line(&projects, 0, &["serve"]).contains("only `approve` and `tool`"));
-    assert!(command_line(&projects, 1000, &["serve"]).starts_with("server"));
+    // Everything else, the setup above all, is refused as root. As the owner it is passed on.
+    for (args, runs) in [
+        (&["serve"][..], "/usr/lib/kaylee/kaylee-server ['kaylee', 'serve']"),
+        (&[], "/usr/lib/kaylee/kaylee-server ['kaylee']"),
+        (&["setup", "rc"], "/usr/lib/kaylee/setup.sh ['setup.sh', 'setup', 'rc']"),
+        (&["status"], "/usr/lib/kaylee/service.sh ['service.sh', 'status']"),
+        (&["restart", "mcp"], "/usr/lib/kaylee/service.sh ['service.sh', 'restart', 'mcp']"),
+        (&["remove"], "/usr/lib/kaylee/service.sh ['service.sh', 'remove']"),
+        (&["unlock-mail"], "/usr/lib/kaylee/unlock-mail.sh ['unlock-mail.sh']"),
+        (&["claude-mail", "Any news?"], "/usr/lib/kaylee/claude-mail.sh ['claude-mail.sh', 'Any news?']"),
+    ] {
+        assert!(command_line(&projects, 0, args).contains("only `approve` and `tool`"), "{args:?}");
+        assert_eq!(command_line(&projects, 1000, args), format!("runs {runs}\n"));
+    }
     assert!(!etc.exists());
 
     assert!(command_line(&projects, 0, &["approve", "kaylee"]).contains("Approved kaylee"));
     assert!(switch_tool(&projects, "off", "kaylee_mail_read").contains("now off"));
     // The server can read it, whatever root's umask is, and only root can take the lock.
     assert_eq!((mode(etc), mode(&etc.join("disabled-tools")), mode(&etc.join("lock"))), (0o755, 0o644, 0o600));
+}
+
+#[test]
+fn the_running_version_is_recorded() {
+    let temp = tempfile::tempdir().unwrap();
+    http::record_version(temp.path());
+    assert_eq!(fs::read_to_string(temp.path().join("version")).unwrap(), format!("{}\n", crate::VERSION));
+    // A folder that is gone is no reason to stop.
+    http::record_version(&temp.path().join("missing"));
 }
 
 #[test]

@@ -2,36 +2,36 @@
 
 Notes for any agent (Claude Code, T3 threads, other tools) working in this repo.
 
-Repo for the always-on Claude Code ("Kaylee") setup on this machine.
+Repo for the always-on Claude Code ("Kaylee") setup on the owner's Linux machines.
 
 ## Working in this repo
 
-- Remote Control runs as the systemd user unit `claude-rc@<instance>.service`,
-  inside tmux on its own socket: `tmux -L kaylee`, session `claude-rc-<instance>`.
-- Instance config lives in `deploy/rc/<instance>.env`; default instance is `kaylee`.
-- This repo is live: the `kaylee` instance runs in this folder (`RC_FOLDER`), the
-  installed unit is a symlink to `deploy/systemd/claude-rc@.service`, and the unit runs
-  `deploy/bin/*.sh` from the working tree. Edits and branch switches take effect at the
-  next `daemon-reload` (unit) or instance restart (scripts, env), so keep `main` working,
-  and do not restart, stop or reinstall the service from a session running under it
-  unless asked. README.md has the commands to apply changes.
-- Kaylee's MCP server (`mcp/kaylee`, Rust) is not live from this folder: its unit runs the
-  root-owned `/usr/local/bin/kaylee-server`, which only the owner installs. `docs/kaylee-mcp.md` covers it.
-  Before a commit there: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test`. It faces the internet and starts agents, so keep it small, and never add a
-  tool that approves projects, switches tools on or off, turns on auto-merge or changes mail.
+- The installed Kaylee does not run from a checkout: it is a pacman package, with its scripts in `/usr/lib/kaylee` and
+  its units in `/usr/lib/systemd/user`. So edit and switch branches here freely. A change reaches a machine through a
+  release, which only the owner publishes: `docs/releases.md`. To try a checkout next to the installed one: `deploy/dev.sh`.
+- Do not restart, stop, set up or remove the installed services (`kaylee restart`, `setup`, `remove`) unless asked, and never
+  from a session running under them. `kaylee status` is safe.
+- Remote Control runs as the systemd user unit `claude-rc@<instance>.service`, inside tmux on its own socket:
+  `tmux -L kaylee`, session `claude-rc-<instance>`. Never kill tmux servers or sessions you did not start; only
+  `claude-rc-<instance>` sessions on the `kaylee` socket belong to Kaylee, and `claude-rc-dev` on `kaylee-dev` to `deploy/dev.sh`.
+- Settings belong to the user, in `~/.config/kaylee`. The package only has examples. No script may overwrite settings.
+- Before a commit, run what CI runs for what you changed; README.md lists it under Development. For `mcp/kaylee`:
+  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+- Kaylee's MCP server (`mcp/kaylee`, Rust; `docs/kaylee-mcp.md`) faces the internet and starts agents, so keep it small, and
+  never add a tool that approves projects, switches tools on or off, turns on auto-merge or changes mail.
   Name every tool `kaylee_<area>_<action>`, in lowercase with underscores. The areas are `t3`, `aboard`, `projects` and
   `mail`; add a new one here, in the docs and in the test that checks the names. A renamed tool also goes into
   `RENAMED` in `switches.rs` and `OLD_NAMES` in the script, so that one the owner switched off stays off.
   Kaylee's sign-in to T3 allows everything there, so she calls only the T3 tools that `src/t3/client.rs` names, and no caller
   may choose a thread's permission mode.
-  If mail is set up, signed-in remote callers can read it. `mcp/kaylee/kaylee` is the only code there that runs as root:
-  keep it a short script that the owner can read, and never run the compiled server as root.
-- If installed, these do run from this folder: `deploy/systemd/kaylee-mcp.service`, `deploy/bin/unlock-mail.sh`,
-  `deploy/bin/claude-mail.sh` and the drop-in in `deploy/systemd/protonmail-bridge.service.d/`.
-- Never run `sudo` from scripts; print the command for the user instead.
-- Never kill tmux servers or sessions you did not start; only `claude-rc-<instance>`
-  sessions on the `kaylee` socket belong to this repo.
+  If mail is set up, signed-in remote callers can read it.
+- `mcp/kaylee/kaylee` is the only code that runs as root: keep it a short script that the owner can read, and never run the
+  compiled server or the shell scripts as root. The package must not get an install script, which pacman would run as root.
+- Never run `sudo` from scripts; print the command for the user instead. The one exception, agreed with the owner, is
+  `kaylee setup`: through `as_root` in `deploy/bin/common.sh` it shows each exact command, and runs it only after a yes in a
+  terminal. Do not add another way around that, such as a `--yes` option.
+- Never make the real signing key, touch GitHub's `release` environment, publish a release, or run `install-arch.sh` outside a
+  throwaway container. Those are the owner's.
 - Secrets and `*.local.env` files are git-ignored; keep them out of commits.
 
 ## Reporting back to the session that started you

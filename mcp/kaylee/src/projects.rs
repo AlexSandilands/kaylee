@@ -218,7 +218,10 @@ etc, root, user, *args = sys.argv[2:]
 kaylee.switch_tool.__kwdefaults__.update(etc=etc, root=int(root))
 kaylee.approve = lambda *args: f'approve{args}'
 os.geteuid = lambda: int(user)
-os.execv = lambda *args: print('server', args)
+def execv(*args):
+    print('runs', *args)
+    raise SystemExit
+os.execv = execv
 try:
     kaylee.main(args)
 except kaylee.Refusal as why:

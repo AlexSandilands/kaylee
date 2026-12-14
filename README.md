@@ -1,122 +1,165 @@
 # kaylee
 
-Always-on Claude Code setup for one Linux machine. It is a personal setup, so expect to adapt
-paths and names to your own.
+Always-on Claude Code for a Linux machine. It is a personal setup, so expect to adapt names to your own.
 
-## Layout
+- **Remote Control:** `claude remote-control` as a service, so that you can start Claude Code sessions on the machine
+  from Claude, also after a reboot.
+- **An MCP server:** lets Claude start and check T3 threads and Aboard tasks there, and optionally read your Proton mail.
+  [docs/kaylee-mcp.md](docs/kaylee-mcp.md) has its design, its risks and all setup steps.
 
-- `deploy/bin/` – runtime scripts: `rc-run.sh` (Remote Control supervisor loop),
-  `rc-reap.sh` (kills a left-over `claude remote-control`), `rc-panelog.sh` (bounded pane log)
-- `deploy/rc/` – one `<instance>.env` per Remote Control instance (folder, flags, session name)
-- `deploy/systemd/` – user unit templates (`claude-rc@.service`)
-- `deploy/install.sh`, `uninstall.sh`, `check.sh` – manage an instance (default: `kaylee`)
-- `mcp/kaylee/` – Kaylee's MCP server, in Rust: T3 threads, Aboard tasks and read-only Proton mail
-  for Claude Duet and Claude on the tailnet.
-  [docs/kaylee-mcp.md](docs/kaylee-mcp.md) has the design and the setup steps
-- `deploy/systemd/kaylee-mcp.service` – its user unit; `deploy/bin/unlock-mail.sh` and
-  `deploy/systemd/protonmail-bridge.service.d/` – unlocking mail after a reboot;
-  `deploy/bin/claude-mail.sh` – Claude Code with only the mail tools
+Each part is optional. A machine can have Remote Control only.
 
-## Remote Control service
+## Install
 
-`claude remote-control` runs as the systemd user unit `claude-rc@<instance>.service`,
-inside tmux on its own socket (`tmux -L kaylee`, session `claude-rc-<instance>`).
+On Arch Linux and what is based on it, x86-64:
 
 ```sh
-deploy/install.sh            # link unit, daemon-reload, enable claude-rc@kaylee (does not start it)
-systemctl --user start claude-rc@kaylee
-deploy/check.sh              # unit state, tmux session, last 20 log lines; exits 1 on a problem
-tmux -L kaylee attach -t =claude-rc-kaylee   # watch it (detach: C-b d)
-deploy/uninstall.sh          # stop, disable, remove the unit link
+curl -fsSLO https://github.com/AlexSandilands/kaylee/releases/download/pacman/install-arch.sh
+less install-arch.sh
+sudo bash install-arch.sh
 ```
 
-All three scripts take an instance name (`deploy/install.sh other` uses `deploy/rc/other.env`).
-None of them runs `sudo`.
-
-### First start: the trust prompt
-
-The first time Remote Control starts in a folder it stops at a one-time prompt,
-`Trust <folder>? [y/N]`, and does nothing until it is answered. `deploy/check.sh`
-reports this (and exits 1). Answer it once:
+This trusts the key that Kaylee's packages are signed with, adds the pacman repo in `/etc/pacman.d/kaylee.conf`, and
+installs the package. Then, as yourself, in a terminal:
 
 ```sh
-tmux -L kaylee attach -t =claude-rc-kaylee   # type y, Enter; detach with C-b d
+kaylee setup rc      # Remote Control
+kaylee setup mcp     # the MCP server; do step A of docs/kaylee-mcp.md first
+kaylee setup mail    # mail for the MCP server
+kaylee status        # what is set up, whether it runs, and in which version
 ```
+
+- Setup does what is missing and leaves the rest alone, so run it again whenever something is unclear. It never
+  overwrites settings.
+- When something needs root, it shows the exact command, and runs it with `sudo` only after you say yes.
+- **The first start in a folder stops at a question**, `Trust <folder>? [y/N]`, and does nothing until it is answered.
+  `kaylee status` shows that. Answer it once: `tmux -L kaylee attach -t '=claude-rc-kaylee'`, type `y`, Enter, and leave
+  with Ctrl-b d.
+
+Remote Control needs Claude Code 2.1.302 or later in `~/.local/bin`, signed in with a claude.ai account.
+
+### Several machines
+
+Do the same on each. Every machine has its own settings, and its own copy of everything below in your home folder. In
+Claude, Remote Control shows up as `<host name> · kaylee`, unless `RC_NAME` says otherwise.
+
+## Update, go back, remove
+
+**Update:** `sudo pacman -Syu`, with everything else. An update never restarts a running service: the old version
+goes on until you restart it or the machine reboots. `kaylee status` says when that is the case. Then:
+
+```sh
+kaylee restart       # all that is in use. Asks first: it ends the Remote Control sessions on this machine
+kaylee restart mcp   # only the MCP server; threads and tasks go on
+```
+
+**Go back a version:** every release has its own signed package. The pacman repo has only the newest.
+
+```sh
+sudo pacman -U https://github.com/AlexSandilands/kaylee/releases/download/v1.2.3/kaylee-1.2.3-1-x86_64.pkg.tar.zst
+kaylee restart
+```
+
+The next `pacman -Syu` updates it again. To stay on the old version, add `IgnorePkg = kaylee` to `/etc/pacman.conf`.
+
+**Remove:** `kaylee remove` stops and disables the services, also one at a time (`kaylee remove mcp`), and then shows the
+commands for the rest: the package, the public address, and the approved projects. Your settings and logs stay until
+you delete them. To take out the pacman repo too, delete `/etc/pacman.d/kaylee.conf` and its `Include` line in
+`/etc/pacman.conf`, and stop trusting its key: `sudo pacman-key --delete <fingerprint>`, with the `key_fingerprint` from
+`packaging/install-arch.sh`.
+
+## Where things are
+
+| What | Where |
+| - | - |
+| The command | `/usr/bin/kaylee` |
+| Server and scripts | `/usr/lib/kaylee/` |
+| Units | `/usr/lib/systemd/user/` |
+| Remote Control settings | `~/.config/kaylee/rc/<instance>.env` |
+| MCP server settings | `~/.config/kaylee/kaylee.env` |
+| Remote Control logs | `~/.local/state/kaylee/` |
+| MCP server log | `journalctl --user -u kaylee-mcp` |
+| Folder that sessions start in | `~/kaylee`, with an `AGENTS.md` that you can change |
+| Approved projects, and requests for them | `/etc/kaylee/`, `/var/lib/kaylee/` |
+
+The package owns only what is in `/usr`. Updates never touch the rest.
+
+## Remote Control
+
+It runs as the user unit `claude-rc@<instance>.service`, in tmux on a socket of its own: `tmux -L kaylee`, session
+`claude-rc-<instance>`. The default instance is `kaylee`. `kaylee setup rc other` adds another, with its own
+settings. Most commands take an instance: `kaylee restart rc other`.
+
+### Settings
+
+`~/.config/kaylee/rc/<instance>.env` is a bash script. It sets the folder, the options and the name of the sessions, the
+limits listed at the top of `/usr/lib/kaylee/rc-run.sh`, and environment for Claude. The service starts with a short `PATH`
+(`~/.local/bin:/usr/local/bin:/usr/bin:/bin`) and no `SSH_AUTH_SOCK`, so sessions do not see `~/.cargo/bin`, Go, version
+managers or an SSH agent unless you add them:
+
+```sh
+export PATH="$HOME/.cargo/bin:$HOME/go/bin:$PATH"
+export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/ssh-agent.socket"   # wherever your agent listens
+```
+
+Changes take effect with `kaylee restart rc`. To change the unit itself, use a drop-in:
+`systemctl --user edit claude-rc@kaylee`.
 
 ### Running at boot and after logout (linger)
 
-A user unit only runs while you are logged in unless lingering is on. `install.sh` and
-`check.sh` show the current state; to turn it on, run this yourself:
-
-```sh
-sudo loginctl enable-linger "$USER"
-```
+A user's services only run while they are logged in, unless lingering is on. Setup offers to turn it on, and `kaylee status`
+says when it is off. By hand: `sudo loginctl enable-linger "$USER"`.
 
 ### Restarts and the start limit
 
-- `rc-run.sh` relaunches `claude remote-control` when it exits. A run shorter than 60 s
+- `rc-run.sh` starts `claude remote-control` again when it exits. A run shorter than 60 s
   counts as a failure; failures back off (15 s, 30 s, 60 s, 120 s) and after 5 in a row
   the script gives up. It also gives up at once when Claude Code is definitely signed out.
   At start it retries for a while if `claude auth status` gives no answer (e.g. network
   not up yet after a reboot).
 - Giving up fails the unit, and systemd starts it again 10 s later. After 5 failed
   starts within an hour systemd stops trying and the unit stays `failed`. Fix the cause
-  (`deploy/check.sh` shows the log; sign in again with `claude` and `/login` if that is
-  it), then:
-
-  ```sh
-  systemctl --user reset-failed claude-rc@kaylee
-  systemctl --user start claude-rc@kaylee
-  ```
+  (`kaylee status` shows the log; sign in again with `claude` and `/login` if that is
+  it), then `kaylee restart rc`.
 
 ### Logs
 
-- `logs/rc-<instance>.log` – the supervisor's own log (starts, exits, backoff).
-- `logs/rc-<instance>.pane.log` – everything shown in the tmux pane, i.e. Claude's own
+- `rc-<instance>.log` – the supervisor's own log (starts, exits, backoff).
+- `rc-<instance>.pane.log` – everything shown in the tmux pane, i.e. Claude's own
   output, including terminal escape sequences (`less -R`).
-- Both are rotated to `<file>.1` when they pass 5 MiB (`RC_LOG_MAX_BYTES`).
+- Both are moved to `<file>.1` when they pass 5 MiB (`RC_LOG_MAX_BYTES`).
 - `journalctl --user -u claude-rc@kaylee` – unit start/stop and failures.
 
-### Per-machine overrides: `<instance>.local.env`, PATH, environment
+## Development
 
-`deploy/rc/<instance>.local.env` is git-ignored and sourced after `<instance>.env`. Use
-it for anything local to this machine: overriding `RC_FOLDER` / `RC_FLAGS` / `RC_NAME`,
-the tunables listed at the top of `deploy/bin/rc-run.sh`, and environment for Claude.
+The installed Kaylee uses nothing from a checkout of this repo, so editing files and switching branches here does not
+affect it. A change reaches a machine through a [release](docs/releases.md).
 
-The unit sets a minimal `PATH` (`~/.local/bin:/usr/local/bin:/usr/bin:/bin`), and at boot
-there is no `SSH_AUTH_SOCK`, so sessions do not see `~/.cargo/bin`, Go, version managers
-or an SSH agent unless you add them:
+To run a checkout next to an installed Kaylee, with its own settings, logs, tmux socket and port, all in `.dev/`:
 
 ```sh
-# deploy/rc/kaylee.local.env
-export PATH="$HOME/.cargo/bin:$HOME/go/bin:$PATH"
-export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/ssh-agent.socket"   # wherever your agent listens
+deploy/dev.sh rc         # Remote Control; stop it with: deploy/dev.sh rc-stop
+deploy/dev.sh mcp        # the MCP server, on port 8766
 ```
 
-To change the environment of the unit itself instead, use a drop-in
-(`systemctl --user edit claude-rc@kaylee`, add `[Service]` and `Environment=...` lines).
+| Folder | What |
+| - | - |
+| `deploy/bin/` | The scripts in `/usr/lib/kaylee`: `rc-run.sh` keeps Claude running, `rc-reap.sh` stops one that was left over, `rc-panelog.sh` keeps the pane's log; `setup.sh` and `service.sh` are the `kaylee` commands; `unlock-mail.sh` and `claude-mail.sh` are for mail |
+| `deploy/systemd/`, `deploy/share/` | The units, and the files that setup copies |
+| `mcp/kaylee/` | The MCP server, in Rust, and the `kaylee` command |
+| `packaging/` | The Arch package, and `install-arch.sh` |
+| `.github/` | CI, the release workflow, and the scripts that sign the pacman repo |
 
-### Repo location
-
-The unit expects this repo at `~/Projects/kaylee`. When `install.sh` is run from a
-checkout somewhere else, it writes the drop-in
-`~/.config/systemd/user/claude-rc@.service.d/10-kaylee-repo.conf` that points the unit at
-that checkout. After moving the repo, run `deploy/install.sh` again.
-
-### Applying changes to the live service
-
-The installed unit is a symlink into this repo, and the unit runs `deploy/bin/*.sh`
-straight from the working tree. So an edit (or a branch switch) is not live at once, but
-becomes live without any install step:
-
-- `deploy/systemd/claude-rc@.service` – at the next `systemctl --user daemon-reload`.
-- `deploy/bin/rc-run.sh`, `deploy/rc/*.env` – at the next restart of the instance.
-
-To apply changes now (this ends the Remote Control sessions running under the instance,
-so do not run it from inside one):
+Tests, which CI runs too:
 
 ```sh
-systemctl --user daemon-reload
-systemctl --user restart claude-rc@kaylee
-deploy/check.sh
+(cd mcp/kaylee && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+python3 deploy/test/test_setup.py
+shellcheck -x -P SCRIPTDIR deploy/*.sh deploy/bin/*.sh packaging/*.sh .github/scripts/*.sh
+mkdir -p /tmp/kaylee-package
+docker run --rm -v "$PWD":/src:ro -v /tmp/kaylee-package:/out -w /src archlinux:base-devel packaging/in-container.sh 0.0.0
+docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/pacman-repo-test.sh
+docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/install-arch-test.sh
 ```
+
+The fourth builds the package in a clean container and installs it there.

@@ -25,8 +25,8 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 
 | File in `mcp/kaylee/src` | Job |
 | - | - |
-| [`kaylee`](../mcp/kaylee/kaylee), one folder up | `sudo /usr/local/bin/kaylee approve` and `… tool`: the only code that runs as root. Passes other commands on |
-| `main.rs` | The other commands: `serve`, `mail`, `check`, `projects`, `t3-login` |
+| [`kaylee`](../mcp/kaylee/kaylee), one folder up | `sudo /usr/bin/kaylee approve` and `… tool`: the only code that runs as root. Passes other commands on |
+| `main.rs` | The other commands of the server: `serve`, `mail`, `check`, `projects`, `t3-login`, `version` |
 | `config.rs` | Settings, see [example.env](../mcp/kaylee/example.env) |
 | `http.rs`, `auth.rs` | The public side: origin and token checks, limits, sign-in metadata |
 | `tools.rs` | Every tool Claude can see, the start limit, the log |
@@ -81,8 +81,8 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 ### Switching a tool off
 
 ```sh
-sudo /usr/local/bin/kaylee tool off kaylee_mail_read
-sudo /usr/local/bin/kaylee tool on kaylee_mail_read
+sudo /usr/bin/kaylee tool off kaylee_mail_read
+sudo /usr/bin/kaylee tool on kaylee_mail_read
 ```
 
 - **At once, and for every client:** through Funnel, from the tailnet, and the mail-only server on the host. The tool is no
@@ -187,7 +187,7 @@ setting for another name.
 1. `kaylee_projects_request` takes the name of a Git project in `~/Projects` and saves a request in
    `/var/lib/kaylee/requests`. That is all a remote caller can do.
 2. `kaylee projects` on the host shows what is approved and requested.
-3. `sudo /usr/local/bin/kaylee approve NAME` shows the real folder and asks you to type the name.
+3. `sudo /usr/bin/kaylee approve NAME` shows the real folder and asks you to type the name.
    With a folder after the name, it needs no request. The server picks the change up by itself.
 4. To take a project off, delete its line with `/usr/bin/sudoedit /etc/kaylee/projects`. To drop a request, delete its
    file: `rm /var/lib/kaylee/requests/NAME`.
@@ -197,9 +197,9 @@ control characters, links in the path, and folders that are not the main folder 
 server does not use a list, or a folder for it, that anyone but root could have written. All paths are
 fixed in the programs. No setting moves them.
 
-`approve`, like `tool`, is part of a [short script](../mcp/kaylee/kaylee) rather than part of the server, because the server is
-compiled under your user, where any program could have tampered with the build. You can read the installed
-script before its first use. The server refuses to run as root.
+`approve`, like `tool`, is part of a [short script](../mcp/kaylee/kaylee) rather than part of the server, so that what runs as
+root stays small enough to read. It comes with the signed package, which GitHub builds, not your own machine:
+[what you trust](releases.md#what-you-trust). The server refuses to run as root, and so does everything else in Kaylee.
 
 **This protects the list, and nothing more.** See the first risk below.
 
@@ -209,7 +209,7 @@ Kaylee uses T3's own MCP server, at `KAYLEE_T3_URL`, which can only be on the ho
 
 ### The monthly sign-in
 
-`kaylee t3-login` signs Kaylee in to T3 (step C3). T3 gives a sign-in for 30 days and no way to renew it, so you do this
+`kaylee t3-login` signs Kaylee in to T3 (step B6). T3 gives a sign-in for 30 days and no way to renew it, so you do this
 about once a month.
 
 - **In the last seven days**, every result of a T3 tool that worked has a warning, and Claude is told to pass it on. `kaylee check` shows the days that are left.
@@ -277,7 +277,7 @@ them off, [switch off each of the four](#switching-a-tool-off), which works at o
   [resets its stored accounts](https://github.com/ProtonMail/proton-bridge/blob/master/internal/app/vault.go)
   after a few tries. So it must not start at boot, and a systemd
   [drop-in](../deploy/systemd/protonmail-bridge.service.d/10-only-when-unlocked.conf) skips any start
-  while the keyring is locked. Until you run `deploy/bin/unlock-mail.sh`, the mail tools answer that
+  while the keyring is locked. Until you run `kaylee unlock-mail`, the mail tools answer that
   mail is locked and that only the owner can change that. The keyring then stays open until the next reboot.
 
 ## Risks
@@ -296,8 +296,7 @@ Nothing in Kaylee can prevent that, so treat being able to start an agent as ful
 | An agent without a worktree damages your uncommitted work, or the host | It is told to look first and to leave alone what is not its own. T3's Auto mode asks about risky steps | Auto decides by itself what is risky. Worktrees are the default for projects; switch off `kaylee_t3_start_scratch_thread` if you do not need it |
 | Someone reads the file with Kaylee's T3 sign-in | Only your user can read it, T3 listens on the host only, and it ends after 30 days | Full use of T3. Any program of yours could read it, but it could also use T3's own files |
 | Work reaches main unseen | No auto-merge; threads are told not to push or merge unless the request asks for it | Telling is not a lock. Branch protection is |
-| An agent plants code that root then runs | Root only runs a script that you have read, never the compiled server | Your own shell can have been changed, see step B |
-| An agent tampers with the server's build | The server runs as your user, so this gives nothing that such an agent does not have | It could read mail and tokens, as it could anyway |
+| An agent plants code that root then runs | Root only runs a short script from the signed package, never the compiled server. It is not built on your machine | Whoever has your GitHub login can publish a release ([more](releases.md#what-you-trust)). Your own shell can have been changed, see step B |
 
 ### Who is asked before an agent starts
 
@@ -323,7 +322,7 @@ Where to set this:
 | - | - |
 | Claude Duet | The connector's Permissions tab (step E2) |
 | One machine with Claude Code | The optional rules in step E6, for the connector, or G2, for a server added by hand |
-| Everywhere at once | The marker on the acting tools in `mcp/kaylee/src/tools.rs`, then build and install again. It also makes Claude's [scheduled tasks go on without them](https://claude.com/docs/cowork/scheduled-tasks#tools-a-task-can-use) |
+| Everywhere at once | The marker on the acting tools in `mcp/kaylee/src/tools.rs`, then make a release. It also makes Claude's [scheduled tasks go on without them](https://claude.com/docs/cowork/scheduled-tasks#tools-a-task-can-use) |
 
 ### Mail and agents share one connector
 
@@ -344,7 +343,7 @@ Claude is told only to report, but neither can be relied on. What to do:
 - **Do not triage with Claude Code's cloud scheduled tasks** (formerly routines). They include [all
   connectors by default](https://code.claude.com/docs/en/routines#connectors), and a classifier
   instead of you decides most approvals.
-- **For mail in Claude Code on the host, use `claude-mail.sh`** (step F). It has the mail tools and no acting tools.
+- **For mail in Claude Code on the host, use `kaylee claude-mail`** (step F). It has the mail tools and no acting tools.
 
 Not confirmed: whether "Always ask" also holds in voice mode and in Claude Code, and whether
 turning tools off for one scheduled task still works after it is edited. Try it with a harmless start (steps E3 and E5).
@@ -359,11 +358,10 @@ Run these in `bash` on the host, not through Claude. **[sudo]** marks what needs
 
 Before you start, the host needs:
 
-- Linux with systemd. The package names in step F are for Arch Linux.
-- This repo in `~/Projects/kaylee`, where the commands and units expect it.
+- Arch Linux, or a distribution that is based on it, with Kaylee [installed](../README.md#install).
 - [Tailscale](https://tailscale.com/docs), signed in, with MagicDNS on.
-- T3 Code, and [Aboard](https://github.com/AlexSandilands/aboard), both running.
-- `rustup`, a C compiler (`base-devel` on Arch), `jq` and Python 3.
+- T3 Code, with its `t3` command, and [Aboard](https://github.com/AlexSandilands/aboard), both running.
+- `jq`, for two commands in step A.
 
 ### A. WorkOS
 
@@ -392,39 +390,39 @@ Names in the dashboard may differ a little.
    `icon-32.png` as the favicon. Each file can be at most 100 KB. Branding belongs to one environment. For
    production, [copy it there](https://workos.com/docs/authkit/branding#copy-branding-between-environments) in the brand editor.
 
-### B. Build and install
+### B. Set it up
 
-1. `t3 service install`, so that T3 is back after a reboot. It does not stop a T3 server that is already running: the
+In a terminal: `kaylee setup mcp`. It does these, and can be run again at any time. **[sudo]** marks what it shows you
+first, and runs only after a yes. You can also do them by hand.
+
+1. Asks for the three settings from step A, and writes `~/.config/kaylee/kaylee.env` (chmod 600). If that file exists, it is
+   left as it is. [example.env](../mcp/kaylee/example.env) explains every setting.
+2. **[sudo]** `sudo /usr/bin/install -d -m 755 /var/lib/kaylee`
+3. **[sudo]** `sudo /usr/bin/install -d -o "$USER" -m 700 /var/lib/kaylee/requests`
+4. `t3 service install`, so that T3 is back after a reboot. It does not stop a T3 server that is already running: the
    service waits, and takes over once that server stops.
-2. `cd ~/Projects/kaylee/mcp/kaylee && cargo build --release`. The first time, rustup downloads Rust
-   1.100.1, because `rust-toolchain.toml` asks for it by number. `RUSTUP_TOOLCHAIN=stable cargo build --release`
-   avoids that while stable is 1.100.1.
-3. **[sudo]** `sudo /usr/bin/install -m 755 /dev/stdin /usr/local/bin/kaylee-server < target/release/kaylee`
-4. **[sudo]** `sudo /usr/bin/install -m 755 /dev/stdin /usr/local/bin/kaylee < kaylee`
-5. Read what was installed, before running it as root for the first time: `/usr/bin/less /usr/local/bin/kaylee`. It is about
-   240 lines. `ls -l /usr/local/bin/kaylee` should show a plain file that belongs to root, `-rwxr-xr-x`.
-6. **[sudo]** `sudo /usr/bin/install -d -m 755 /var/lib/kaylee`
-7. **[sudo]** `sudo /usr/bin/install -d -o "$USER" -m 700 /var/lib/kaylee/requests`
-8. **[sudo]** For each project that agents may start in: `sudo /usr/local/bin/kaylee approve NAME ~/Projects/NAME`
-
-`/dev/stdin` makes your user open the file rather than root. What these steps cannot rule out is that something
-that ran as you earlier has changed your shell, so that `sudo` or `less` is not the real one. If you doubt
-that, do steps 3 to 8 as root on a text console (Ctrl+Alt+F3), with full paths in place of `~` and
-of the relative paths, and your user name in place of `$USER`.
-
-### C. Settings and service
-
-1. `install -d -m 700 ~/.config/kaylee`
-2. `install -m 600 ~/Projects/kaylee/mcp/kaylee/example.env ~/.config/kaylee/kaylee.env`, then fill in
-   the first three settings.
-3. `(set -a; . ~/.config/kaylee/kaylee.env; kaylee t3-login)`. It prints a link. Open it in a browser on the host, or
-   on another machine after the `ssh -L` command that it prints. If T3 asks for a code, `t3 auth pairing create` on the host makes one.
-   Choose **Full access** and approve. The browser then shows a page that cannot be reached: paste its whole address
-   into the terminal within a minute. Repeat this step every month.
-4. `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`. Every line should say `ok`.
-5. `systemctl --user enable --now ~/Projects/kaylee/deploy/systemd/kaylee-mcp.service`
-6. **[sudo]** `sudo loginctl enable-linger "$USER"`, unless it is on already. Without it, your services, and the mail
+5. **[sudo]** `sudo /usr/bin/loginctl enable-linger "$USER"`, unless it is on already. Without it, your services, and the mail
    keyring of step F, stop when you log out, and nothing starts at boot.
+6. `kaylee t3-login`, unless Kaylee is signed in to T3 already. T3 has to be running. It prints a link. Open it in a browser
+   on the host, or on another machine after the `ssh -L` command that it prints. If T3 asks for a code,
+   `t3 auth pairing create` on the host makes one. Choose **Full access** and approve. The browser then shows a page that cannot
+   be reached: paste its whole address into the terminal within a minute. By hand, also every month: `kaylee t3-login`, or, if
+   you changed `KAYLEE_T3_URL`, `(set -a; . ~/.config/kaylee/kaylee.env; kaylee t3-login)`.
+7. `kaylee check`, with the settings from the file. Every line should say `ok`. If not, it stops here. By hand:
+   `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`
+8. `systemctl --user enable --now kaylee-mcp`
+9. **[sudo]** The first command of step D.
+
+What these steps cannot rule out is that something that ran as you earlier has changed your shell, so that `sudo` is
+not the real one. If you doubt that, do the **[sudo]** steps as root on a text console (Ctrl+Alt+F3), with your user name in
+place of `$USER`.
+
+### C. Approve projects
+
+**[sudo]** For each project that agents may start in: `sudo /usr/bin/kaylee approve NAME ~/Projects/NAME`
+
+This is yours to do, so setup only reminds you. If you want to read the script that runs as root there before its first
+use: `/usr/bin/less /usr/bin/kaylee`.
 
 ### D. Funnel
 
@@ -471,40 +469,27 @@ To take it offline: **[sudo]** `sudo /usr/bin/tailscale funnel --https=443 off`
 
 Everything else works without this, so it can wait.
 
-1. **[sudo]** `sudo /usr/bin/pacman -S protonmail-bridge-core pass`. Do not enable its service.
-2. Make the keyring. gpg asks for a new passphrase; use one you use nowhere else.
+In a terminal: `kaylee setup mail`. It stops where something is missing, and goes on from there when you run it again.
+You type the passphrase to gpg, and the Proton login to Proton's own app. Of the passwords, setup asks only for the one that
+the app shows, and saves it.
 
-   ```sh
-   export GPG_TTY=$(tty) GNUPGHOME=~/.local/share/kaylee-mail/gnupg PASSWORD_STORE_DIR=~/.local/share/kaylee-mail/pass
-   install -d -m 700 ~/.local/share/kaylee-mail "$GNUPGHOME" "$PASSWORD_STORE_DIR"
-   printf '%s\n' 'pinentry-program /usr/bin/pinentry-curses' 'default-cache-ttl 34560000' 'max-cache-ttl 34560000' > "$GNUPGHOME/gpg-agent.conf"
-   gpg --quick-generate-key kaylee-mail default default never
-   gpg -r kaylee-mail -o ~/.local/share/kaylee-mail/unlocked.gpg -e < /dev/null
-   pass init kaylee-mail
-   ```
+1. **[sudo]** `sudo /usr/bin/pacman -S --needed protonmail-bridge-core pass`. Do not enable its service.
+2. Installs the guard, before the app's first start: a copy of `/usr/share/kaylee/protonmail-bridge.conf` as
+   `~/.config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf`.
+3. Makes a keyring in `~/.local/share/kaylee-mail`. gpg asks for a new passphrase; use one you use nowhere else.
+4. Unlocks the keyring, which can ask for the passphrase again. Then it opens the app, `protonmail-bridge-core --cli`,
+   and says what to type there: `login`, and wait for the first sync; `all-mail-visibility show`, to make sure All Mail
+   is listed; `info`, for the user name and password; `cert export`, for the certificate; and `exit`.
+5. Keeps the certificate as `~/.config/kaylee/mail-cert.pem`, deletes the key next to it, and asks for the password from
+   `info`, for `~/.config/kaylee/mail-password`.
+6. Shows the three mail settings, and after a yes adds them at the end of `kaylee.env`.
+7. Unlocks the keyring, starts the app, and runs `kaylee check`.
 
-3. Install the guard, before the first start:
+Then check step E2 once more, run `kaylee restart mcp`, and reconnect the connector. From here on, Claude can read mail.
 
-   ```sh
-   mkdir -p ~/.config/systemd/user/protonmail-bridge.service.d
-   ln -s ~/Projects/kaylee/deploy/systemd/protonmail-bridge.service.d/10-only-when-unlocked.conf ~/.config/systemd/user/protonmail-bridge.service.d/
-   systemctl --user daemon-reload
-   ```
+**After each reboot**, over SSH: `kaylee unlock-mail`. It asks for the passphrase and then starts the app.
 
-4. In the same shell as step 2, run `gpg -d ~/.local/share/kaylee-mail/unlocked.gpg` to unlock, then
-   `protonmail-bridge-core --cli`. Type `login`, and wait for the first sync. Then `info` shows the user
-   name and password, `all-mail-visibility show` makes sure All Mail is listed, `cert export` writes the
-   certificate (give it the full path of `~/.config/kaylee`), and `exit`.
-5. `cd ~/.config/kaylee && mv cert.pem mail-cert.pem && rm key.pem`
-6. `(umask 077; cat > ~/.config/kaylee/mail-password)`, paste the password from `info`, press Enter, then Ctrl-D.
-7. Fill in the three mail settings in `kaylee.env`.
-8. `~/Projects/kaylee/deploy/bin/unlock-mail.sh`, then repeat step C4.
-9. Check step E2 once more. Then `systemctl --user restart kaylee-mcp`, and reconnect the connector. From here on, Claude can read mail.
-
-**After each reboot**, over SSH: `~/Projects/kaylee/deploy/bin/unlock-mail.sh`. It asks for the
-passphrase and then starts the app.
-
-For mail in Claude Code on the host, run `~/Projects/kaylee/deploy/bin/claude-mail.sh`. That session has the four mail
+For mail in Claude Code on the host, run `kaylee claude-mail`. That session has the four mail
 tools and nothing else: it starts in an empty folder of its own, `~/.local/share/kaylee-claude`, and loads no settings, so
 no hooks or plugins. What it reads stays in Claude Code's transcripts under `~/.claude/projects`, also while mail is
 locked; delete them there if you do not want that. An ordinary session there is a riskier place to read mail: it also has a shell, the web, your other MCP
@@ -537,17 +522,16 @@ from step E, through Anthropic. A server added as above takes its place.
 
 ### Updating
 
-The server runs the installed program, not this folder. After a change: steps B2 and B3, then
-`systemctl --user restart kaylee-mcp`. If `mcp/kaylee/kaylee` changed, also B4 and B5.
+Updates come with `sudo pacman -Syu`. They restart nothing, so afterwards: `kaylee restart mcp`. The
+[README](../README.md#update-go-back-remove) covers going back a version and removing it.
 
 #### After the T3 tools moved to T3's MCP server
 
 Versions before this one used the `t3` command, and had only three T3 tools. When you update from one of them:
 
 1. Pause the scheduled tasks in Claude that use the connector, as they may get the new tools too.
-2. Install the server and the script together: steps B2 to B5. In `kaylee.env`, delete the line with `KAYLEE_T3_BIN`, if there
-   is one; nothing reads it any more.
-3. Sign in to T3 (step C3), and check (step C4). Then `systemctl --user restart kaylee-mcp`.
+2. Update the package. In `kaylee.env`, delete the line with `KAYLEE_T3_BIN`, if there is one; nothing reads it any more.
+3. `kaylee setup mcp`. It signs Kaylee in to T3 (step B6) and checks everything. Then `kaylee restart mcp`.
 4. Reconnect the connector in Claude, and set the **new acting tools** to "Always ask" (step E2). Rules in Claude Code (step
    G2) need the new names too.
 5. Check that the scheduled tasks do not have the acting tools (step E5), and only then let them run.
@@ -562,15 +546,16 @@ can no longer be called. When you update from a version with the old names:
 
 1. First pause the scheduled tasks in Claude that use the connector, such as mail triage. Where Claude Code has rules for the
    old names (step G2), add the new names. Rules go by name, so the old ones no longer ask or block.
-2. Install the server and the script together: steps B2 to B5, then the restart. With only one of them new, a switch can
-   look off in the script and be on in the server. Also end open `claude-mail.sh` sessions, as each runs its own server.
+2. Update the package, which brings the server and the script together, and then `kaylee restart mcp`. Until the restart
+   the old server runs with the new script, and a switch can look off in the script and be on in the server. Also end open
+   `kaylee claude-mail` sessions, as each runs its own server.
 3. Reconnect the connector in Claude, and **set the acting tools to "Always ask" again** (step E2). That setting goes by
    name too, and Kaylee cannot carry it over. Do this before you use the connector.
 4. Check again that the scheduled tasks do not have the acting tools (step E5), and only then let them run.
 
 Tools that were switched off with `kaylee tool off` stay off. `kaylee check` lists them by their new names. If you
-go back to the older version, it does not know the new names: install its script, switch those tools off again with it, and
-only then install and restart its server.
+go back to the older version, it does not know the new names: install it, switch those tools off again, and only then
+`kaylee restart mcp`.
 
 ## Not tested
 
@@ -579,7 +564,8 @@ systemd, `sudo` and Proton's mail app. Check each in your own setup with the ste
 With T3 Code 0.1.16-nightly.20261211.6081, `kaylee t3-login` and `kaylee check` were tried by hand on a separate, empty T3
 server. Starting, messaging and stopping a real thread through Kaylee was not.
 WorkOS does not document whether it accepts the changing port that Claude Code signs in on. If it refuses,
-step G fails at the sign-in, and Claude Duet is not affected. `claude-mail.sh` was checked with a fake server and a
+step G fails at the sign-in, and Claude Duet is not affected. `kaylee claude-mail` was checked with a fake server and a
 throwaway Claude Code folder with a made-up sign-in and a fake Claude API: only the mail server's tools were left, they
 worked, and the hooks and plugin set up there did not run. It was not signed in to a real Claude account.
-Step E6 comes from the documentation only.
+Step E6 comes from the documentation only. `kaylee setup` was checked with fakes for what it calls, and Remote Control's part
+also with real systemd in a container. `kaylee setup mail` has not run against the real Proton app yet.

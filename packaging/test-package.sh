@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# test-package.sh <package file> — check what is in the package, then install it and run it. For a throwaway Arch
+# container, as root, from the repo root.
+set -euo pipefail
+
+package="$(realpath "${1:?usage: test-package.sh <package file>}")"
+version="$(basename "$package" | sed -E 's/^kaylee-([0-9.]+)-1-x86_64\.pkg\.tar\.zst$/\1/')"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+step() { printf '\n== %s\n' "$*"; }
+# says <text> <command...>: the command's output has this text. Its exit status does not matter here.
+says() {
+    local text="$1" output
+    shift
+    output="$("$@" 2>&1 </dev/null)" || true
+    grep -Fq -- "$text" <<<"$output" || fail "\`$*\` does not say \"$text\", but: $output"
+}
+
+step "No install script, and nothing but the package's own metadata beside the files"
+tar -tf "$package" | grep -E '^\.' | sort >/tmp/metadata
+diff <(printf '%s\n' .BUILDINFO .MTREE .PKGINFO) /tmp/metadata || fail "unexpected metadata"
+
+step "Exactly these files, all of root, and writable by root only"
+cat >/tmp/expected <<'EOF'
+-rwxr-xr-x root/root usr/bin/kaylee
+-rwxr-xr-x root/root usr/lib/kaylee/claude-mail.sh
+-rw-r--r-- root/root usr/lib/kaylee/common.sh
+-rwxr-xr-x root/root usr/lib/kaylee/kaylee-server
+-rwxr-xr-x root/root usr/lib/kaylee/rc-panelog.sh
+-rwxr-xr-x root/root usr/lib/kaylee/rc-reap.sh
+-rwxr-xr-x root/root usr/lib/kaylee/rc-run.sh
+-rwxr-xr-x root/root usr/lib/kaylee/service.sh
+-rwxr-xr-x root/root usr/lib/kaylee/setup.sh
+-rwxr-xr-x root/root usr/lib/kaylee/unlock-mail.sh
+-rw-r--r-- root/root usr/lib/kaylee/version
+-rw-r--r-- root/root usr/lib/systemd/user/claude-rc@.service
+-rw-r--r-- root/root usr/lib/systemd/user/kaylee-mcp.service
+-rw-r--r-- root/root usr/share/doc/kaylee/README.md
+-rw-r--r-- root/root usr/share/doc/kaylee/kaylee-mcp.md
+-rw-r--r-- root/root usr/share/doc/kaylee/releases.md
+-rw-r--r-- root/root usr/share/kaylee/kaylee.env
+-rw-r--r-- root/root usr/share/kaylee/protonmail-bridge.conf
+-rw-r--r-- root/root usr/share/kaylee/rc.env
+-rw-r--r-- root/root usr/share/kaylee/work-folder/AGENTS.md
+-rw-r--r-- root/root usr/share/kaylee/work-folder/CLAUDE.md
+-rw-r--r-- root/root usr/share/licenses/kaylee/LICENSE
+EOF
+tar -tvf "$package" | awk '$1 !~ /^d/ && $6 !~ /^\./ { print $1, $2, $6 }' | sort -k3 >/tmp/found
+diff <(sort -k3 /tmp/expected) /tmp/found || fail "the files differ"
+tar -tvf "$package" | awk '/^d/ && ($1 != "drwxr-xr-x" || $2 != "root/root")' | grep . && fail "odd folders"
+
+step "Says what the repo says, in every file but the compiled server"
+mkdir /tmp/package /tmp/repo
+tar -xf "$package" -C /tmp/package --exclude='.*'
+packaging/install-files.sh /tmp/repo "$version" /tmp/package/usr/lib/kaylee/kaylee-server
+diff -r /tmp/repo /tmp/package || fail "the package differs from the repo"
+
+step "Installs, with its dependencies"
+# The container image leaves out documentation.
+sed -i '/^NoExtract/d' /etc/pacman.conf
+pacman -U --noconfirm "$package" >/tmp/pacman.log 2>&1 || { cat /tmp/pacman.log; fail "pacman refused it"; }
+[ "$(pacman -Q kaylee)" = "kaylee $version-1" ] || fail "$(pacman -Q kaylee)"
+[ "$(pacman -Qkk kaylee 2>&1 | grep -c ' 0 altered files')" = 1 ] || fail "$(pacman -Qkk kaylee 2>&1)"
+
+step "Runs as a user, and refuses root"
+id tester &>/dev/null || useradd --create-home tester
+as_tester() { runuser -u tester -- env HOME=/home/tester "$@"; }
+[ "$(as_tester kaylee version)" = "$version" ] || fail "the server's version is $(as_tester kaylee version)"
+grep -Fxq "$version" /usr/lib/kaylee/version || fail "the version file differs"
+says "Nothing is set up yet" as_tester kaylee status
+for command in "setup rc" "setup mcp" "setup mail" status "restart mcp" remove serve check unlock-mail; do
+    # shellcheck disable=SC2086 # two words
+    if kaylee $command &>/dev/null; then fail "\`kaylee $command\` ran as root"; fi
+    # shellcheck disable=SC2086
+    says "only \`approve\` and \`tool\` run as root" kaylee $command
+done
+says "run it with sudo" as_tester kaylee tool off kaylee_mail_read
+says "kaylee_mail_read is now off" kaylee tool off kaylee_mail_read
+says "set KAYLEE_PUBLIC_URL" as_tester kaylee serve
+
+step "systemd accepts the units"
+as_tester env XDG_RUNTIME_DIR=/tmp systemd-analyze --user verify \
+    /usr/lib/systemd/user/kaylee-mcp.service /usr/lib/systemd/user/claude-rc@kaylee.service &>/tmp/verify || true
+if grep -Ei 'kaylee|claude-rc' /tmp/verify; then fail "systemd complains"; fi
+
+step "Removes cleanly, and leaves what belongs to root's decisions"
+pacman -R --noconfirm kaylee >/dev/null
+[ ! -e /usr/lib/kaylee ] || fail "/usr/lib/kaylee is still there"
+[ -e /etc/kaylee/disabled-tools ] || fail "the switched-off tools are gone"
+
+printf '\nAll passed.\n'

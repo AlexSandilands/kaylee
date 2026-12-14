@@ -1,10 +1,10 @@
 #!/usr/bin/python3 -I
-"""The `kaylee` command. Installed as /usr/local/bin/kaylee, owned by root.
+"""The `kaylee` command. The package installs it as /usr/bin/kaylee.
 
-`sudo /usr/local/bin/kaylee approve NAME [FOLDER]` adds a project to the approved list.
-`sudo /usr/local/bin/kaylee tool off|on TOOL` switches a tool off for every client, or on again.
-This script is everything that runs as root, so that it can be read before its first use. The compiled server next to it,
-kaylee-server, never runs as root; every other command is passed on to it.
+`sudo /usr/bin/kaylee approve NAME [FOLDER]` adds a project to the approved list.
+`sudo /usr/bin/kaylee tool off|on TOOL` switches a tool off for every client, or on again.
+These two are everything of Kaylee that runs as root, so this script stays short enough to read. Every other command
+is refused as root, and otherwise passed on: to a shell script in /usr/lib/kaylee, or to the compiled server there.
 
 What a request says is untrusted: any program of the owner's user could have written it.
 """
@@ -16,9 +16,18 @@ import re
 import stat
 import sys
 
-SERVER = "/usr/local/bin/kaylee-server"
-USAGE = """usage: sudo /usr/local/bin/kaylee approve NAME [FOLDER]
-       sudo /usr/local/bin/kaylee tool off|on TOOL"""
+LIB = "/usr/lib/kaylee"
+# The commands that are shell scripts. The server has the rest.
+SCRIPTS = {
+    "setup": "setup.sh",
+    "status": "service.sh",
+    "restart": "service.sh",
+    "remove": "service.sh",
+    "unlock-mail": "unlock-mail.sh",
+    "claude-mail": "claude-mail.sh",
+}
+USAGE = """usage: sudo /usr/bin/kaylee approve NAME [FOLDER]
+       sudo /usr/bin/kaylee tool off|on TOOL"""
 # All tools of the server. A test there fails if this differs.
 TOOLS = """
     kaylee_aboard_create_task kaylee_aboard_get_task kaylee_aboard_list_tasks kaylee_aboard_run_task
@@ -224,7 +233,12 @@ def main(args):
     if args[:1] not in (["approve"], ["tool"]):
         if os.geteuid() == 0:
             raise Refusal("only `approve` and `tool` run as root")
-        os.execv(SERVER, ["kaylee", *args])
+        script = SCRIPTS.get(args[0]) if args else None
+        if script is None:
+            os.execv(f"{LIB}/kaylee-server", ["kaylee", *args])
+        # setup.sh and service.sh have several commands, and so take the command itself too.
+        rest = args if script in ("setup.sh", "service.sh") else args[1:]
+        os.execv(f"{LIB}/{script}", [script, *rest])
     is_tool = args[0] == "tool"
     if not (len(args) == 3 and args[1] in ("off", "on") if is_tool else len(args) in (2, 3)):
         raise Refusal(USAGE)

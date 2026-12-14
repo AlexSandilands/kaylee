@@ -1,0 +1,158 @@
+name: Release
+
+# Publishing a release on GitHub with a new tag like v1.2.3 starts this. It builds the Arch package, signs it, attaches
+# it to the release, and then updates the pacman repo, which is served from the release tagged `pacman`. If a run
+# stopped halfway, run it again, or start it by hand with the release's tag.
+# How it fits together: docs/releases.md.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the published release to build, e.g. v1.2.3
+        required: true
+
+permissions:
+  contents: read
+
+# One at a time: each replaces the repo's database.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  version:
+    # The pacman repo is a release too, but not one of Kaylee.
+    if: github.event.release.tag_name != 'pacman'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag
+        id: check
+        run: |
+          number='(0|[1-9][0-9]*)'
+          if ! [[ "$TAG" =~ ^v$number\.$number\.$number$ ]]; then
+            echo "::error::The tag has to be v and three numbers, like v1.2.3, not '$TAG'."
+            exit 1
+          fi
+          # Every release reaches every machine, so there are no pre-releases to keep apart.
+          if [ "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" != false ]; then
+            echo "::error::$TAG is a draft or a pre-release."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG is not on main."
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  # Compiles other people's code, so this job has no signing key and cannot write to the repo.
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Build and test the package
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          docker run --rm -v "$PWD":/src:ro -v "$RUNNER_TEMP/package":/out -w /src archlinux:base-devel \
+            packaging/in-container.sh "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/package/*.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    # The signing key is a secret of this environment, which only main and v* tags can use.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      PACKAGE: kaylee-${{ needs.version.outputs.version }}-1-x86_64.pkg.tar.zst
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: pacman -Syu --noconfirm --needed git github-cli
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - name: Get what is published already
+        run: |
+          # A version's package is made once: one that an earlier run attached to the release is used again, so that
+          # the release and the pacman repo never have different packages under the same version.
+          attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qxF "$PACKAGE" <<< "$attached" && grep -qxF "$PACKAGE.sig" <<< "$attached"; then
+            gh release download "$TAG" --dir package --clobber --pattern "$PACKAGE" --pattern "$PACKAGE.sig"
+          fi
+
+          # Only a repo that does not exist yet counts as empty. Any other failure stops here.
+          mkdir current
+          if assets=$(gh release view pacman --json assets --jq '.assets[].name' 2>&1); then
+            if grep -qxF kaylee.db <<< "$assets"; then
+              gh release download pacman --dir current --pattern kaylee.db
+            fi
+          elif ! grep -q 'release not found' <<< "$assets"; then
+            echo "$assets" >&2
+            exit 1
+          fi
+      - name: Sign
+        env:
+          PACMAN_GPG_PRIVATE_KEY: ${{ secrets.PACMAN_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "$PACMAN_GPG_PRIVATE_KEY" ]; then
+            echo "::error::The release environment has no PACMAN_GPG_PRIVATE_KEY, so nothing was published."
+            exit 1
+          fi
+          .github/scripts/pacman-repo.sh "package/$PACKAGE" current out
+      - name: Attach the package to the release
+        run: gh release upload "$TAG" "package/$PACKAGE" "package/$PACKAGE.sig" --clobber
+      - name: Update the pacman repo
+        working-directory: out
+        run: |
+          if [ ! -e kaylee.db ]; then
+            echo "::notice::The pacman repo already has this version or a newer one, so it was left alone."
+            exit 0
+          fi
+          if ! gh release view pacman > /dev/null 2>&1; then
+            gh release create pacman --prerelease --latest=false --title "pacman repository" --notes \
+              "The pacman repository for Arch Linux. How to add it: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY#install"
+          fi
+          # The package before the database that lists it, so that pacman never looks for a file that is not there yet.
+          gh release upload pacman "$PACKAGE" "$PACKAGE.sig" install-arch.sh --clobber
+          # The database alone and last: gh uploads the files of one command at the same time, and the next run only
+          # repairs a stopped one while the database still has the old version.
+          gh release upload pacman kaylee.files kaylee.files.sig kaylee.db.sig --clobber
+          gh release upload pacman kaylee.db --clobber
+          # Older packages, which the new database no longer lists.
+          gh release view pacman --json assets --jq '.assets[].name' | while read -r asset; do
+            [ -e "$asset" ] || gh release delete-asset pacman "$asset" --yes
+          done

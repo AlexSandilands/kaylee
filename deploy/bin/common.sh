@@ -1,0 +1,107 @@
+# shellcheck shell=bash
+# Shared by setup.sh and service.sh. Not a command by itself.
+# shellcheck disable=SC2034 # what is unused here is used there
+
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHARE="$(cd "$LIB/../../share/kaylee" 2>/dev/null && pwd || true)"
+VERSION="$(cat "$LIB/version" 2>/dev/null || echo dev)"
+
+# The services look in exactly these places, so XDG_CONFIG_HOME and the like do not move them.
+CONFIG="$HOME/.config/kaylee"
+MCP_ENV="$CONFIG/kaylee.env"
+LOGS="$HOME/.local/state/kaylee"
+USER_UNITS="$HOME/.config/systemd/user"
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+# Fixed in the server. Only the tests change it here.
+STATE="${KAYLEE_TEST_STATE:-/var/lib/kaylee}"
+ME="$(id -un)"
+# The keyring of Proton's mail app.
+MAIL="$HOME/.local/share/kaylee-mail"
+
+# fail <what went wrong> [more lines...]
+fail() { printf 'kaylee: '; printf '%s\n' "$@"; exit 1; } >&2
+
+# The kaylee command already refuses this. Here too, for whoever runs the script itself.
+[[ "$(id -u)" != 0 ]] || fail "only \`approve\` and \`tool\` run as root. Run this as yourself; it asks before anything that needs root."
+
+has_terminal() { [[ -t 0 && -t 1 ]]; }
+
+# confirm <question>: true only after a yes. Without a terminal there is nobody to ask, so it is a no.
+confirm() {
+    local reply=""
+    has_terminal || return 1
+    read -rp "$1 [y/N] " reply || true
+    [[ "$reply" =~ ^([Yy]|[Yy][Ee][Ss])$ ]]
+}
+
+# as_root <why> <command...>: show the exact command, and run it with sudo only after a yes.
+as_root() {
+    local why="$1" shown
+    shift
+    printf -v shown ' %q' "$@"
+    printf '\n%s This needs root:\n\n    sudo%s\n\n' "$why" "$shown"
+    if confirm "Run it?"; then
+        sudo "$@"
+    else
+        echo "Skipped. You can run it yourself."
+        return 1
+    fi
+}
+
+check_instance() {
+    [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || fail "invalid instance name '$1' (allowed: A-Z a-z 0-9 . _ -)"
+}
+
+# older_units <unit...>: units in the user's own folder, which systemd uses instead of the package's.
+older_units() {
+    local unit
+    for unit; do
+        if [[ -e "$USER_UNITS/$unit" || -L "$USER_UNITS/$unit" ]]; then echo "$USER_UNITS/$unit"; fi
+    done
+}
+
+is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
+is_enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }
+
+# running_version <unit>: what the service recorded at its start, or nothing.
+running_version() {
+    local file version=""
+    case "$1" in
+        claude-rc@*) file="$RUN/claude-rc-$(instance_of "$1").version" ;;
+        *) file="$RUN/kaylee-mcp/version" ;;
+    esac
+    { read -r version _ <"$file"; } 2>/dev/null || true
+    echo "$version"
+}
+
+# comes_up <unit>: whether it runs, and not only for a moment. systemd calls a service active as soon as its process
+# exists. The MCP server records its version once it listens, and systemd removes that when it stops.
+comes_up() {
+    for _ in {1..20}; do
+        if is_active "$1" && [[ "$1" != kaylee-mcp.service || -n "$(running_version "$1")" ]]; then return 0; fi
+        sleep 0.25
+    done
+    return 1
+}
+
+# in_use <unit>: starts at boot, runs, or failed. Settings alone do not count: `kaylee remove` leaves those.
+in_use() {
+    is_enabled "$1" && return
+    case "$(systemctl --user is-active "$1" 2>/dev/null || true)" in
+        active | activating | reloading | deactivating | failed) return 0 ;;
+    esac
+    return 1
+}
+
+# Asks for the passphrase. gpg-agent then remembers it until the next reboot, so a second time it asks nothing.
+unlock_mail_keyring() {
+    GNUPGHOME="$MAIL/gnupg" gpg --quiet --yes --pinentry-mode=loopback \
+        --output /dev/null --decrypt "$MAIL/unlocked.gpg"
+}
+
+instance_of() { local name="${1#claude-rc@}"; echo "${name%.service}"; }
+
+trust_prompt_help() {
+    echo "The first start in a folder stops at a question, \"Trust <folder>? [y/N]\". Answer it once:"
+    echo "    tmux -L kaylee attach -t '=claude-rc-$1'     (type y, Enter; leave with Ctrl-b d)"
+}
