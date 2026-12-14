@@ -24,13 +24,23 @@ pub struct Config {
     pub issuer: String,
     /// The owner's WorkOS user id. Nobody else gets in.
     pub owner: String,
-    pub starts_per_hour: usize,
+    pub limits: Limits,
     pub home: PathBuf,
     pub t3_url: String,
     pub model: String,
     pub aboard_url: String,
     /// None until the owner has set mail up. The server runs without it.
     pub mail: Option<MailConfig>,
+}
+
+/// The most that callers can have done in any hour.
+#[derive(Debug, PartialEq)]
+pub struct Limits {
+    /// Agents started: new threads, and tasks run.
+    pub starts: usize,
+    /// Messages to threads.
+    pub messages: usize,
+    pub new_tasks: usize,
 }
 
 #[derive(Clone)]
@@ -78,13 +88,20 @@ impl Config {
             None => None,
         };
 
+        let per_hour = |name: &str, default| number(set(name), default, name);
+        let limits = Limits {
+            starts: per_hour("KAYLEE_STARTS_PER_HOUR", 30)?,
+            messages: per_hour("KAYLEE_MESSAGES_PER_HOUR", 60)?,
+            new_tasks: per_hour("KAYLEE_NEW_TASKS_PER_HOUR", 30)?,
+        };
+
         Ok(Config {
             port: number(set("KAYLEE_PORT"), 8765, "KAYLEE_PORT")?,
             public_url,
             public_host,
             issuer,
             owner,
-            starts_per_hour: number(set("KAYLEE_STARTS_PER_HOUR"), 10, "KAYLEE_STARTS_PER_HOUR")?,
+            limits,
             t3_url,
             model: set("KAYLEE_T3_MODEL").unwrap_or("claude-opus-5-5".into()),
             home,

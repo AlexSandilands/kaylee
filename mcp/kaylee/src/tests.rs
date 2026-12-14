@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{Json, Router, routing::get};
@@ -28,8 +28,9 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 use crate::{
+    Refusal,
     auth::Auth,
-    config::{Config, MailConfig},
+    config::{Config, Limits, MailConfig},
     http,
     mail::Mail,
     projects::{
@@ -551,6 +552,96 @@ async fn agents_start_only_in_approved_projects_and_not_too_often() {
     assert!(kaylee.call("kaylee_aboard_run_task", json!({ "task": "#10" })).await.is_err());
     kaylee.call("kaylee_aboard_run_task", json!({ "task": "7" })).await.unwrap();
     assert!(start("kaylee").await.unwrap_err().contains("limit of 2"));
+}
+
+#[test]
+fn the_limits_are_settings_with_defaults() {
+    let load = |settings: &[(&str, &str)]| {
+        let env: HashMap<&str, &str> = HashMap::from([
+            ("HOME", "/nowhere"),
+            ("KAYLEE_PUBLIC_URL", URL),
+            ("KAYLEE_AUTHKIT_URL", ISSUER),
+            ("KAYLEE_OWNER_ID", OWNER),
+        ])
+        .into_iter()
+        .chain(settings.iter().copied())
+        .collect();
+        Config::load(|name| env.get(name).map(|value| value.to_string())).map(|config| config.limits)
+    };
+    let defaults = Limits { starts: 30, messages: 60, new_tasks: 30 };
+    let names = ["KAYLEE_STARTS_PER_HOUR", "KAYLEE_MESSAGES_PER_HOUR", "KAYLEE_NEW_TASKS_PER_HOUR"];
+
+    assert_eq!(load(&[]).ok().unwrap(), defaults);
+    // An empty one is as good as none.
+    assert_eq!(load(&names.map(|name| (name, " "))).ok().unwrap(), defaults);
+    let changed = load(&[(names[0], "5"), (names[1], " 200 "), (names[2], "0")]);
+    assert_eq!(changed.ok().unwrap(), Limits { starts: 5, messages: 200, new_tasks: 0 });
+    for name in names {
+        for bad in ["ten", "-1", "1.5", "99999999999999999999"] {
+            let Err(Refusal(why)) = load(&[(name, bad)]) else { panic!("{name}={bad} was taken") };
+            assert_eq!(why, format!("{name} must be a whole number in range"));
+        }
+    }
+}
+
+#[test]
+fn a_used_up_limit_says_when_it_frees_up() {
+    let limit = tools::Limit::new(2, "messages", "KAYLEE_MESSAGES_PER_HOUR");
+    let start = Instant::now();
+    let after = |seconds| start + Duration::from_secs(seconds);
+    let used_up = |wait: &str| {
+        format!(
+            "Kaylee's limit of 2 messages per hour (KAYLEE_MESSAGES_PER_HOUR) is used up; \
+             the next one frees up in {wait}"
+        )
+    };
+    let refused = |seconds| {
+        let Err(Refusal(why)) = limit.check_at(after(seconds)) else { panic!("room after {seconds}s") };
+        why
+    };
+    limit.take_at(after(0)).ok().unwrap();
+    // Asking for room does not count.
+    limit.check_at(after(600)).ok().unwrap();
+    limit.take_at(after(600)).ok().unwrap();
+
+    // The oldest one counts for an hour. Part of a minute is a whole one.
+    for (seconds, wait) in [(600, "50 minutes"), (601, "50 minutes"), (3540, "1 minute"), (3599, "1 minute")] {
+        assert_eq!(refused(seconds), used_up(wait), "after {seconds}s");
+    }
+    assert!(limit.take_at(after(3599)).is_err());
+    // Now there is room for one, and then the second one is the oldest.
+    limit.take_at(after(3600)).ok().unwrap();
+    assert_eq!(refused(3600), used_up("10 minutes"));
+}
+
+#[test]
+fn a_limit_of_0_allows_none() {
+    let limit = tools::Limit::new(0, "agent starts", "KAYLEE_STARTS_PER_HOUR");
+    let why = "Kaylee's limit of agent starts is 0 per hour (KAYLEE_STARTS_PER_HOUR), so none are allowed";
+    let now = Instant::now();
+    for refused in [limit.check_at(now), limit.take_at(now)] {
+        let Err(Refusal(said)) = refused else { panic!("room for one") };
+        assert_eq!(said, why);
+    }
+}
+
+#[tokio::test]
+async fn a_task_refused_by_one_limit_does_not_use_up_the_other() {
+    let task =
+        |run: bool| json!({ "project_name": "kaylee", "title": "t", "description": "d", "steps": ["s"], "run": run });
+    let run = json!({ "task": "7" });
+
+    let kaylee = Kaylee::start(&[("KAYLEE_STARTS_PER_HOUR", "1"), ("KAYLEE_NEW_TASKS_PER_HOUR", "1")]).await;
+    kaylee.call("kaylee_aboard_create_task", task(false)).await.unwrap();
+    let why = kaylee.call("kaylee_aboard_create_task", task(true)).await.unwrap_err();
+    assert!(why.contains("limit of 1 new tasks per hour (KAYLEE_NEW_TASKS_PER_HOUR)"), "{why}");
+    kaylee.call("kaylee_aboard_run_task", run).await.unwrap();
+
+    let kaylee = Kaylee::start(&[("KAYLEE_STARTS_PER_HOUR", "0"), ("KAYLEE_NEW_TASKS_PER_HOUR", "1")]).await;
+    let why = kaylee.call("kaylee_aboard_create_task", task(true)).await.unwrap_err();
+    assert!(why.contains("0 per hour (KAYLEE_STARTS_PER_HOUR)"), "{why}");
+    kaylee.call("kaylee_aboard_create_task", task(false)).await.unwrap();
+    assert_eq!(kaylee.board.calls_to("create_task").len(), 1);
 }
 
 #[tokio::test]
