@@ -22,7 +22,7 @@ MAIL="$HOME/.local/share/kaylee-mail"
 fail() { printf 'kaylee: '; printf '%s\n' "$@"; exit 1; } >&2
 
 # The kaylee command already refuses this. Here too, for whoever runs the script itself.
-[[ "$(id -u)" != 0 ]] || fail "only \`approve\` and \`tool\` run as root. Run this as yourself; it asks before anything that needs root."
+[[ "$(id -u)" != 0 ]] || fail "only \`approve\`, \`approve-machine\` and \`tool\` run as root. Run this as yourself; it asks before anything that needs root."
 
 has_terminal() { [[ -t 0 && -t 1 ]]; }
 

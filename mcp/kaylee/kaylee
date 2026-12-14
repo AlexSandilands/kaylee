@@ -2,8 +2,9 @@
 """The `kaylee` command. The package installs it as /usr/bin/kaylee.
 
 `sudo /usr/bin/kaylee approve NAME [FOLDER]` adds a project to the approved list.
+`sudo /usr/bin/kaylee approve-machine NAME T3-ID [scratch]` adds a machine that T3 here is linked to.
 `sudo /usr/bin/kaylee tool off|on TOOL` switches a tool off for every client, or on again.
-These two are everything of Kaylee that runs as root, so this script stays short enough to read. Every other command
+These three are everything of Kaylee that runs as root, so this script stays short enough to read. Every other command
 is refused as root, and otherwise passed on: to a shell script in /usr/lib/kaylee, or to the compiled server there.
 
 What a request says is untrusted: any program of the owner's user could have written it.
@@ -27,6 +28,7 @@ SCRIPTS = {
     "claude-mail": "claude-mail.sh",
 }
 USAGE = """usage: sudo /usr/bin/kaylee approve NAME [FOLDER]
+       sudo /usr/bin/kaylee approve-machine NAME T3-ID [scratch]
        sudo /usr/bin/kaylee tool off|on TOOL"""
 # All tools of the server. A test there fails if this differs.
 TOOLS = """
@@ -54,6 +56,7 @@ OLD_NAMES = {
 }
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
 FOLDER = r"/[ -~]*[!-~]"
+T3_ID = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}"
 
 
 class Refusal(Exception):
@@ -86,6 +89,21 @@ def approve(name, folder=None, *, etc="/etc/kaylee", state="/var/lib/kaylee", ro
     except OSError as why:
         return f"The request could not be removed: {why.strerror}."
     return ""
+
+
+def approve_machine(name, t3_id, scratch=False, *, etc="/etc/kaylee", root=0, confirm=None):
+    """Only tests pass the arguments after the star."""
+    if not re.fullmatch(NAME, name):
+        raise Refusal("a machine name is 1 to 40 letters, digits, dots, dashes or underscores")
+    if not re.fullmatch(T3_ID, t3_id):
+        raise Refusal("that is not the id of a machine in T3; `kaylee projects` shows the ids")
+    line = f"{name} {t3_id}" + (" scratch" if scratch else "")
+    read_machines(etc, line, root)
+    if not (confirm or ask_machine)(name, t3_id, scratch):
+        raise Refusal("not approved; nothing was changed")
+    with locked(etc, root):
+        # Again, as it may have changed while the owner was asked.
+        write_lines(f"{etc}/machines", [*read_machines(etc, line, root), line])
 
 
 def switch_tool(switch, tool, *, etc="/etc/kaylee", root=0):
@@ -146,6 +164,22 @@ def read_projects(etc, name, root):
     if any(line.split(" ")[0].lower() == name.lower() for line in lines):
         raise Refusal(f"{name} is already approved")
     return lines
+
+
+def read_machines(etc, new, root):
+    """The lines of the approved machines, without the one that the new line replaces."""
+    path = f"{etc}/machines"
+    name, t3_id, *scratch = new.split(" ")
+    others = []
+    for line in read_lines(path, f"{NAME} {T3_ID}( scratch)?", root):
+        known = line.split(" ") if re.match("[A-Za-z0-9]", line) else ["", ""]
+        if known[0].lower() != name.lower() and known[1] != t3_id:
+            others.append(line)
+        elif known[:2] != [name, t3_id]:
+            raise Refusal(f"{path} has {known[0]} with the id {known[1]}; take that line out first")
+        elif known[2:] or not scratch:
+            raise Refusal(f"{name} is already approved")
+    return others
 
 
 def read_lines(path, entry, root):
@@ -223,32 +257,49 @@ def ask(name, folder):
     print(f"Project  {name}\nFolder   {folder}\n")
     print("Claude will be able to start agents there remotely. They run as your user and can reach")
     print("everything it can, not only this folder.")
+    return typed(name, "project")
+
+
+def ask_machine(name, t3_id, scratch):
+    print(f"Machine  {name}\nT3 id    {t3_id}\n")
+    print("Claude will be able to start agents there remotely, in EVERY project that T3 has on that machine,")
+    print("also in ones that are added later. They run as the user of T3 there and can reach everything it can.")
+    print(f"Agents outside any project: {'allowed too' if scratch else 'not allowed'}.")
+    return typed(name, "machine")
+
+
+def typed(name, what):
     try:
-        return input("Type the project's name to approve it: ").strip() == name
+        return input(f"Type the {what}'s name to approve it: ").strip() == name
     except EOFError:
         return False
 
 
 def main(args):
-    if args[:1] not in (["approve"], ["tool"]):
+    if args[:1] not in (["approve"], ["approve-machine"], ["tool"]):
         if os.geteuid() == 0:
-            raise Refusal("only `approve` and `tool` run as root")
+            raise Refusal("only `approve`, `approve-machine` and `tool` run as root")
         script = SCRIPTS.get(args[0]) if args else None
         if script is None:
             os.execv(f"{LIB}/kaylee-server", ["kaylee", *args])
         # setup.sh and service.sh have several commands, and so take the command itself too.
         rest = args if script in ("setup.sh", "service.sh") else args[1:]
         os.execv(f"{LIB}/{script}", [script, *rest])
-    is_tool = args[0] == "tool"
-    if not (len(args) == 3 and args[1] in ("off", "on") if is_tool else len(args) in (2, 3)):
+    command, *rest = args
+    fits = {
+        "approve": len(rest) in (1, 2),
+        "approve-machine": len(rest) == 2 or (len(rest) == 3 and rest[2] == "scratch"),
+        "tool": len(rest) == 2 and rest[0] in ("off", "on"),
+    }
+    if not fits[command]:
         raise Refusal(USAGE)
     if os.geteuid() != 0:
         raise Refusal("this changes a file that belongs to root: run it with sudo")
-    if is_tool:
-        print(switch_tool(*args[1:]))
-    else:
-        note = approve(*args[1:])
-        print(f"Approved {args[1]}. The server picks it up by itself. {note}")
+    if command == "tool":
+        print(switch_tool(*rest))
+        return
+    note = approve_machine(*rest[:2], scratch=len(rest) == 3) if command == "approve-machine" else approve(*rest)
+    print(f"Approved {rest[0]}. The server picks it up by itself. {note or ''}")
 
 
 if __name__ == "__main__":

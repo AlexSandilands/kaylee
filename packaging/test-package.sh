@@ -72,7 +72,7 @@ for command in "setup rc" "setup mcp" "setup mail" status "restart mcp" remove s
     # shellcheck disable=SC2086 # two words
     if kaylee $command &>/dev/null; then fail "\`kaylee $command\` ran as root"; fi
     # shellcheck disable=SC2086
-    says "only \`approve\` and \`tool\` run as root" kaylee $command
+    says "only \`approve\`, \`approve-machine\` and \`tool\` run as root" kaylee $command
 done
 says "run it with sudo" as_tester kaylee tool off kaylee_mail_read
 says "kaylee_mail_read is now off" kaylee tool off kaylee_mail_read

@@ -743,10 +743,18 @@ fn only_root_can_change_something_with_the_script() {
 
     // Nothing is left behind where nothing was changed.
     assert!(switch_tool(&projects, "on", "kaylee_mail_read").contains("already on"));
-    for args in [&["tool", "off", "kaylee_mail_read"][..], &["approve", "kaylee"]] {
+    for args in [&["tool", "off", "kaylee_mail_read"][..], &["approve", "kaylee"], &["approve-machine", "b", "id"]] {
         assert!(command_line(&projects, 1000, args).contains("run it with sudo"), "{args:?}");
     }
-    for args in [&["tool"][..], &["tool", "kaylee_mail_read"], &["tool", "maybe", "kaylee_mail_read"], &["approve"]] {
+    for args in [
+        &["tool"][..],
+        &["tool", "kaylee_mail_read"],
+        &["tool", "maybe", "kaylee_mail_read"],
+        &["approve"],
+        &["approve-machine", "bridge"],
+        &["approve-machine", "bridge", "id", "all"],
+        &["approve-machine", "bridge", "id", "scratch", "x"],
+    ] {
         assert!(command_line(&projects, 0, args).starts_with("usage"), "{args:?}");
     }
     // Everything else, the setup above all, is refused as root. As the owner it is passed on.
@@ -760,12 +768,16 @@ fn only_root_can_change_something_with_the_script() {
         (&["unlock-mail"], "/usr/lib/kaylee/unlock-mail.sh ['unlock-mail.sh']"),
         (&["claude-mail", "Any news?"], "/usr/lib/kaylee/claude-mail.sh ['claude-mail.sh', 'Any news?']"),
     ] {
-        assert!(command_line(&projects, 0, args).contains("only `approve` and `tool`"), "{args:?}");
+        assert!(command_line(&projects, 0, args).contains("only `approve`, `approve-machine` and `tool`"), "{args:?}");
         assert_eq!(command_line(&projects, 1000, args), format!("runs {runs}\n"));
     }
     assert!(!etc.exists());
 
     assert!(command_line(&projects, 0, &["approve", "kaylee"]).contains("Approved kaylee"));
+    for (more, scratch) in [(&[][..], "False"), (&["scratch"], "True")] {
+        let said = command_line(&projects, 0, &[&["approve-machine", "bridge", "id"], more].concat());
+        assert!(said.contains("Approved bridge") && said.contains(scratch), "{said}");
+    }
     assert!(switch_tool(&projects, "off", "kaylee_mail_read").contains("now off"));
     // The server can read it, whatever root's umask is, and only root can take the lock.
     assert_eq!((mode(etc), mode(&etc.join("disabled-tools")), mode(&etc.join("lock"))), (0o755, 0o644, 0o600));

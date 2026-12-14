@@ -4,7 +4,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::client::{CHANGED, Client, Tool};
+use super::client::{CHANGED, Site, Tool};
 use crate::{Refusal, Result, refuse};
 
 const DEFAULT_PROVIDER: &str = "claudeAgent";
@@ -34,6 +34,8 @@ pub struct Chosen {
 
 #[derive(Serialize)]
 pub struct Models {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
     default_provider: &'static str,
     default_model: String,
     providers: Vec<ProviderModels>,
@@ -137,7 +139,7 @@ pub fn effort(selection: &Value) -> Option<String> {
     EFFORT.iter().find_map(value).map(Into::into)
 }
 
-pub async fn list(t3: &Client, default_model: &str) -> Result<Models> {
+pub async fn list(t3: &Site<'_>, default_model: &str) -> Result<Models> {
     let providers = providers(t3, None).await?.into_iter().map(|provider| ProviderModels {
         has_auto_mode: provider.has_auto(),
         provider: provider.provider_instance_id,
@@ -155,6 +157,7 @@ pub async fn list(t3: &Client, default_model: &str) -> Result<Models> {
             .collect(),
     });
     Ok(Models {
+        machine: t3.name(),
         default_provider: DEFAULT_PROVIDER,
         default_model: default_model.into(),
         providers: providers.collect(),
@@ -162,7 +165,7 @@ pub async fn list(t3: &Client, default_model: &str) -> Result<Models> {
 }
 
 /// Everything unknown is refused, with what there is instead.
-pub async fn choose(t3: &Client, wanted: &Wanted, default_model: &str) -> Result<Chosen> {
+pub async fn choose(t3: &Site<'_>, wanted: &Wanted, default_model: &str) -> Result<Chosen> {
     let given =
         |value: &Option<String>| value.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(String::from);
     let name = given(&wanted.provider).unwrap_or(DEFAULT_PROVIDER.into());
@@ -222,7 +225,7 @@ fn find(mut providers: Vec<Provider>, name: &str) -> Result<Provider> {
 }
 
 /// Only those that can start a thread now. `search` gives the models that match it, also unlisted ones.
-async fn providers(t3: &Client, search: Option<&str>) -> Result<Vec<Provider>> {
+async fn providers(t3: &Site<'_>, search: Option<&str>) -> Result<Vec<Provider>> {
     let arguments = match search {
         Some(model) if model.chars().count() > 200 => return refuse("that is not a model id"),
         Some(model) => json!({ "search": model }),

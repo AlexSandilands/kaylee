@@ -23,7 +23,7 @@ use crate::{
     mail::Mail,
     projects::Projects,
     switches::Switches,
-    t3::{Login, T3, sign_in_file},
+    t3::{Login, T3, show_links, sign_in_file},
 };
 
 /// The only error type: a sentence for the caller. It never holds mail, prompts or secrets.
@@ -46,11 +46,13 @@ const USAGE: &str = "\
 usage: kaylee serve     serve Claude over HTTP on 127.0.0.1
        kaylee mail      serve only the mail tools, over stdio
        kaylee check     try everything the server needs, changing nothing
-       kaylee projects  show approved and requested projects
+       kaylee projects  show approved and requested projects, and the machines T3 is linked to
        kaylee t3-login  sign in to T3 for another month
        kaylee version   the installed version
        sudo /usr/bin/kaylee approve NAME [FOLDER]
                         let remote callers start agents in a project
+       sudo /usr/bin/kaylee approve-machine NAME T3-ID [scratch]
+                        let them start agents on a machine that T3 is linked to
        sudo /usr/bin/kaylee tool off|on TOOL
                         switch a tool off for every client, or on again
 
@@ -132,6 +134,27 @@ fn show_projects() -> Done {
     for name in projects.requested() {
         println!("requested  {name}  (sudo /usr/bin/kaylee approve {name})");
     }
+    show_machines(&projects).map_err(|why| (1, why))
+}
+
+fn show_machines(projects: &Projects) -> Result<()> {
+    let machines = projects.machines()?;
+    for machine in &machines {
+        let more = format!("sudo /usr/bin/kaylee approve-machine {} {} scratch", machine.name, machine.id);
+        let scratch = if machine.scratch { "and threads outside any" } else { &more };
+        println!("approved   machine {}  {}, all projects  ({scratch})", machine.name, machine.id);
+    }
+    // Without T3 the rest is still worth showing.
+    let links = async {
+        let home = setting("HOME").filter(|home| !home.is_empty());
+        let home = home.ok_or_else(|| Refusal("HOME is not set".into()))?;
+        show_links(&config::t3_url(setting)?, Path::new(&home), &machines).await
+    };
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime starts");
+    match runtime.block_on(links) {
+        Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+        Err(why) => eprintln!("The machines that T3 is linked to cannot be shown: {why}"),
+    }
     Ok(())
 }
 
@@ -194,8 +217,12 @@ async fn check(config: Config) -> Result<()> {
     if signed_in {
         report("T3", t3.check().await);
         for project in approved.unwrap_or_default() {
-            let threads = t3.list(Some(&project.name)).await;
+            let threads = t3.list(None, Some(&project.name)).await;
             report(&format!("T3 threads in {}", project.name), threads.map(|list| list.threads.len().to_string()));
+        }
+        match t3.check_machines().await {
+            Ok(machines) => machines.into_iter().for_each(|(name, state)| report(&format!("machine {name}"), state)),
+            Err(why) => report("approved machines", Err(why)),
         }
     }
     report("Aboard", aboard.check().await);

@@ -80,7 +80,7 @@ you delete them. To take out the pacman repo too, delete `/etc/pacman.d/kaylee.c
 | Remote Control logs | `~/.local/state/kaylee/` |
 | MCP server log | `journalctl --user -u kaylee-mcp` |
 | Folder that sessions start in | `~/kaylee`, with an `AGENTS.md` that you can change |
-| Approved projects, and requests for them | `/etc/kaylee/`, `/var/lib/kaylee/` |
+| Approved projects and machines, and requests for projects | `/etc/kaylee/`, `/var/lib/kaylee/` |
 
 The package owns only what is in `/usr`. Updates never touch the rest.
 
