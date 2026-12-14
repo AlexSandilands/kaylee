@@ -74,8 +74,18 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 - **Aboard projects** are matched by folder, not by name. Titles on the board can have line breaks and so
   imitate another task; Kaylee refuses a task whose text is not clear about its project. Aboard itself
   refuses to change a task that another of its machines holds, and Kaylee passes that on.
-- **Limits.** Ten agent starts per hour by default (`KAYLEE_STARTS_PER_HOUR`), threads, messages to threads and tasks
-  together, and 30 new tasks. Calls that Kaylee itself refuses do not count; ones that T3 or Aboard refuses or does not answer do. The count is in memory, so a restart of the server clears it.
+- **Limits.** Each counts the last hour. To change one, set it in `~/.config/kaylee/kaylee.env` and run
+  `kaylee restart mcp`; `0` allows none. A refusal names the setting and says when the limit frees up.
+
+  | Setting | Default | Counts |
+  | - | - | - |
+  | `KAYLEE_STARTS_PER_HOUR` | 30 | Agents started: new threads, scratch ones too, `kaylee_aboard_run_task`, and `kaylee_aboard_create_task` with `run=true` |
+  | `KAYLEE_MESSAGES_PER_HOUR` | 60 | `kaylee_t3_send_message`: follow-ups and answers to questions |
+  | `KAYLEE_NEW_TASKS_PER_HOUR` | 30 | `kaylee_aboard_create_task` |
+
+  Messages have a limit because one can set a finished thread to work again. Calls that Kaylee itself refuses do not
+  count; ones that T3 or Aboard refuses or does not answer do. The count is in memory, so a restart of the server clears
+  it.
 - **Log.** Tool names, outcomes and times. Never prompts, replies, mail, addresses or tokens.
 
 ### Switching a tool off
