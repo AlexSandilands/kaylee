@@ -315,6 +315,10 @@ Names in the dashboard may differ a little.
    Authentication > Features > Hosted UI.
 7. Check: `curl -s https://<name>.authkit.app/.well-known/oauth-authorization-server | jq '.client_id_metadata_document_supported, .token_endpoint_auth_methods_supported'`
    should show `true` and a list with `"none"`. The answer is cached for five minutes after a change.
+8. Optional, for the look of the sign-in page: under Authentication > Branding, set Display name to `Kaylee`, and
+   upload the icon from [assets/icon](../assets/icon), for light and for dark mode: `icon-512.png` as the logo and the logo icon,
+   `icon-32.png` as the favicon. Each file can be at most 100 KB. Branding belongs to one environment. For
+   production, [copy it there](https://workos.com/docs/authkit/branding#copy-branding-between-environments) in the brand editor.
 
 ### B. Build and install
 
@@ -361,6 +365,11 @@ To take it offline: **[sudo]** `sudo /usr/bin/tailscale funnel --https=443 off`
 
 1. Customize > Connectors > Add custom connector, with `https://<machine>.<tailnet>.ts.net/mcp` and
    no client ID or secret. Connect, and sign in.
+   Claude's list shows a generic symbol for Kaylee, or Tailscale's logo, and nothing here can change that: users report that Claude
+   [looks up the icon of the domain](https://github.com/anthropics/claude-ai-mcp/issues/838), here `ts.net`, and
+   [ignores `icons` in the server's own details](https://github.com/anthropics/claude-ai-mcp/issues/152). Anthropic documents those only for
+   [MCP Apps](https://claude.com/docs/connectors/building/mcp-apps/design-guidelines#declare-an-app-icon-for-claude), which Kaylee has none of, and they have
+   [broken connections](https://github.com/anthropics/claude-ai-mcp/issues/474). Do not loosen the address check for an icon.
 2. On the connector's Permissions tab, set `start_t3_thread`, `create_aboard_task` and `run_aboard_task`
    to "Always ask". Never choose "Always allow" for these. The four mail tools only read, so they can be allowed.
 3. Ask for the projects and for the threads of one. Then try a harmless start, also by voice, if you use that:
