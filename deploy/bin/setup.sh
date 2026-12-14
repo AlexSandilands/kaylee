@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+# setup.sh setup rc [INSTANCE] | mcp | mail — what `kaylee setup` runs. Each part stands alone, so a machine can
+# have Remote Control only.
+#
+# Safe to run again: it does what is missing and leaves the rest as it is. It never overwrites settings. Commands
+# that need root are shown in full and run with sudo only after a yes, see as_root in common.sh.
+set -euo pipefail
+
+# shellcheck source=common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+MIN_CLAUDE="2.1.302"
+DOCS=/usr/share/doc/kaylee/kaylee-mcp.md
+
+usage() {
+    cat >&2 <<EOF
+usage: kaylee setup rc [INSTANCE]   Remote Control: Claude Code sessions you start from Claude (default: kaylee)
+       kaylee setup mcp             Kaylee's MCP server: lets Claude start and check threads and tasks
+       kaylee setup mail            read-only mail for that server, from Proton Mail Bridge
+EOF
+    exit 2
+}
+
+step() { printf '\n== %s\n' "$*"; }
+
+# put <from> <to> [mode]: copy a file, unless there is one already.
+put() {
+    if [[ -e "$2" || -L "$2" ]]; then
+        echo "kept   $2"
+    else
+        mkdir -p "$(dirname "$2")"
+        install -m "${3:-644}" "$1" "$2"
+        echo "wrote  $2"
+    fi
+}
+
+# An older unit in the user's own folder would hide the package's, so nothing here would reach the service.
+refuse_older_units() {
+    local found
+    found="$(older_units "$@")"
+    [[ -n "$found" ]] || return 0
+    # The last name is the service itself.
+    fail "an older unit hides the packaged one:" "$found" "" \
+        "Remove it first, from a terminal outside Remote Control, as this stops the service:" \
+        "    systemctl --user disable --now ${*: -1}" \
+        "    rm -f ${found//$'\n'/ }" \
+        "    systemctl --user daemon-reload"
+}
+
+offer_linger() {
+    if [[ "$(loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo no)" == yes ]]; then
+        echo "ok     your services run without you being logged in (linger is on)"
+        return
+    fi
+    as_root "Without lingering, your services stop when you log out and do not start at boot." \
+        /usr/bin/loginctl enable-linger "$ME" || true
+}
+
+# enable_and_start <unit>: returns 1 if it is not running afterwards.
+enable_and_start() {
+    local unit="$1" running
+    if is_enabled "$unit"; then
+        echo "ok     $unit starts at boot"
+    else
+        systemctl --user daemon-reload
+        systemctl --user enable --quiet "$unit"
+        echo "done   $unit starts at boot"
+    fi
+    if is_active "$unit"; then
+        running="$(running_version "$unit")"
+        echo "ok     $unit is running${running:+ ($running)}"
+        [[ "$running" == "$VERSION" ]] || echo "       $VERSION is installed. To change over: kaylee restart"
+        return 0
+    fi
+    if confirm "Start $unit now?"; then
+        systemctl --user reset-failed "$unit" 2>/dev/null || true
+        systemctl --user start "$unit"
+        echo "done   started $unit"
+        return 0
+    fi
+    echo "Not started. To start it: systemctl --user start $unit"
+    return 1
+}
+
+# --- Remote Control ---------------------------------------------------------------------------------------------
+
+# The claude that the service would find: the unit's PATH, then whatever the instance's settings make of it.
+service_claude() (
+    PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    # shellcheck source=/dev/null
+    if [[ -r "$1" ]]; then source "$1" >/dev/null 2>&1; fi
+    command -v claude
+)
+
+check_claude() {
+    local claude version auth
+    [[ -x /usr/bin/tmux ]] || fail "tmux is not installed at /usr/bin/tmux."
+    claude="$(service_claude "$1")" || fail \
+        "Claude Code was not found in ~/.local/bin, where it installs itself. Install it: https://code.claude.com/docs" \
+        "If it is somewhere else, add that folder to PATH in $1."
+    version="$("$claude" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+    [[ -n "$version" ]] || fail "'$claude --version' gave no version"
+    [[ "$(printf '%s\n%s\n' "$MIN_CLAUDE" "$version" | sort -V | head -1)" == "$MIN_CLAUDE" ]] ||
+        fail "Claude Code $version is too old; it has to be $MIN_CLAUDE or later. Run: claude update"
+    auth="$("$claude" auth status 2>/dev/null || true)"
+    if ! grep -Eq '"loggedIn"[[:space:]]*:[[:space:]]*true' <<<"$auth" ||
+        ! grep -Eq '"authMethod"[[:space:]]*:[[:space:]]*"claude\.ai"' <<<"$auth"; then
+        fail "Claude Code is not signed in with a claude.ai account. Run claude, then /login, and then this again."
+    fi
+    echo "ok     tmux, and Claude Code $version, signed in"
+}
+
+setup_rc() {
+    local instance="${1:-kaylee}" env folder
+    check_instance "$instance"
+    env="$CONFIG/rc/$instance.env"
+    local unit="claude-rc@$instance.service"
+
+    step "Remote Control, instance $instance"
+    refuse_older_units "claude-rc@.service" "$unit"
+    check_claude "$env"
+
+    put "$SHARE/rc.env" "$env"
+    # shellcheck source=/dev/null
+    folder="$(source "$env" >/dev/null 2>&1; echo "${RC_FOLDER:-}")"
+    [[ -n "$folder" ]] || fail "$env does not set RC_FOLDER"
+    if [[ "$folder" == "$HOME/kaylee" ]]; then
+        put "$SHARE/work-folder/AGENTS.md" "$folder/AGENTS.md"
+        put "$SHARE/work-folder/CLAUDE.md" "$folder/CLAUDE.md"
+    fi
+    [[ -d "$folder" ]] || fail "the folder for sessions does not exist: $folder (RC_FOLDER in $env)"
+    echo "ok     sessions start in $folder"
+
+    offer_linger
+    echo
+    enable_and_start "$unit" || true
+    echo
+    trust_prompt_help "$instance"
+    echo "Then check it: kaylee status"
+}
+
+# --- The MCP server ---------------------------------------------------------------------------------------------
+
+# mcp_setting <name>: one setting, as the server would see it.
+mcp_setting() (
+    # shellcheck source=/dev/null
+    source "$MCP_ENV" >/dev/null 2>&1
+    echo "${!1:-}"
+)
+
+mcp_server() (
+    set -a
+    # shellcheck source=/dev/null
+    source "$MCP_ENV"
+    exec "$LIB/kaylee-server" "$@"
+)
+
+# ask_setting <question> <pattern> [suggestion]: the answer is in REPLY.
+ask_setting() {
+    while true; do
+        read -rp "$1${3:+ [$3]}: " REPLY || fail "no answer; nothing was written"
+        REPLY="${REPLY:-${3:-}}"
+        if [[ "$REPLY" =~ $2 ]]; then return; fi
+        echo "That does not look right."
+    done
+}
+
+write_mcp_settings() {
+    local name url authkit owner
+    if [[ -e "$MCP_ENV" || -L "$MCP_ENV" ]]; then
+        echo "kept   $MCP_ENV"
+        return
+    fi
+    has_terminal || fail "there are no settings yet. Run this in a terminal, or copy $SHARE/kaylee.env to $MCP_ENV (chmod 600) and fill it in."
+    cat <<EOF
+Three settings are needed. The last two come from WorkOS, which handles the sign-in:
+step A of $DOCS.
+
+EOF
+    name="$(tailscale status --self --json 2>/dev/null |
+        /usr/bin/python3 -Ic 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
+    # The server checks these again. The patterns leave out every character that means something to bash or systemd.
+    ask_setting "Public address, as typed into Claude" '^https://[a-z0-9.-]+\.[a-z0-9.-]+/mcp$' "${name:+https://$name/mcp}"
+    url="$REPLY"
+    ask_setting "AuthKit domain, like https://NAME.authkit.app" '^https://[a-z0-9.-]+\.[a-z0-9-]+$'
+    authkit="$REPLY"
+    ask_setting "Your WorkOS user id, user_..." '^user_[A-Za-z0-9]+$'
+    owner="$REPLY"
+    install -d -m 700 "$CONFIG"
+    (
+        umask 077
+        sed -e "s|^KAYLEE_PUBLIC_URL=.*|KAYLEE_PUBLIC_URL=$url|" \
+            -e "s|^KAYLEE_AUTHKIT_URL=.*|KAYLEE_AUTHKIT_URL=$authkit|" \
+            -e "s|^KAYLEE_OWNER_ID=.*|KAYLEE_OWNER_ID=$owner|" "$SHARE/kaylee.env" >"$MCP_ENV"
+    )
+    echo "wrote  $MCP_ENV"
+}
+
+make_requests_folder() {
+    if [[ -d "$STATE/requests" && -w "$STATE/requests" ]]; then
+        echo "ok     $STATE/requests"
+        return
+    fi
+    local why="Claude can request a project for you to approve. The requests need a folder that is yours, in one that is root's."
+    if [[ ! -d "$STATE" ]]; then
+        as_root "$why" /usr/bin/install -d -m 755 "$STATE" || return 0
+    fi
+    as_root "$why" /usr/bin/install -d -o "$ME" -m 700 "$STATE/requests" || true
+}
+
+offer_t3_service() {
+    local t3
+    t3="$(mcp_setting KAYLEE_T3_BIN)"
+    t3="${t3:-$HOME/.local/bin/t3}"
+    if [[ ! -x "$t3" ]]; then
+        echo "note   T3 Code was not found at $t3, so Kaylee cannot start threads"
+    elif [[ "$("$t3" service status 2>/dev/null)" == *"Status: installed"* ]]; then
+        echo "ok     T3 Code runs as a service"
+    elif confirm "T3 Code does not run as a service, so it is gone after a reboot. Run \"$t3 service install\"?"; then
+        "$t3" service install || echo "note   that did not work; Kaylee itself does not depend on it"
+    else
+        echo "Skipped. To do it later: $t3 service install"
+    fi
+}
+
+offer_funnel() {
+    local port served
+    port="$(mcp_setting KAYLEE_PORT)"
+    port="${port:-8765}"
+    if ! command -v tailscale >/dev/null; then
+        echo "note   Tailscale is not installed, so Claude cannot reach the server"
+        return
+    fi
+    served="$(tailscale serve status --json 2>/dev/null || true)"
+    if grep -q "\"http://127.0.0.1:$port\"" <<<"$served" && grep -q '"AllowFunnel"' <<<"$served"; then
+        echo "ok     Tailscale Funnel passes requests on to port $port"
+    elif grep -q ':443"' <<<"$served"; then
+        echo "note   Tailscale already serves something else on port 443. See step D of $DOCS"
+    else
+        as_root "Tailscale Funnel puts the server on the internet, at its public address. Only Claude and your tailnet get as far as the sign-in." \
+            /usr/bin/tailscale funnel --bg --https=443 "http://127.0.0.1:$port" || true
+    fi
+}
+
+setup_mcp() {
+    step "Kaylee's MCP server"
+    refuse_older_units kaylee-mcp.service
+    write_mcp_settings
+    make_requests_folder
+    offer_t3_service
+    offer_linger
+
+    step "Checking what the server needs"
+    if ! mcp_server check; then
+        echo
+        fail "some checks failed, so the service was left as it is. Correct that (the settings are in $MCP_ENV), then run this again."
+    fi
+    if [[ "$(mcp_server projects)" != *approved* ]]; then
+        echo
+        echo "No project is approved yet. Claude can only start agents in approved ones. For each:"
+        echo "    sudo /usr/bin/kaylee approve NAME ~/Projects/NAME"
+    fi
+    echo
+    if enable_and_start kaylee-mcp.service; then offer_funnel; fi
+    echo
+    echo "What is left is in Claude: adding the connector, and \"Always ask\" for the tools that start agents."
+    echo "See step E of $DOCS"
+}
+
+# --- Mail -------------------------------------------------------------------------------------------------------
+
+MAIL="$HOME/.local/share/kaylee-mail"
+DROPIN="$USER_UNITS/protonmail-bridge.service.d/10-only-when-unlocked.conf"
+
+mail_gpg() { GNUPGHOME="$MAIL/gnupg" gpg "$@"; }
+
+# Before the first start of Proton's mail app. Without this file it starts with a locked keyring, and then throws
+# away the accounts stored there.
+install_mail_guard() {
+    local from="$SHARE/protonmail-bridge.conf"
+    if [[ -f "$DROPIN" && ! -L "$DROPIN" ]]; then
+        cmp -s "$from" "$DROPIN" || echo "note   $DROPIN differs from $from"
+        echo "kept   $DROPIN"
+        return
+    fi
+    # A link is from the time when Kaylee ran from its repo. A copy does not change with the repo.
+    mkdir -p "$(dirname "$DROPIN")"
+    rm -f "$DROPIN"
+    install -m 644 "$from" "$DROPIN"
+    systemctl --user daemon-reload
+    echo "wrote  $DROPIN"
+}
+
+make_mail_keyring() {
+    if [[ -e "$MAIL/unlocked.gpg" && -e "$MAIL/pass/.gpg-id" ]]; then
+        echo "kept   the keyring in $MAIL"
+        return
+    fi
+    echo "Proton's mail app keeps its keys in a keyring of its own, which is locked after each reboot."
+    echo "Choose a passphrase that you use nowhere else. gpg asks for it, not this script."
+    install -d -m 700 "$MAIL" "$MAIL/gnupg" "$MAIL/pass"
+    if [[ ! -e "$MAIL/gnupg/gpg-agent.conf" ]]; then
+        printf '%s\n' 'pinentry-program /usr/bin/pinentry-curses' 'default-cache-ttl 34560000' \
+            'max-cache-ttl 34560000' >"$MAIL/gnupg/gpg-agent.conf"
+    fi
+    GPG_TTY="$(tty)"
+    export GPG_TTY
+    mail_gpg --list-secret-keys kaylee-mail >/dev/null 2>&1 ||
+        mail_gpg --quick-generate-key kaylee-mail default default never
+    mail_gpg --yes -r kaylee-mail -o "$MAIL/unlocked.gpg" -e </dev/null
+    GNUPGHOME="$MAIL/gnupg" PASSWORD_STORE_DIR="$MAIL/pass" pass init kaylee-mail
+    echo "done   made the keyring in $MAIL"
+}
+
+sign_in_to_mail() {
+    local cert="$CONFIG/mail-cert.pem" secret=""
+    if [[ ! -e "$cert" ]]; then
+        cat <<EOF
+
+Proton's mail app opens next. Type these, one at a time:
+
+    login                           and sign in; then wait for the first sync to finish
+    all-mail-visibility show
+    info                            shows the user name and the password that the next questions ask for
+    cert export                     and give it this folder: $CONFIG
+    exit
+
+EOF
+        confirm "Open it?" || fail "stopped; run this again to go on from here"
+        GNUPGHOME="$MAIL/gnupg" PASSWORD_STORE_DIR="$MAIL/pass" protonmail-bridge-core --cli
+        [[ -e "$CONFIG/cert.pem" ]] || fail "there is no $CONFIG/cert.pem, so the certificate was not exported. Run this again."
+        mv "$CONFIG/cert.pem" "$cert"
+        rm -f "$CONFIG/key.pem"
+    fi
+    echo "ok     $cert"
+    if [[ ! -e "$CONFIG/mail-password" ]]; then
+        read -rsp "The password from \`info\` (it is not shown): " secret || true
+        echo
+        [[ -n "$secret" ]] || fail "no password; run this again to go on from here"
+        (umask 077 && printf '%s\n' "$secret" >"$CONFIG/mail-password")
+    fi
+    echo "ok     $CONFIG/mail-password"
+}
+
+add_mail_settings() {
+    local lines
+    if grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV"; then
+        echo "kept   the mail settings in $MCP_ENV"
+        return
+    fi
+    ask_setting "The user name from \`info\`" '^[A-Za-z0-9._%+@-]+$'
+    lines="KAYLEE_MAIL_USERNAME=$REPLY
+KAYLEE_MAIL_PASSWORD_FILE=$CONFIG/mail-password
+KAYLEE_MAIL_CERT_FILE=$CONFIG/mail-cert.pem"
+    printf '\nWith these lines, every signed-in caller can read your mail:\n\n%s\n\n' "$lines"
+    confirm "Add them at the end of $MCP_ENV?" || fail "not added; add them yourself, or run this again"
+    printf '\n%s\n' "$lines" >>"$MCP_ENV"
+    echo "done   added the mail settings to $MCP_ENV"
+}
+
+setup_mail() {
+    step "Mail"
+    [[ -e "$MCP_ENV" ]] || fail "mail is a part of the MCP server. Set that up first: kaylee setup mcp"
+    has_terminal || fail "this asks for passwords, so it has to run in a terminal"
+    if ! command -v protonmail-bridge-core >/dev/null || ! command -v pass >/dev/null; then
+        as_root "Two packages are missing." /usr/bin/pacman -S --needed protonmail-bridge-core pass ||
+            fail "mail does not work without them"
+    fi
+    install_mail_guard
+    make_mail_keyring
+    sign_in_to_mail
+    add_mail_settings
+
+    step "Unlocking the keyring, and starting Proton's mail app"
+    "$LIB/unlock-mail.sh"
+    echo
+    mcp_server check || fail "some checks failed. Correct that, then run this again."
+    echo
+    echo "Check first that the tools that start agents are on \"Always ask\" in Claude: mail can hold instructions"
+    echo "that try to start one. Then, to turn the mail tools on: kaylee restart mcp"
+    echo "After each reboot: kaylee unlock-mail"
+}
+
+# ----------------------------------------------------------------------------------------------------------------
+
+[[ "${1:-}" == setup ]] || usage
+[[ -n "$SHARE" ]] || fail "$LIB is not an installed Kaylee: there is no share/kaylee near it"
+part="${2:-}"
+shift $(($# < 2 ? $# : 2))
+case "$part" in
+    rc) (($# <= 1)) || usage; setup_rc "$@" ;;
+    mcp) (($# == 0)) || usage; setup_mcp ;;
+    mail) (($# == 0)) || usage; setup_mail ;;
+    *) usage ;;
+esac

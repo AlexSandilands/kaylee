@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""Tests of `kaylee setup`, `status`, `restart` and `remove`, with fakes for everything outside.
+
+    python3 deploy/test/test_setup.py
+
+They install the package's files in a temporary folder, with a home folder of their own there, and put fakes of
+systemctl, sudo, claude and so on first in PATH. The scripts run in a pseudo-terminal, as they only ask in one.
+Nothing on the machine is changed. Needs bash, tmux (only that it exists) and Python.
+"""
+
+import os
+import pathlib
+import pty
+import re
+import subprocess
+import tempfile
+import threading
+import unittest
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+VERSION = "1.2.3"
+
+# One program that plays all the others, by the name it is called by. It logs each call, and keeps what is
+# enabled, running and so on as files in $FAKE.
+FAKE = r"""#!/bin/bash
+name=${0##*/}
+[[ $name == kaylee-server ]] || echo "$name $*" >>"$FAKE/calls"
+case "$name $*" in
+    "claude --version") echo "$(cat "$FAKE/claude-version") (Claude Code)" ;;
+    "claude auth status") cat "$FAKE/claude-auth" ;;
+    "t3 service status") [[ -e $FAKE/t3-service ]] && echo "  Status: installed" || echo "  Status: not installed" ;;
+    "t3 service install") touch "$FAKE/t3-service" ;;
+    "loginctl show-user "*) cat "$FAKE/linger" ;;
+    "tailscale status --self --json") echo '{"Self": {"DNSName": "box.example.ts.net."}}' ;;
+    "tailscale serve status --json") cat "$FAKE/serve" 2>/dev/null || echo '{}' ;;
+    # What really runs as root is only what changes nothing outside the test's folder.
+    "sudo /usr/bin/install "*) exec "$@" ;;
+    "sudo /usr/bin/loginctl enable-linger "*) echo yes >"$FAKE/linger" ;;
+    "sudo /usr/bin/tailscale funnel "*) echo '{"AllowFunnel": {}, "Proxy": "http://127.0.0.1:8765"}' >"$FAKE/serve" ;;
+    "sudo /usr/bin/pacman "*) ln -sf claude "$HOME/.local/bin/protonmail-bridge-core"; ln -sf claude "$HOME/.local/bin/pass" ;;
+    "gpg "*" -o "*) while [[ $1 != -o ]]; do shift; done; echo locked >"$2" ;;
+    "gpg --list-secret-keys"*) [[ -e $FAKE/key ]] ;;
+    "gpg --quick-generate-key"*) touch "$FAKE/key" ;;
+    "pass init "*) echo kaylee-mail >"$PASSWORD_STORE_DIR/.gpg-id" ;;
+    "protonmail-bridge-core --cli") touch "$HOME/.config/kaylee/cert.pem" "$HOME/.config/kaylee/key.pem" ;;
+    "tmux "*) exit 1 ;;
+    "kaylee-server check") echo "ok      KAYLEE_PUBLIC_URL=$KAYLEE_PUBLIC_URL"; [[ ! -e $FAKE/check-fails ]] ;;
+    "kaylee-server projects") echo "approved   garden  /home/me/garden" ;;
+    "systemctl "*)
+        shift # --user
+        verb=$1; shift
+        unit=""
+        for arg; do
+            [[ $arg == *.service || $arg == protonmail-bridge ]] && unit=$arg
+            [[ $arg == --quiet ]] && exec >/dev/null
+        done
+        [[ $unit != *.service ]] && unit=$unit.service
+        case "$verb" in
+            enable) mkdir -p "$HOME/.config/systemd/user/default.target.wants"
+                ln -sf "/usr/lib/systemd/user/$unit" "$HOME/.config/systemd/user/default.target.wants/$unit" ;;
+            start | restart) touch "$FAKE/active-$unit"
+                mkdir -p "$XDG_RUNTIME_DIR/kaylee-mcp"
+                version=$(cat "$FAKE/version")
+                [[ $unit == kaylee-mcp* ]] && echo "$version" >"$XDG_RUNTIME_DIR/kaylee-mcp/version"
+                [[ $unit == claude-rc* ]] && { i=${unit#*@}; echo "$version" >"$XDG_RUNTIME_DIR/claude-rc-${i%.service}.version"; }
+                exit 0 ;;
+            disable) rm -f "$FAKE/active-$unit" "$HOME/.config/systemd/user/default.target.wants/$unit" ;;
+            is-active) [[ -e $FAKE/active-$unit ]] && echo active || { echo inactive; exit 3; } ;;
+            is-enabled) [[ -L $HOME/.config/systemd/user/default.target.wants/$unit ]] && echo enabled || { echo disabled; exit 1; } ;;
+            show) echo 0 ;;
+        esac ;;
+esac
+"""
+
+SIGNED_IN = '{"loggedIn": true, "authMethod": "claude.ai"}'
+MCP_ANSWERS = ["", "https://name.authkit.app", "user_01ABC"]
+
+
+class Setup(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = pathlib.Path(temp.name).resolve()
+        self.home = self.temp / "home"
+        self.bin = self.home / ".local/bin"
+        self.fake = self.temp / "fake"
+        self.state = self.temp / "var/lib/kaylee"
+        self.config = self.home / ".config/kaylee"
+        for folder in (self.bin, self.fake, self.state.parent, self.temp / "run"):
+            folder.mkdir(parents=True)
+        fake = self.bin / "claude"
+        fake.write_text(FAKE)
+        fake.chmod(0o755)
+        for name in ("t3", "systemctl", "loginctl", "sudo", "tailscale", "gpg", "tmux"):
+            (self.bin / name).symlink_to("claude")
+        self.set("claude-version", "2.1.400")
+        self.set("claude-auth", SIGNED_IN)
+        self.set("linger", "no")
+        self.set("version", VERSION)
+        subprocess.run([REPO / "packaging/install-files.sh", self.temp, VERSION, fake], check=True)
+        self.lib = self.temp / "usr/lib/kaylee"
+        self.environment = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.home),
+            "XDG_RUNTIME_DIR": str(self.temp / "run"),
+            "FAKE": str(self.fake),
+            "KAYLEE_TEST_STATE": str(self.state),
+            "TERM": "dumb",
+        }
+
+    def set(self, name, text):
+        (self.fake / name).write_text(text + "\n")
+
+    def calls(self, start=""):
+        file = self.fake / "calls"
+        lines = file.read_text().splitlines() if file.exists() else []
+        return [line for line in lines if line.startswith(start)]
+
+    def forget_calls(self):
+        (self.fake / "calls").unlink(missing_ok=True)
+
+    def files(self):
+        """Everything the scripts could have changed: the home folder and the state folder."""
+        found = {}
+        for root in (self.home, self.state):
+            for path in sorted(root.rglob("*")) if root.exists() else []:
+                meta = path.lstat()
+                content = os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None
+                found[str(path)] = (meta.st_mode, meta.st_mtime_ns, content)
+        return found
+
+    def run_script(self, command, answers=(), *, works=True, terminal=True):
+        """Runs one command with these answers typed in advance, and no more after them. Returns what it printed."""
+        script = "setup.sh" if command.startswith("setup") else "service.sh"
+        arguments = [self.lib / script, *command.split()]
+        if terminal:
+            ours, theirs = pty.openpty()
+            os.write(ours, "".join(f"{answer}\n" for answer in answers).encode() + b"\x04" * 20)
+            process = subprocess.Popen(
+                arguments, env=self.environment, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True
+            )
+            os.close(theirs)
+            hangs = threading.Timer(60, process.kill)
+            hangs.start()
+            output = b""
+            while True:
+                try:
+                    chunk = os.read(ours, 65536)
+                except OSError:  # Linux says this when the other end is closed
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            os.close(ours)
+            hangs.cancel()
+            code = process.wait(30)
+            text = output.decode().replace("\r\n", "\n")
+        else:
+            done = subprocess.run(
+                arguments, env=self.environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
+            )
+            code, text = done.returncode, done.stdout + done.stderr
+        self.assertEqual(code == 0, works, f"`{command}` ended with {code}:\n{text}")
+        return text
+
+    # --- Remote Control
+
+    def test_rc_sets_everything_up(self):
+        output = self.run_script("setup rc", ["yes", "y"])
+        self.assertIn("sudo /usr/bin/loginctl enable-linger", output)
+        self.assertEqual(len(self.calls("sudo")), 1)
+        self.assertIn('RC_FOLDER="$HOME/kaylee"', (self.config / "rc/kaylee.env").read_text())
+        self.assertIn("send_message", (self.home / "kaylee/AGENTS.md").read_text())
+        self.assertEqual((self.home / "kaylee/CLAUDE.md").read_text(), "@AGENTS.md\n")
+        self.assertIn("systemctl --user start claude-rc@kaylee.service", self.calls())
+        self.assertIn("tmux -L kaylee attach -t =claude-rc-kaylee", output)
+
+    def test_a_second_run_changes_nothing(self):
+        self.run_script("setup rc", ["y", "y"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        before = self.files()
+        self.forget_calls()
+        # A "yes" to anything that it might still ask, so that a question would show.
+        for command in ("setup rc", "setup mcp"):
+            output = self.run_script(command, ["y"] * 5)
+            self.assertNotIn("[y/N] ", output)
+            self.assertNotIn("wrote", output)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.calls("sudo"), [])
+        changing = re.compile(r"systemctl --user (enable|disable|start|restart|stop|daemon-reload)")
+        self.assertEqual([call for call in self.calls() if changing.match(call)], [])
+
+    def test_no_skips_the_root_command_and_the_start(self):
+        for answer in ("n", "", "nope", "yesterday"):
+            output = self.run_script("setup rc", [answer, answer])
+            self.assertIn("Skipped", output)
+            self.assertIn("Not started", output)
+        self.assertEqual(self.calls("sudo"), [])
+        self.assertEqual(self.calls("systemctl --user start"), [])
+
+    def test_without_a_terminal_nothing_runs_as_root(self):
+        output = self.run_script("setup rc", terminal=False)
+        self.assertIn("sudo /usr/bin/loginctl enable-linger", output)
+        self.assertEqual(self.calls("sudo"), [])
+        self.assertIn("there are no settings yet", self.run_script("setup mcp", terminal=False, works=False))
+        self.assertFalse((self.config / "kaylee.env").exists())
+
+    def test_existing_files_are_never_overwritten(self):
+        mine = {
+            self.config / "rc/kaylee.env": 'RC_FOLDER="$HOME/kaylee" # mine\n',
+            self.config / "kaylee.env": "KAYLEE_PUBLIC_URL=https://mine.example/mcp\n",
+            self.home / "kaylee/AGENTS.md": "mine\n",
+            self.home / "kaylee/CLAUDE.md": "mine too\n",
+        }
+        for path, text in mine.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.run_script("setup rc", ["y"] * 5)
+        self.assertIn("https://mine.example/mcp", self.run_script("setup mcp", ["y"] * 5))
+        self.assertEqual({path: path.read_text() for path in mine}, mine)
+
+    def test_another_folder_is_left_as_it_is(self):
+        env = self.config / "rc/work.env"
+        env.parent.mkdir(parents=True)
+        env.write_text(f'RC_FOLDER="{self.temp}/work"\n')
+        self.assertIn("does not exist", self.run_script("setup rc work", works=False))
+        (self.temp / "work").mkdir()
+        self.run_script("setup rc work", ["y", "y"])
+        self.assertEqual(list((self.temp / "work").iterdir()), [])
+        self.assertFalse((self.home / "kaylee").exists())
+        self.assertIn("systemctl --user start claude-rc@work.service", self.calls())
+
+    def test_rc_refuses_before_it_writes_anything(self):
+        before = self.files()
+        self.assertIn("invalid instance", self.run_script("setup rc ../x", works=False))
+        self.set("claude-auth", '{"loggedIn": false}')
+        self.assertIn("not signed in", self.run_script("setup rc", works=False))
+        self.set("claude-auth", '{"loggedIn": true, "authMethod": "apiKey"}')
+        self.assertIn("not signed in", self.run_script("setup rc", works=False))
+        self.set("claude-auth", SIGNED_IN)
+        self.set("claude-version", "2.1.99")
+        self.assertIn("too old", self.run_script("setup rc", works=False))
+        (self.bin / "claude").rename(self.bin / "fake")
+        for name in ("systemctl", "loginctl", "sudo", "tmux"):
+            (self.bin / name).unlink()
+            (self.bin / name).symlink_to("fake")
+        self.assertIn("was not found", self.run_script("setup rc", works=False))
+        (self.bin / "fake").rename(self.bin / "claude")
+        self.assertEqual(before.keys(), self.files().keys())
+
+    def test_an_older_unit_stops_the_setup(self):
+        units = self.home / ".config/systemd/user"
+        units.mkdir(parents=True)
+        # Links into a checkout, also ones that point nowhere any more.
+        for name in ("claude-rc@.service", "claude-rc@kaylee.service", "kaylee-mcp.service"):
+            (units / name).symlink_to(self.temp / "checkout" / name)
+        output = self.run_script("setup rc", ["y"] * 5, works=False)
+        self.assertIn("systemctl --user disable --now claude-rc@kaylee.service", output)
+        self.assertIn(f"rm -f {units}/claude-rc@.service {units}/claude-rc@kaylee.service\n", output)
+        self.assertIn(f"rm -f {units}/kaylee-mcp.service\n", self.run_script("setup mcp", ["y"] * 5, works=False))
+        self.assertFalse(self.config.exists())
+
+        self.config.mkdir()
+        (self.config / "kaylee.env").touch()
+        output = self.run_script("status", works=False)
+        self.assertIn(f"an older unit hides the packaged kaylee-mcp.service: {units}/kaylee-mcp.service", output)
+
+    # --- The MCP server
+
+    def test_mcp_sets_everything_up(self):
+        answers = ["not an address", *MCP_ANSWERS, "y", "y", "y", "y", "y", "y"]
+        output = self.run_script("setup mcp", answers)
+        self.assertIn("does not look right", output)
+        settings = self.config / "kaylee.env"
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o700)
+        text = settings.read_text()
+        for line in (
+            "KAYLEE_PUBLIC_URL=https://box.example.ts.net/mcp",
+            "KAYLEE_AUTHKIT_URL=https://name.authkit.app",
+            "KAYLEE_OWNER_ID=user_01ABC",
+            "#KAYLEE_PORT=8765",
+        ):
+            self.assertIn(f"\n{line}\n", text)
+        self.assertEqual((self.state / "requests").stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o755)
+        roots = [call.split()[1] for call in self.calls("sudo")]
+        self.assertEqual(roots, ["/usr/bin/install", "/usr/bin/install", "/usr/bin/loginctl", "/usr/bin/tailscale"])
+        self.assertIn("ok      KAYLEE_PUBLIC_URL=https://box.example.ts.net/mcp", output)
+        self.assertIn("t3 service install", self.calls())
+        self.assertIn("systemctl --user start kaylee-mcp.service", self.calls())
+
+    def test_each_root_command_is_shown_exactly(self):
+        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        shown = re.findall(r"^    (sudo .*)$", output, re.M)
+        self.assertEqual(shown, self.calls("sudo"))
+
+    def test_mcp_goes_on_without_what_was_declined(self):
+        self.run_script("setup mcp", [*MCP_ANSWERS, "n", "n", "n", "y", "n"])
+        self.assertEqual(self.calls("sudo"), [])
+        self.assertNotIn("t3 service install", self.calls())
+        self.assertIn("systemctl --user start kaylee-mcp.service", self.calls())
+
+    def test_mcp_does_not_start_when_a_check_fails(self):
+        self.set("check-fails", "")
+        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"], works=False)
+        self.assertIn("some checks failed", output)
+        self.assertEqual(self.calls("systemctl --user start"), [])
+        self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
+
+    def test_another_service_on_the_same_port_is_left_alone(self):
+        self.set("serve", '{"Web": {"box.example.ts.net:443": {"Proxy": "http://127.0.0.1:3000"}}}')
+        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        self.assertIn("already serves something else", output)
+        self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
+
+    # --- Mail
+
+    def test_mail(self):
+        self.assertIn("kaylee setup mcp", self.run_script("setup mail", works=False))
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        before = (self.config / "kaylee.env").read_text()
+        dropin = self.home / ".config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf"
+        dropin.parent.mkdir(parents=True)
+        dropin.symlink_to(REPO / "deploy/systemd/protonmail-bridge.service.d/10-only-when-unlocked.conf")
+
+        output = self.run_script("setup mail", ["y", "y", "se cret", "me@example.com", "y"])
+        self.assertNotIn("se cret", output.split("(it is not shown)")[1])
+        self.assertFalse(dropin.is_symlink())
+        self.assertIn("ExecCondition", dropin.read_text())
+        password = self.config / "mail-password"
+        self.assertEqual((password.read_text(), password.stat().st_mode & 0o777), ("se cret\n", 0o600))
+        self.assertTrue((self.config / "mail-cert.pem").exists())
+        self.assertFalse((self.config / "key.pem").exists())
+        after = (self.config / "kaylee.env").read_text()
+        self.assertTrue(after.startswith(before))
+        self.assertIn("\nKAYLEE_MAIL_USERNAME=me@example.com\n", after)
+        # The guard is there before Proton's app runs for the first time.
+        calls = self.calls()
+        self.assertLess(calls.index("systemctl --user daemon-reload"), calls.index("protonmail-bridge-core --cli"))
+
+        files = self.files()
+        output = self.run_script("setup mail", ["y"] * 5)
+        self.assertNotIn("[y/N] ", output)
+        ignored = str(self.home / ".local/share/kaylee-mail")
+        same = lambda all: {path: what for path, what in all.items() if not path.startswith(ignored)}
+        self.assertEqual(same(self.files()), same(files))
+
+    # --- status, restart and remove
+
+    def set_up(self):
+        self.run_script("setup rc", ["y", "y"])
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        self.forget_calls()
+
+    def test_status(self):
+        self.assertIn("Nothing is set up yet", self.run_script("status"))
+        self.set_up()
+        output = self.run_script("status mcp")
+        self.assertIn("All well", output)
+        self.assertNotIn("is installed. To change over", output)
+        # An update replaces the files, and the service keeps running the old version.
+        (self.lib / "version").write_text("1.3.0\n")
+        output = self.run_script("status mcp", terminal=False)
+        self.assertIn("kaylee-mcp.service runs 1.2.3, and 1.3.0 is installed", output)
+        self.assertIn("All well", output)
+        (self.fake / "active-kaylee-mcp.service").unlink()
+        self.assertIn("kaylee-mcp.service is inactive", self.run_script("status mcp", works=False))
+        # The fake tmux has no sessions.
+        self.assertIn("session claude-rc-kaylee is missing", self.run_script("status", works=False))
+
+    def test_status_sees_the_trust_prompt(self):
+        self.set_up()
+        fake = self.bin / "tmux"
+        for shown, works in (("Trust /x? [y/N] ", False), ("Trust /x? [y/N] Y\n ✔ Connected", True)):
+            fake.unlink()
+            fake.write_text(f'#!/bin/sh\ncase "$*" in *capture-pane*) printf "%s\\n" "{shown}" ;; esac\n')
+            fake.chmod(0o755)
+            output = self.run_script("status rc", works=works)
+            self.assertIn("attach -t =claude-rc-kaylee" if not works else "claude:   Connected", output)
+
+    def test_restart(self):
+        self.assertIn("nothing is set up", self.run_script("restart", works=False))
+        self.set_up()
+        for answers, terminal in ((["n"], True), ([], False)):
+            output = self.run_script("restart", answers, works=False, terminal=terminal)
+            self.assertIn("ends all Remote Control sessions", output)
+            self.assertEqual(self.calls("systemctl --user restart"), [])
+        self.run_script("restart mcp", terminal=False)
+        self.assertEqual(self.calls("systemctl --user restart"), ["systemctl --user restart kaylee-mcp.service"])
+        self.forget_calls()
+        self.run_script("restart", ["y"])
+        self.assertEqual(len(self.calls("systemctl --user restart")), 2)
+
+    def test_remove(self):
+        self.set_up()
+        before = {path: what for path, what in self.files().items() if "systemd" not in path}
+        self.assertIn("nothing was changed", self.run_script("remove", ["n"], works=False))
+        self.assertEqual(self.calls("systemctl --user disable"), [])
+        output = self.run_script("remove", ["y"])
+        self.assertIn("stopped and disabled claude-rc@kaylee.service", output)
+        self.assertIn("stopped and disabled kaylee-mcp.service", output)
+        self.assertIn("sudo /usr/bin/pacman -Rns kaylee", output)
+        self.assertEqual(self.calls("sudo"), [])
+        after = self.files()
+        self.assertEqual({path: after.get(path) for path in before}, before)
+
+    def test_wrong_arguments(self):
+        for command in ("setup", "setup all", "setup mcp x", "setup rc a b", "status x", "restart mcp x", "remove rc a b"):
+            self.assertIn("usage", self.run_script(command, works=False), command)
+
+    def test_the_example_files_are_complete(self):
+        """Each file that setup copies is in the package, and the folder is not root's."""
+        shared = {str(path.relative_to(self.temp / "usr/share/kaylee")) for path in self.temp.glob("usr/share/kaylee/**/*.*")}
+        used = set(re.findall(r"\$SHARE/([\w./-]+\w)", (self.lib / "setup.sh").read_text()))
+        self.assertEqual(used, shared)
+
+
+class AsRoot(unittest.TestCase):
+    def test_the_scripts_refuse_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fake = pathlib.Path(temp) / "id"
+            fake.write_text("#!/bin/sh\necho 0\n")
+            fake.chmod(0o755)
+            for script, command in (("setup.sh", "setup rc"), ("setup.sh", "setup mcp"), ("service.sh", "status")):
+                done = subprocess.run(
+                    [REPO / "deploy/bin" / script, *command.split()],
+                    env={"PATH": f"{temp}:/usr/bin:/bin", "HOME": temp},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("run as root", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
