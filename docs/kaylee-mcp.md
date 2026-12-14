@@ -7,8 +7,8 @@ This is a general guide for one owner and one machine, called "the host" here. I
 particular installation is set up. The tests use fakes only, see [Not tested](#not-tested).
 
 It speaks [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog), the current version, and the
-older ones back to 2024-11-05, through the official Rust library. Checked by hand for 2026-07-28 and 2025-11-25.
-The tests in the repo do not cover the new request format yet.
+older ones back to 2024-11-05, through the official Rust library. The tests in the repo cover
+2026-07-28, and `initialize` for 2025-11-25.
 
 Proton Mail Bridge is called "Proton's mail app" here.
 
