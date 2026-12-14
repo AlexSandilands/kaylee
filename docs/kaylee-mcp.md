@@ -317,8 +317,8 @@ Names in the dashboard may differ a little.
    should show `true` and a list with `"none"`. The answer is cached for five minutes after a change.
 8. Optional, for the look of the sign-in page: under Authentication > Branding, set Display name to `Kaylee`, and
    upload the icon from [assets/icon](../assets/icon), for light and for dark mode: `icon-512.png` as the logo and the logo icon,
-   `icon-32.png` as the favicon. Each file can be at most 100 KB. Branding belongs to one environment, so
-   production needs it again.
+   `icon-32.png` as the favicon. Each file can be at most 100 KB. Branding belongs to one environment. For
+   production, [copy it there](https://workos.com/docs/authkit/branding#copy-branding-between-environments) in the brand editor.
 
 ### B. Build and install
 
