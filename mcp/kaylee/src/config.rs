@@ -26,7 +26,7 @@ pub struct Config {
     pub owner: String,
     pub starts_per_hour: usize,
     pub home: PathBuf,
-    pub t3: PathBuf,
+    pub t3_url: String,
     pub model: String,
     pub aboard_url: String,
     /// None until the owner has set mail up. The server runs without it.
@@ -68,6 +68,7 @@ impl Config {
         if !aboard_url.starts_with("http://127.0.0.1:") {
             return refuse("KAYLEE_ABOARD_URL must start with http://127.0.0.1:");
         }
+        let t3_url = t3_url(&get)?;
 
         let mail = match set("KAYLEE_MAIL_USERNAME") {
             Some(_) => Some(MailConfig::load(&get)?),
@@ -84,7 +85,7 @@ impl Config {
             issuer,
             owner,
             starts_per_hour: number(set("KAYLEE_STARTS_PER_HOUR"), 10, "KAYLEE_STARTS_PER_HOUR")?,
-            t3: set("KAYLEE_T3_BIN").map_or_else(|| home.join(".local/bin/t3"), PathBuf::from),
+            t3_url,
             model: set("KAYLEE_T3_MODEL").unwrap_or("claude-opus-5-5".into()),
             home,
             aboard_url,
@@ -106,9 +107,21 @@ impl MailConfig {
         Ok(MailConfig {
             port: 1143, // what Proton's mail app uses
             username: need("KAYLEE_MAIL_USERNAME")?,
-            password: read_secret(Path::new(&need("KAYLEE_MAIL_PASSWORD_FILE")?))?,
+            password: read_secret(Path::new(&need("KAYLEE_MAIL_PASSWORD_FILE")?), "KAYLEE_MAIL_PASSWORD_FILE")?,
             certificate,
         })
+    }
+}
+
+/// T3's MCP server. Kaylee's sign-in goes there with every call, so only this machine will do.
+pub fn t3_url(get: impl Fn(&str) -> Option<String>) -> Result<String> {
+    let url = get("KAYLEE_T3_URL").map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let url = url.unwrap_or("http://127.0.0.1:3773/mcp".into());
+    let port = url.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix(MCP_PATH));
+    // Digits only, so nothing else fits in: `http://127.0.0.1:1@elsewhere/mcp` goes elsewhere.
+    match port {
+        Some(port) if port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok() => Ok(url),
+        _ => refuse("KAYLEE_T3_URL must be http://127.0.0.1:<port>/mcp"),
     }
 }
 
@@ -126,16 +139,17 @@ fn number<T: FromStr>(value: Option<String>, default: T, name: &str) -> Result<T
     }
 }
 
-fn read_secret(path: &Path) -> Result<String> {
+/// `what` names the file for the owner.
+pub fn read_secret(path: &Path, what: &str) -> Result<String> {
     match fs::metadata(path) {
         Ok(meta) if meta.mode() & 0o077 != 0 => {
-            return refuse("KAYLEE_MAIL_PASSWORD_FILE can be read by others; run chmod 600 on it");
+            return refuse(format!("{what} can be read by others; run chmod 600 on it"));
         }
         Ok(_) => {}
-        Err(_) => return refuse("KAYLEE_MAIL_PASSWORD_FILE does not exist"),
+        Err(_) => return refuse(format!("{what} does not exist")),
     }
     match fs::read_to_string(path).map(|text| text.trim().to_owned()) {
         Ok(secret) if !secret.is_empty() => Ok(secret),
-        _ => refuse("KAYLEE_MAIL_PASSWORD_FILE is empty or unreadable"),
+        _ => refuse(format!("{what} is empty or unreadable")),
     }
 }
