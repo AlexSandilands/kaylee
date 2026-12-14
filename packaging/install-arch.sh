@@ -14,7 +14,7 @@ repo=kaylee
 github=https://github.com/AlexSandilands/kaylee
 key_url=https://raw.githubusercontent.com/AlexSandilands/kaylee/main/packaging/pacman-signing-key.asc
 # Empty until the key exists: docs/releases.md, "Once, before the first release".
-key_fingerprint=
+key_fingerprint=67D0A0DB732D72E53FEFE25B7563F77C8F9D118F
 
 server=$github/releases/download/pacman
 pacman_conf=/etc/pacman.conf
