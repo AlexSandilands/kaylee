@@ -1,0 +1,11 @@
+# Groups the notes that GitHub generates for a release, the "Details" part. See docs/releases.md.
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: Features
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug]
+    - title: Other changes
+      labels: ["*"]

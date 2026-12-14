@@ -1,0 +1,41 @@
+# The Arch package. CI builds it from a release tag (.github/workflows/release.yml); packaging/build-package.sh
+# builds it anywhere. docs/releases.md has the rest.
+#
+# It has no install script on purpose: installing it runs none of its code as root. The hooks that pacman runs are
+# systemd's own. They reload the units, and never restart a service.
+pkgname=kaylee
+pkgver=0.0.0 # build-package.sh fills this in: the version lives in the release tag, not in a commit
+pkgrel=1
+pkgdesc="Always-on Claude Code for one Linux machine: Remote Control, and an MCP server for T3, Aboard and mail"
+arch=(x86_64)
+url="https://github.com/AlexSandilands/kaylee"
+license=(MIT)
+depends=(bash ca-certificates coreutils gcc-libs glibc grep procps-ng python sed systemd tmux)
+makedepends=(cargo)
+optdepends=(
+  "pass: the keyring for mail"
+  "protonmail-bridge-core: mail"
+  "tailscale: reaching the MCP server from Claude"
+)
+# No debug package, and Cargo does its own optimizing.
+options=(!debug !lto)
+# build-package.sh makes this from the checkout it is in, so there is nothing to compare a checksum with.
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=(SKIP)
+
+prepare() {
+  cd "$pkgname-$pkgver/mcp/kaylee"
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$pkgname-$pkgver/mcp/kaylee" # rustup takes the version of Rust from rust-toolchain.toml here
+  export KAYLEE_VERSION="$pkgver" CARGO_TARGET_DIR=target
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  cargo build --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  packaging/install-files.sh "$pkgdir" "$pkgver" mcp/kaylee/target/release/kaylee
+}

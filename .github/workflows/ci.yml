@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp/kaylee
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The version and the components come from rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: shellcheck
+        run: |
+          docker run --rm -v "$PWD":/mnt:ro koalaman/shellcheck:v0.12.0 -x -P SCRIPTDIR \
+            deploy/*.sh deploy/bin/*.sh packaging/*.sh .github/scripts/*.sh
+      - run: sudo apt-get install -y --no-install-recommends tmux
+      - run: python3 deploy/test/test_setup.py
+
+  # Builds the package in a clean Arch container, as a release does, and installs it there.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker run --rm -v "$PWD":/src:ro -v "$RUNNER_TEMP":/out -w /src archlinux:base-devel packaging/in-container.sh 0.0.0
+      - name: Run the pacman repo through a few releases
+        run: docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/pacman-repo-test.sh
+      - name: Run the installer for Arch Linux
+        run: docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/install-arch-test.sh
