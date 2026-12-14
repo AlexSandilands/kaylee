@@ -48,7 +48,7 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/i
 
 ## What you trust
 
-`kaylee approve` and `kaylee tool` run as root, from a file in this package. What stands between that and everybody else:
+`kaylee approve`, `kaylee approve-machine` and `kaylee tool` run as root, from a file in this package. What stands between that and everybody else:
 
 - pacman installs only packages and databases that are signed with the key that `install-arch.sh` names.
 - Only GitHub's `release` environment has that key, and only jobs on `main` and on `v*` tags can use it. `publish` refuses any other key.

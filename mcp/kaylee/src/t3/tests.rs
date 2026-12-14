@@ -1517,7 +1517,7 @@ async fn a_lost_answer_does_not_start_or_send_twice_on_another_machine() {
     // Still no answer, although the machine is there.
     t3.lock().lose = ("t3_thread_launch".into(), 2);
     let why = kaylee.call(start, new).await.unwrap_err();
-    assert!(why.contains("may have been done") && why.contains("kaylee_t3_list_threads"), "{why}");
+    assert!(why.contains("may have been done") && why.contains("kaylee_t3_list_threads with machine bridge"), "{why}");
     t3.lock().lose = ("t3_thread_organize".into(), 1);
     let why = kaylee.call(settle, thread.clone()).await.unwrap_err();
     assert!(why.contains("may have been done"), "{why}");

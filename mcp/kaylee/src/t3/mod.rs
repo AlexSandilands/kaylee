@@ -65,7 +65,6 @@ for exactly that. Do not use sudo: if something needs it, give the command for t
 reply.\n\n";
 
 const NEXT: &str = "It runs on its own. Call kaylee_t3_get_thread with this thread_id later for its status and result.";
-const CHECK_LIST: &str = "check kaylee_t3_list_threads before trying again";
 const CHECK_THREAD: &str = "check kaylee_t3_get_thread before trying again";
 const NO_THREAD: &str = "\
 no such thread in the approved projects, or among the threads outside a project that were started through Kaylee";
@@ -440,9 +439,14 @@ impl T3 {
         launch["modelSelection"] = chosen.selection.clone();
 
         allow()?;
-        let answer = site.act_once(Tool::Launch, launch, CHECK_LIST).await?;
+        // Without the machine, the list would be the one of the host, where this thread never is.
+        let check = match site.name() {
+            Some(machine) => format!("check kaylee_t3_list_threads with machine {machine} before trying again"),
+            None => "check kaylee_t3_list_threads before trying again".into(),
+        };
+        let answer = site.act_once(Tool::Launch, launch, &check).await?;
         let Some(id) = answer["threadId"].as_str() else {
-            return refuse(format!("T3 gave no thread id, but it may have started: {CHECK_LIST}"));
+            return refuse(format!("T3 gave no thread id, but it may have started: {check}"));
         };
         // The thread runs, so it is reported as started even if this fails.
         let mode = site.read(Tool::Configure, json!({ "threadId": id })).await.unwrap_or_default();
