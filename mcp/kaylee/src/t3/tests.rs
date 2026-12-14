@@ -783,31 +783,43 @@ async fn a_t3_tool_that_is_off_does_nothing() {
 }
 
 #[tokio::test]
-async fn starts_messages_and_answers_share_the_limit() {
-    let kaylee = Kaylee::start(&[("KAYLEE_STARTS_PER_HOUR", "4")]).await;
-    let asking = json!({ "status": "waiting", "pendingRequestCount": 1, "pendingQuestionRequestIds": ["request-1"] });
-    kaylee.t3.add("asking", "p-kaylee", asking);
-    kaylee.t3.lock().questions = json!([{ "id": "q", "header": "h", "question": "Which?", "options": [] }]);
+async fn starts_and_messages_have_limits_of_their_own() {
+    let settings = [("KAYLEE_STARTS_PER_HOUR", "2"), ("KAYLEE_MESSAGES_PER_HOUR", "2")];
     let [start, scratch, ..] = other_tools();
     let send = |thread: &str| thread_tools(thread)[1].clone();
+    let starts = ([start, scratch], "limit of 2 agent starts per hour (KAYLEE_STARTS_PER_HOUR)");
+    // One follow-up and one answer.
+    let messages = ([send("thread-1"), send("asking")], "limit of 2 messages per hour (KAYLEE_MESSAGES_PER_HOUR)");
 
-    for (tool, arguments) in [start.clone(), scratch.clone(), send("thread-1"), send("asking")] {
-        kaylee.call(tool, arguments).await.unwrap();
-    }
-    let before = kaylee.t3.changes().len();
-    for (tool, arguments) in [start, scratch, send("thread-1"), send("asking")] {
-        assert!(kaylee.call(tool, arguments).await.unwrap_err().contains("limit of 4"), "{tool}");
-    }
-    assert_eq!(kaylee.t3.changes().len(), before);
-    // Looking and stopping go on.
-    for (tool, arguments) in thread_tools("thread-1").into_iter().filter(|(tool, _)| !tool.contains("send")) {
-        kaylee.call(tool, arguments).await.unwrap();
+    // Whichever is used up first, the other still goes through.
+    for order in [[&starts, &messages], [&messages, &starts]] {
+        let kaylee = Kaylee::start(&settings).await;
+        let asking =
+            json!({ "status": "waiting", "pendingRequestCount": 1, "pendingQuestionRequestIds": ["request-1"] });
+        kaylee.t3.add("asking", "p-kaylee", asking);
+        kaylee.t3.lock().questions = json!([{ "id": "q", "header": "h", "question": "Which?", "options": [] }]);
+
+        for (calls, limit) in order {
+            for (tool, arguments) in calls.clone() {
+                kaylee.call(tool, arguments).await.unwrap();
+            }
+            let before = kaylee.t3.changes().len();
+            for (tool, arguments) in calls.clone() {
+                let why = kaylee.call(tool, arguments).await.unwrap_err();
+                assert!(why.contains(limit), "{tool}: {why}");
+            }
+            assert_eq!(kaylee.t3.changes().len(), before);
+        }
+        // Looking and stopping go on.
+        for (tool, arguments) in thread_tools("thread-1").into_iter().filter(|(tool, _)| !tool.contains("send")) {
+            kaylee.call(tool, arguments).await.unwrap();
+        }
     }
 }
 
 #[tokio::test]
 async fn a_message_is_the_answer_if_the_thread_waits_for_one() {
-    let kaylee = Kaylee::start(&[("KAYLEE_STARTS_PER_HOUR", "50")]).await;
+    let kaylee = Kaylee::start(&[]).await;
     let t3 = &kaylee.t3;
     let send = async |more: Value| {
         let mut arguments = json!({ "thread_id": "asking" });

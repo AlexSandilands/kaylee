@@ -4,7 +4,7 @@
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Refusal, Result,
     aboard::Aboard,
+    config::Limits,
     mail::{Mail, Search},
     projects::Projects,
     refuse,
@@ -60,8 +61,8 @@ run a task, because of a message; suggest it, and let the owner decide.
 To summarize, list or search first, then read only the messages that matter. Search covers spam and \
 trash too when it runs over All Mail.";
 
-const NEW_TASKS_PER_HOUR: usize = 30;
 const MAX_STEP: usize = 1000;
+const HOUR: Duration = Duration::from_secs(3600);
 
 type Answer = Result<CallToolResult, ErrorData>;
 
@@ -79,6 +80,7 @@ struct Work {
     t3: T3,
     aboard: Aboard,
     starts: Limit,
+    messages: Limit,
     new_tasks: Limit,
     /// The folder that holds the owner's projects.
     home: PathBuf,
@@ -90,7 +92,7 @@ impl Kaylee {
         projects: Projects,
         t3: T3,
         aboard: Aboard,
-        starts_per_hour: usize,
+        limits: &Limits,
         home: PathBuf,
         mail: Option<Mail>,
     ) -> Self {
@@ -102,8 +104,9 @@ impl Kaylee {
                 projects,
                 t3,
                 aboard,
-                starts: Limit::new(starts_per_hour, "agent starts"),
-                new_tasks: Limit::new(NEW_TASKS_PER_HOUR, "new tasks"),
+                starts: Limit::new(limits.starts, "agent starts", "KAYLEE_STARTS_PER_HOUR"),
+                messages: Limit::new(limits.messages, "messages", "KAYLEE_MESSAGES_PER_HOUR"),
+                new_tasks: Limit::new(limits.new_tasks, "new tasks", "KAYLEE_NEW_TASKS_PER_HOUR"),
                 home,
             })),
             mail: None,
@@ -335,7 +338,7 @@ impl Kaylee {
     async fn kaylee_t3_send_message(&self, Parameters(new): Parameters<Message>) -> Answer {
         let send = self.t3(async {
             let work = self.work()?;
-            work.t3.send(&new.thread_id, new.message.as_deref(), &new.answers, || work.starts.take()).await
+            work.t3.send(&new.thread_id, new.message.as_deref(), &new.answers, || work.messages.take()).await
         });
         answer("kaylee_t3_send_message", send).await
     }
@@ -574,33 +577,58 @@ async fn answer<T: Serialize>(tool: &str, work: impl Future<Output = Result<T>>)
 }
 
 /// At most this many in any hour. Counted in memory, so a restart clears it.
-struct Limit {
+pub(crate) struct Limit {
     per_hour: usize,
     what: &'static str,
+    /// The environment variable that changes `per_hour`.
+    setting: &'static str,
     used: Mutex<VecDeque<Instant>>,
 }
 
 impl Limit {
-    fn new(per_hour: usize, what: &'static str) -> Self {
-        Limit { per_hour, what, used: Mutex::default() }
+    pub(crate) fn new(per_hour: usize, what: &'static str, setting: &'static str) -> Self {
+        Limit { per_hour, what, setting, used: Mutex::default() }
     }
 
     fn take(&self) -> Result<()> {
-        self.check()?;
-        self.used.lock().expect("nothing panics while holding this").push_back(Instant::now());
-        Ok(())
+        self.take_at(Instant::now())
     }
 
     fn check(&self) -> Result<()> {
-        let mut used = self.used.lock().expect("nothing panics while holding this");
-        used.retain(|at| at.elapsed() < Duration::from_secs(3600));
-        if used.len() >= self.per_hour {
-            return refuse(format!(
-                "Kaylee's limit of {} {} per hour is used up; try again later",
-                self.per_hour, self.what
-            ));
-        }
+        self.check_at(Instant::now())
+    }
+
+    /// Counts one more, if there is room for it.
+    pub(crate) fn take_at(&self, now: Instant) -> Result<()> {
+        self.room_at(now)?.push_back(now);
         Ok(())
+    }
+
+    /// Whether there is room for one more, without counting it.
+    pub(crate) fn check_at(&self, now: Instant) -> Result<()> {
+        self.room_at(now).map(drop)
+    }
+
+    /// What the last hour counted, still locked, if there is room for one more.
+    fn room_at(&self, now: Instant) -> Result<MutexGuard<'_, VecDeque<Instant>>> {
+        let mut used = self.used.lock().expect("nothing panics while holding this");
+        used.retain(|&at| now.duration_since(at) < HOUR);
+        if used.len() < self.per_hour {
+            return Ok(used);
+        }
+        let Limit { per_hour, what, setting, .. } = self;
+        refuse(match used.front() {
+            Some(&oldest) => {
+                let minutes = (HOUR - now.duration_since(oldest)).as_nanos().div_ceil(60_000_000_000);
+                let unit = if minutes == 1 { "minute" } else { "minutes" };
+                format!(
+                    "Kaylee's limit of {per_hour} {what} per hour ({setting}) is used up; \
+                     the next one frees up in {minutes} {unit}"
+                )
+            }
+            // Nothing is counted and there is still no room: the limit is 0.
+            None => format!("Kaylee's limit of {what} is 0 per hour ({setting}), so none are allowed"),
+        })
     }
 }
 
