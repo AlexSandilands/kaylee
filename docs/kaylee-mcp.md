@@ -390,9 +390,9 @@ the app shows, and saves it.
 2. Installs the guard, before the app's first start: a copy of `/usr/share/kaylee/protonmail-bridge.conf` as
    `~/.config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf`.
 3. Makes a keyring in `~/.local/share/kaylee-mail`. gpg asks for a new passphrase; use one you use nowhere else.
-4. Opens the app, `protonmail-bridge-core --cli`, and says what to type there: `login`, and wait for the first sync;
-   `all-mail-visibility show`, to make sure All Mail is listed; `info`, for the user name and password; `cert export`,
-   for the certificate; and `exit`.
+4. Unlocks the keyring, which can ask for the passphrase again. Then it opens the app, `protonmail-bridge-core --cli`,
+   and says what to type there: `login`, and wait for the first sync; `all-mail-visibility show`, to make sure All Mail
+   is listed; `info`, for the user name and password; `cert export`, for the certificate; and `exit`.
 5. Keeps the certificate as `~/.config/kaylee/mail-cert.pem`, deletes the key next to it, and asks for the password from
    `info`, for `~/.config/kaylee/mail-password`.
 6. Shows the three mail settings, and after a yes adds them at the end of `kaylee.env`.

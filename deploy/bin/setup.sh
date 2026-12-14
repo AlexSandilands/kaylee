@@ -56,14 +56,15 @@ offer_linger() {
         /usr/bin/loginctl enable-linger "$ME" || true
 }
 
-# enable_and_start <unit>: returns 1 if it is not running afterwards.
+# enable_and_start <unit>: returns 1 if the user does not want to start it now. Stops the setup if something fails;
+# `set -e` would not, as the callers test the result.
 enable_and_start() {
     local unit="$1" running
     if is_enabled "$unit"; then
         echo "ok     $unit starts at boot"
     else
-        systemctl --user daemon-reload
-        systemctl --user enable --quiet "$unit"
+        systemctl --user daemon-reload || fail "systemd could not reload its units"
+        systemctl --user enable --quiet "$unit" || fail "$unit could not be enabled, so it does not start at boot"
         echo "done   $unit starts at boot"
     fi
     if is_active "$unit"; then
@@ -74,7 +75,9 @@ enable_and_start() {
     fi
     if confirm "Start $unit now?"; then
         systemctl --user reset-failed "$unit" 2>/dev/null || true
-        systemctl --user start "$unit"
+        if ! systemctl --user start "$unit" || ! is_active "$unit"; then
+            fail "$unit did not start. To see why: journalctl --user -u $unit" "Correct that, then run this again."
+        fi
         echo "done   started $unit"
         return 0
     fi
@@ -269,7 +272,6 @@ setup_mcp() {
 
 # --- Mail -------------------------------------------------------------------------------------------------------
 
-MAIL="$HOME/.local/share/kaylee-mail"
 DROPIN="$USER_UNITS/protonmail-bridge.service.d/10-only-when-unlocked.conf"
 
 mail_gpg() { GNUPGHOME="$MAIL/gnupg" gpg "$@"; }
@@ -303,8 +305,6 @@ make_mail_keyring() {
         printf '%s\n' 'pinentry-program /usr/bin/pinentry-curses' 'default-cache-ttl 34560000' \
             'max-cache-ttl 34560000' >"$MAIL/gnupg/gpg-agent.conf"
     fi
-    GPG_TTY="$(tty)"
-    export GPG_TTY
     mail_gpg --list-secret-keys kaylee-mail >/dev/null 2>&1 ||
         mail_gpg --quick-generate-key kaylee-mail default default never
     mail_gpg --yes -r kaylee-mail -o "$MAIL/unlocked.gpg" -e </dev/null
@@ -327,6 +327,9 @@ Proton's mail app opens next. Type these, one at a time:
 
 EOF
         confirm "Open it?" || fail "stopped; run this again to go on from here"
+        # Started by hand, so the guard does not apply, and a new key is not unlocked yet either.
+        echo "First the keyring's passphrase, as the app must never start with a locked keyring."
+        unlock_mail_keyring || fail "the keyring is still locked, so the app was not opened. Run this again."
         GNUPGHOME="$MAIL/gnupg" PASSWORD_STORE_DIR="$MAIL/pass" protonmail-bridge-core --cli
         [[ -e "$CONFIG/cert.pem" ]] || fail "there is no $CONFIG/cert.pem, so the certificate was not exported. Run this again."
         mv "$CONFIG/cert.pem" "$cert"
@@ -366,6 +369,8 @@ setup_mail() {
         as_root "Two packages are missing." /usr/bin/pacman -S --needed protonmail-bridge-core pass ||
             fail "mail does not work without them"
     fi
+    GPG_TTY="$(tty)"
+    export GPG_TTY
     install_mail_guard
     make_mail_keyring
     sign_in_to_mail

@@ -43,6 +43,7 @@ case "$name $*" in
     "gpg "*" -o "*) while [[ $1 != -o ]]; do shift; done; echo locked >"$2" ;;
     "gpg --list-secret-keys"*) [[ -e $FAKE/key ]] ;;
     "gpg --quick-generate-key"*) touch "$FAKE/key" ;;
+    "gpg "*" --decrypt "*) [[ ! -e $FAKE/wrong-passphrase ]] ;;
     "pass init "*) echo kaylee-mail >"$PASSWORD_STORE_DIR/.gpg-id" ;;
     "protonmail-bridge-core --cli") touch "$HOME/.config/kaylee/cert.pem" "$HOME/.config/kaylee/key.pem" ;;
     "tmux "*) exit 1 ;;
@@ -57,6 +58,7 @@ case "$name $*" in
             [[ $arg == --quiet ]] && exec >/dev/null
         done
         [[ $unit != *.service ]] && unit=$unit.service
+        [[ -e $FAKE/$verb-fails ]] && exit 1
         case "$verb" in
             enable) mkdir -p "$HOME/.config/systemd/user/default.target.wants"
                 ln -sf "/usr/lib/systemd/user/$unit" "$HOME/.config/systemd/user/default.target.wants/$unit" ;;
@@ -267,6 +269,17 @@ class Setup(unittest.TestCase):
         output = self.run_script("status", works=False)
         self.assertIn(f"an older unit hides the packaged kaylee-mcp.service: {units}/kaylee-mcp.service", output)
 
+    def test_a_service_that_does_not_start_is_not_called_done(self):
+        for verb, wrong in (("enable", "starts at boot"), ("start", "started")):
+            self.set(f"{verb}-fails", "")
+            for command, answers in (("setup rc", []), ("setup mcp", MCP_ANSWERS)):
+                with self.subTest(verb=verb, command=command):
+                    (self.config / "kaylee.env").unlink(missing_ok=True)
+                    output = self.run_script(command, [*answers, *["y"] * 6], works=False)
+                    self.assertNotRegex(output, f"done   .*{wrong}")
+                    self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
+            (self.fake / f"{verb}-fails").unlink()
+
     # --- The MCP server
 
     def test_mcp_sets_everything_up(self):
@@ -340,6 +353,7 @@ class Setup(unittest.TestCase):
         # The guard is there before Proton's app runs for the first time.
         calls = self.calls()
         self.assertLess(calls.index("systemctl --user daemon-reload"), calls.index("protonmail-bridge-core --cli"))
+        self.assertTrue(self.unlocked_before_the_app(calls))
 
         files = self.files()
         output = self.run_script("setup mail", ["y"] * 5)
@@ -347,6 +361,23 @@ class Setup(unittest.TestCase):
         ignored = str(self.home / ".local/share/kaylee-mail")
         same = lambda all: {path: what for path, what in all.items() if not path.startswith(ignored)}
         self.assertEqual(same(self.files()), same(files))
+
+    def unlocked_before_the_app(self, calls):
+        before = calls[: calls.index("protonmail-bridge-core --cli")]
+        return any(call.startswith("gpg ") and " --decrypt " in call for call in before)
+
+    def test_mail_never_opens_the_app_with_a_locked_keyring(self):
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        self.set("wrong-passphrase", "")
+        output = self.run_script("setup mail", ["y", "y"], works=False)
+        self.assertIn("still locked", output)
+        self.assertEqual(self.calls("protonmail-bridge-core"), [])
+        # Going on later, maybe after a reboot: the keyring exists already, and is locked.
+        (self.fake / "wrong-passphrase").unlink()
+        self.forget_calls()
+        output = self.run_script("setup mail", ["y", "secret", "me@example.com", "y"])
+        self.assertIn("kept   the keyring", output)
+        self.assertTrue(self.unlocked_before_the_app(self.calls()))
 
     # --- status, restart and remove
 
@@ -406,6 +437,21 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.calls("sudo"), [])
         after = self.files()
         self.assertEqual({path: after.get(path) for path in before}, before)
+
+    def test_what_was_removed_stays_stopped(self):
+        self.set_up()
+        self.run_script("remove mcp")
+        self.assertIn("not in use", self.run_script("status mcp"))
+        self.run_script("restart", ["y"])
+        restarts = ["systemctl --user restart claude-rc@kaylee.service"]
+        self.assertEqual(self.calls("systemctl --user restart"), restarts)
+        self.run_script("remove rc", ["y"])
+        for command in ("restart", "restart rc"):
+            self.assertIn("or in use", self.run_script(command, ["y"], works=False))
+        self.assertEqual(self.calls("systemctl --user restart"), restarts)
+        # Somebody who names it means it.
+        self.run_script("restart mcp")
+        self.assertIn("systemctl --user restart kaylee-mcp.service", self.calls())
 
     def test_wrong_arguments(self):
         for command in ("setup", "setup all", "setup mcp x", "setup rc a b", "status x", "restart mcp x", "remove rc a b"):

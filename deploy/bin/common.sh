@@ -15,6 +15,8 @@ RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # Fixed in the server. Only the tests change it here.
 STATE="${KAYLEE_TEST_STATE:-/var/lib/kaylee}"
 ME="$(id -un)"
+# The keyring of Proton's mail app.
+MAIL="$HOME/.local/share/kaylee-mail"
 
 # fail <what went wrong> [more lines...]
 fail() { printf 'kaylee: '; printf '%s\n' "$@"; exit 1; } >&2
@@ -70,6 +72,21 @@ running_version() {
     esac
     { read -r version _ <"$file"; } 2>/dev/null || true
     echo "$version"
+}
+
+# in_use <unit>: starts at boot, runs, or failed. Settings alone do not count: `kaylee remove` leaves those.
+in_use() {
+    is_enabled "$1" && return
+    case "$(systemctl --user is-active "$1" 2>/dev/null || true)" in
+        active | activating | reloading | deactivating | failed) return 0 ;;
+    esac
+    return 1
+}
+
+# Asks for the passphrase. gpg-agent then remembers it until the next reboot, so a second time it asks nothing.
+unlock_mail_keyring() {
+    GNUPGHOME="$MAIL/gnupg" gpg --quiet --yes --pinentry-mode=loopback \
+        --output /dev/null --decrypt "$MAIL/unlocked.gpg"
 }
 
 instance_of() { local name="${1#claude-rc@}"; echo "${name%.service}"; }

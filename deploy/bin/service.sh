@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # service.sh status | restart | remove [rc [INSTANCE] | mcp] — what those `kaylee` commands run. Without a part
-# they cover everything that is set up.
+# they cover everything that is set up; `restart` then leaves alone what `remove` stopped.
 #
 # `status` changes nothing, and exits 1 when something is wrong. Nothing here needs root.
 set -euo pipefail
@@ -56,8 +56,16 @@ chosen_units() {
 problems=()
 notes=()
 
+report_older_units() {
+    local unit="$1" older
+    older="$(older_units "$unit" "${unit/@*./@.}" | sort -u)"
+    if [[ -n "$older" ]]; then
+        problems+=("an older unit hides the packaged $unit: ${older//$'\n'/, }. \`kaylee setup\` says how to remove it")
+    fi
+}
+
 unit_status() {
-    local unit="$1" active enabled running older
+    local unit="$1" active enabled running
     active="$(systemctl --user is-active "$unit" 2>/dev/null || true)"
     enabled="$(systemctl --user is-enabled "$unit" 2>/dev/null || true)"
     running="$(running_version "$unit")"
@@ -72,10 +80,11 @@ unit_status() {
     else
         problems+=("$unit is ${active:-not active}")
     fi
-    older="$(older_units "$unit" "${unit/@*./@.}" | sort -u)"
-    if [[ -n "$older" ]]; then
-        problems+=("an older unit hides the packaged $unit: ${older//$'\n'/, }. \`kaylee setup\` says how to remove it")
-    fi
+}
+
+not_in_use() {
+    echo "   not in use: it does not run, and does not start at boot. To change that: kaylee setup $1"
+    echo
 }
 
 rc_status() {
@@ -83,6 +92,11 @@ rc_status() {
     instance="$(instance_of "$unit")"
     session="claude-rc-$instance"
     echo "== Remote Control, instance $instance"
+    report_older_units "$unit"
+    if ! in_use "$unit"; then
+        not_in_use "rc $instance"
+        return
+    fi
     unit_status "$unit"
     [[ -r "$CONFIG/rc/$instance.env" ]] || problems+=("there are no settings: $CONFIG/rc/$instance.env")
 
@@ -116,6 +130,11 @@ rc_status() {
 
 mcp_status() {
     echo "== MCP server"
+    report_older_units kaylee-mcp.service
+    if ! in_use kaylee-mcp.service; then
+        not_in_use mcp
+        return
+    fi
     unit_status kaylee-mcp.service
     [[ -r "$MCP_ENV" ]] || problems+=("there are no settings: $MCP_ENV")
     echo "   log:      journalctl --user -u kaylee-mcp"
@@ -181,7 +200,12 @@ warn_and_confirm() {
 restart() {
     local unit units failed=0
     units="$(chosen_units "$@")"
-    [[ -n "$units" ]] || fail "nothing is set up yet: kaylee setup rc, kaylee setup mcp"
+    if [[ "${1:-}" != mcp && -z "${2:-}" ]]; then
+        # A restart also starts what is stopped. So what was not named itself has to be in use: somebody may have
+        # taken the MCP server off the internet with `kaylee remove mcp`.
+        units="$(for unit in $units; do if in_use "$unit"; then echo "$unit"; fi; done)"
+    fi
+    [[ -n "$units" ]] || fail "nothing is set up, or in use: kaylee setup rc, kaylee setup mcp"
     warn_and_confirm "$units" "Restart?"
     systemctl --user daemon-reload
     for unit in $units; do

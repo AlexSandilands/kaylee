@@ -148,7 +148,10 @@ jobs:
           fi
           # The package before the database that lists it, so that pacman never looks for a file that is not there yet.
           gh release upload pacman "$PACKAGE" "$PACKAGE.sig" install-arch.sh --clobber
-          gh release upload pacman kaylee.files kaylee.files.sig kaylee.db.sig kaylee.db --clobber
+          # The database alone and last: gh uploads the files of one command at the same time, and the next run only
+          # repairs a stopped one while the database still has the old version.
+          gh release upload pacman kaylee.files kaylee.files.sig kaylee.db.sig --clobber
+          gh release upload pacman kaylee.db --clobber
           # Older packages, which the new database no longer lists.
           gh release view pacman --json assets --jq '.assets[].name' | while read -r asset; do
             [ -e "$asset" ] || gh release delete-asset pacman "$asset" --yes

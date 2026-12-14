@@ -49,7 +49,7 @@ Claude, Remote Control shows up as `<host name> · kaylee`, unless `RC_NAME` say
 goes on until you restart it or the machine reboots. `kaylee status` says when that is the case. Then:
 
 ```sh
-kaylee restart       # asks first: it ends the Remote Control sessions on this machine
+kaylee restart       # all that is in use. Asks first: it ends the Remote Control sessions on this machine
 kaylee restart mcp   # only the MCP server; threads and tasks go on
 ```
 
@@ -65,7 +65,8 @@ The next `pacman -Syu` updates it again. To stay on the old version, add `Ignore
 **Remove:** `kaylee remove` stops and disables the services, also one at a time (`kaylee remove mcp`), and then shows the
 commands for the rest: the package, the public address, and the approved projects. Your settings and logs stay until
 you delete them. To take out the pacman repo too, delete `/etc/pacman.d/kaylee.conf` and its `Include` line in
-`/etc/pacman.conf`.
+`/etc/pacman.conf`, and stop trusting its key: `sudo pacman-key --delete <fingerprint>`, with the `key_fingerprint` from
+`packaging/install-arch.sh`.
 
 ## Where things are
 
