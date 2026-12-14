@@ -78,7 +78,7 @@ pub async fn open(config: &MailConfig, name: &str) -> Result<Mailbox> {
     let mut session = connect(config).await?;
     match session.examine(utf7_imap::encode_utf7_imap(name.to_owned())).await {
         Ok(mailbox) => Ok(Mailbox { name: name.into(), validity: mailbox.uid_validity.unwrap_or_default(), session }),
-        Err(Error::No(_)) => refuse("no such mailbox; use list_mailboxes to see the names"),
+        Err(Error::No(_)) => refuse("no such mailbox; use kaylee_mail_list_mailboxes to see the names"),
         Err(error) => Err(lost(error)),
     }
 }

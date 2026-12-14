@@ -12,6 +12,24 @@ use crate::{
     refuse,
 };
 
+/// Old and new names of the tools that were renamed. A tool that was switched off by its old name stays
+/// off. The old names work nowhere else. The script has the same list.
+pub const RENAMED: [(&str, &str); 13] = [
+    ("start_t3_thread", "kaylee_t3_start_thread"),
+    ("list_t3_threads", "kaylee_t3_list_threads"),
+    ("get_t3_thread", "kaylee_t3_get_thread"),
+    ("create_aboard_task", "kaylee_aboard_create_task"),
+    ("run_aboard_task", "kaylee_aboard_run_task"),
+    ("list_aboard_tasks", "kaylee_aboard_list_tasks"),
+    ("get_aboard_task", "kaylee_aboard_get_task"),
+    ("list_projects", "kaylee_projects_list"),
+    ("request_project", "kaylee_projects_request"),
+    ("list_mailboxes", "kaylee_mail_list_mailboxes"),
+    ("list_mail", "kaylee_mail_list"),
+    ("search_mail", "kaylee_mail_search"),
+    ("read_mail", "kaylee_mail_read"),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Switches {
     pub file: PathBuf,
@@ -31,17 +49,22 @@ impl Switches {
         Off(self.names())
     }
 
-    /// One name per line. No file means that every tool is on. Names that no tool has do no harm.
+    /// One name per line, an old one given as the new one. No file means that every tool is on. Names that
+    /// no tool has do no harm.
     pub fn names(&self) -> Result<Vec<String>> {
         let text = read_protected(&self.file, self.owner, "the list of switched-off tools")?.unwrap_or_default();
         let lines = text.lines().filter(|line| !line.trim().is_empty() && !line.starts_with('#'));
         lines
             .map(|line| match line.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
-                true => Ok(line.to_owned()),
+                true => Ok(new_name(line).to_owned()),
                 false => refuse("the list of switched-off tools has a line that is not the name of a tool"),
             })
             .collect()
     }
+}
+
+fn new_name(name: &str) -> &str {
+    RENAMED.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| new)
 }
 
 impl Off {

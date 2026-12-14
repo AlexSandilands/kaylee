@@ -58,7 +58,7 @@ impl Projects {
             let names: Vec<_> = approved.iter().map(|known| known.name.as_str()).collect();
             let names = if names.is_empty() { "none yet".into() } else { names.join(", ") };
             return refuse(format!(
-                "that project is not approved. Approved: {names}. request_project asks the owner for another one"
+                "that project is not approved. Approved: {names}. kaylee_projects_request asks the owner for another one"
             ));
         };
         check_folder(&project.folder)?;

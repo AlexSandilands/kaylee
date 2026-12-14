@@ -60,7 +60,7 @@ pub struct Search {
     pub to: Option<String>,
     /// Phrase in the subject
     pub subject: Option<String>,
-    /// Exact name from list_mailboxes; all mail if left out
+    /// Exact name from kaylee_mail_list_mailboxes; all mail if left out
     pub mailbox: Option<String>,
     #[serde(default)]
     pub unread_only: bool,
@@ -177,7 +177,7 @@ impl Mail {
         let needles: Vec<_> =
             [&wanted.sender, &wanted.to, &wanted.subject, &wanted.text].into_iter().flatten().collect();
         if needles.is_empty() {
-            return refuse("give at least one of text, sender, to or subject; or use list_mail");
+            return refuse("give at least one of text, sender, to or subject; or use kaylee_mail_list");
         }
         let searchable = needles.iter().all(|needle| imap::is_plain(needle));
         let mailbox = search.mailbox.as_deref().unwrap_or("All Mail");
@@ -242,7 +242,7 @@ impl Mail {
         let parts =
             ID.captures(id).and_then(|parts| Some((parts[1].parse::<u32>().ok()?, parts[2].parse().ok()?, parts)));
         let Some((validity, uid, parts)) = parts else {
-            return refuse("that is not a message id; use one from list_mail or search_mail");
+            return refuse("that is not a message id; use one from kaylee_mail_list or kaylee_mail_search");
         };
         let mailbox = &parts[3];
         in_time(async {

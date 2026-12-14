@@ -74,8 +74,8 @@ for command in "setup rc" "setup mcp" "setup mail" status "restart mcp" remove s
     # shellcheck disable=SC2086
     says "only \`approve\` and \`tool\` run as root" kaylee $command
 done
-says "run it with sudo" as_tester kaylee tool off read_mail
-says "read_mail is now off" kaylee tool off read_mail
+says "run it with sudo" as_tester kaylee tool off kaylee_mail_read
+says "kaylee_mail_read is now off" kaylee tool off kaylee_mail_read
 says "set KAYLEE_PUBLIC_URL" as_tester kaylee serve
 
 step "systemd accepts the units"
