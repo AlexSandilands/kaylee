@@ -101,6 +101,8 @@ impl FakeT3 {
         t3.add("scratch-mcp", "p-scratch", json!({ "title": "Scratch" }));
         t3.add("scratch-app", "p-scratch", json!({ "creationSource": "web" }));
         t3.add("scratch-fork", "p-scratch", json!({ "parentThreadId": "scratch-app", "relationshipToParent": "fork" }));
+        t3.add("thread:import:0a1b", "p-scratch", nothing);
+        t3.add("handed-over", "p-scratch", json!({ "delegatedFrom": { "environmentId": "other", "threadId": "x" } }));
 
         let fake = t3.clone();
         let service = StreamableHttpService::new(
@@ -169,7 +171,7 @@ impl FakeT3 {
             "relationshipToParent": null, "status": "completed", "latestRunId": "run-1",
             "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "runtimeMode": "full-access",
             "linkedPullRequest": null, "pullRequests": [], "branch": null, "pendingRequestCount": 0, "settled": false,
-            "updatedAt": "2026-12-14T00:00:00Z", "recentRuns": [{ "runId": "run-1", "status": "completed" }],
+            "stops": "interrupt_requested", "updatedAt": "2026-12-14T00:00:00Z", "recentRuns": [{ "runId": "run-1", "status": "completed" }],
         });
         thread.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
         let items = vec![message("user", "user_message", "Do it"), message("agent", "assistant_message", "Done.")];
@@ -342,7 +344,7 @@ impl FakeT3 {
             }
             "t3_pending_request" if asked["action"] == "read" => json!({ "questions": state.questions }),
             "t3_thread_send" => json!({ "delivery": "started" }),
-            "t3_thread_interrupt" => json!({ "status": "interrupt_requested" }),
+            "t3_thread_interrupt" => json!({ "status": state.threads[at.unwrap()]["stops"] }),
             "t3_pending_request" | "t3_thread_organize" => json!({ "sequence": 1 }),
             _ => panic!("Kaylee has no business calling {tool}"),
         };
@@ -691,7 +693,15 @@ async fn provider_model_and_effort_must_exist() {
 #[tokio::test]
 async fn only_threads_kaylee_may_see_can_be_seen_or_touched() {
     let kaylee = Kaylee::start(&[]).await;
-    let hidden = ["other-project", "same-title", "scratch-app", "scratch-fork", "no-such-thread"];
+    let hidden = [
+        "other-project",
+        "same-title",
+        "scratch-app",
+        "scratch-fork",
+        "thread:import:0a1b",
+        "handed-over",
+        "no-such-thread",
+    ];
     for thread in hidden {
         for (tool, arguments) in thread_tools(thread) {
             let why = kaylee.call(tool, arguments).await.unwrap_err();
@@ -818,7 +828,7 @@ async fn a_message_is_the_answer_if_the_thread_waits_for_one() {
     let thread = kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "asking" })).await.unwrap();
     assert_eq!(thread["questions"][0]["question_id"], "colour");
     assert_eq!(thread["questions"][0]["options"][0], json!({ "label": "Red", "description": "Warm" }));
-    assert_eq!(thread["waits_for_approval"], Value::Null);
+    assert_eq!(thread["waits_for_owner"], Value::Null);
     for (message, sent) in [(" red ", "r"), ("Blue", "Blue"), ("Green, please", "Green, please")] {
         assert_eq!(send(json!({ "message": message })).await.unwrap()["answered"], json!(["Which colour?"]));
         let expected = json!({
@@ -863,17 +873,17 @@ async fn a_message_is_the_answer_if_the_thread_waits_for_one() {
     let old = json!({ "pendingRequestCount": 1, "oldQuestions": ["request-0"] });
     t3.add("asking", "p-kaylee", old);
     let thread = kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "asking" })).await.unwrap();
-    assert_eq!(
-        [&thread["questions"][0]["question_id"], &thread["waits_for_approval"]],
-        [&json!("colour"), &Value::Null]
-    );
-    send(json!({ "message": "Red" })).await.unwrap();
+    assert_eq!([&thread["questions"][0]["question_id"], &thread["waits_for_owner"]], [&json!("colour"), &Value::Null]);
+    assert!(thread["questions_note"].as_str().unwrap().contains("does not wait"));
+    let sent = send(json!({ "message": "Also update the docs" })).await.unwrap();
+    assert_eq!([&sent["delivery"], &sent["answered"]], [&json!("started"), &Value::Null]);
+    send(json!({ "answers": [one("colour", &["Red"])] })).await.unwrap();
     assert_eq!(answered()["requestId"], "request-0");
     let both = json!({
         "pendingRequestCount": 3, "oldQuestions": ["request-0"], "pendingQuestionRequestIds": ["request-1"],
     });
     t3.add("asking", "p-kaylee", both);
-    assert!(send(json!({ "message": "Red" })).await.unwrap()["waits_for_approval"].is_string());
+    assert!(send(json!({ "message": "Red" })).await.unwrap()["waits_for_owner"].is_string());
     assert_eq!(answered()["requestId"], "request-1");
 
     // Without a question it is a follow-up.
@@ -881,7 +891,7 @@ async fn a_message_is_the_answer_if_the_thread_waits_for_one() {
     assert!(send(json!({ "answers": [one("colour", &["Red"])] })).await.unwrap_err().contains("asks nothing now"));
     let sent = send(json!({ "message": "And then?" })).await.unwrap();
     assert_eq!([&sent["delivery"], &sent["answered"]], [&json!("started"), &Value::Null]);
-    let call = &t3.calls_to("t3_thread_send")[0];
+    let call = &t3.calls_to("t3_thread_send")[1];
     assert_eq!([&call["threadId"], &call["message"], &call["mode"]], ["asking", "And then?", "auto"]);
     assert!(send(json!({ "message": "x".repeat(20_001) })).await.is_err());
 }
@@ -952,8 +962,16 @@ async fn a_thread_shows_the_reply_to_its_latest_message() {
     kaylee.t3.add("thread-1", "p-kaylee", json!({ "status": "running", "pendingRequestCount": 1 }));
     let thread = show().await;
     assert!(thread["last_reply_note"].as_str().unwrap().contains("not its final reply"));
-    assert!(thread["waits_for_approval"].as_str().unwrap().contains("in the T3 app"));
+    assert!(thread["waits_for_owner"].as_str().unwrap().contains("in the T3 app"));
     assert_eq!(thread["questions"], json!([]));
+
+    // A card in the app does not count as a request.
+    let card = |status: &str| json!({ "type": "secret_request", "status": status, "text": "Asked the user for x" });
+    kaylee.t3.add("thread-1", "p-kaylee", json!({ "status": "running", "activeRunId": "run-1" }));
+    for (status, waits) in [("waiting", true), ("completed", false)] {
+        kaylee.t3.set_items("thread-1", &[ask("One"), card(status)]);
+        assert_eq!(show().await["waits_for_owner"].is_string(), waits);
+    }
 
     kaylee.t3.add("thread-1", "p-kaylee", json!({ "status": "failed", "latestRunId": "run-2" }));
     let error = |run: &str, text: &str| json!({ "type": "error", "runId": run, "text": text });
@@ -1007,6 +1025,19 @@ async fn a_thread_can_be_stopped_and_settled() {
     let stopped = kaylee.call("kaylee_t3_stop_thread", json!({ "thread_id": "thread-1" })).await.unwrap();
     assert_eq!(stopped["result"], "It is stopping.");
     assert_eq!(kaylee.t3.calls_to("t3_thread_interrupt")[0]["stop"], true);
+    // T3 gives the same answer for a thread that did not run and for one that it could not stop.
+    for (change, said) in [
+        (json!({ "stops": "no_active_run" }), "nothing running"),
+        (json!({ "stops": "no_active_run", "status": "running", "activeRunId": "run-1" }), "may still run"),
+        (json!({ "stops": "completed" }), "had ended already: completed"),
+    ] {
+        kaylee.t3.add("to-stop", "p-kaylee", change);
+        let stopped = kaylee.call("kaylee_t3_stop_thread", json!({ "thread_id": "to-stop" })).await.unwrap();
+        assert!(stopped["result"].as_str().unwrap().contains(said), "{stopped}");
+    }
+    kaylee.t3.add("to-stop", "p-kaylee", json!({ "stops": null }));
+    let why = kaylee.call("kaylee_t3_stop_thread", json!({ "thread_id": "to-stop" })).await.unwrap_err();
+    assert!(why.contains("check kaylee_t3_get_thread"), "{why}");
     for (more, action) in
         [(json!({}), "settle"), (json!({ "settled": true }), "settle"), (json!({ "settled": false }), "unsettle")]
     {

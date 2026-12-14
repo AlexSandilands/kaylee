@@ -241,7 +241,8 @@ pub struct Message {
     /// A follow-up, or the answer if the thread asks one question: an option's label, or the owner's own
     /// words. At most 20,000 characters
     message: Option<String>,
-    /// Instead of message, when the thread asks several questions: one entry for each
+    /// Instead of message, when the thread asks several questions, or one that it does not wait for: one entry
+    /// for each question
     #[serde(default)]
     answers: Vec<QuestionAnswer>,
 }
