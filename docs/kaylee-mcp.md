@@ -1,6 +1,6 @@
 # Kaylee's MCP server
 
-Lets Claude Duet, and Claude on your own devices, start and check T3 threads and Aboard tasks on your
+Lets Claude Duet, and Claude on your own devices, start, message and check T3 threads and Aboard tasks on your
 Linux machine, and optionally read your mail. It is written in Rust, in [mcp/kaylee](../mcp/kaylee).
 
 This is a general guide for one owner and one machine, called "the host" here. It does not record how any
@@ -18,7 +18,7 @@ Proton Mail Bridge is called "Proton's mail app" here.
 Claude ──▶ Tailscale Funnel ──▶ Tailscale on the host ─▶ kaylee serve, on 127.0.0.1:8765
              (encrypted)          (TLS ends here)          checks the origin, then the token,
                                         ▲                  on every request
-Your devices, over the tailnet ─────────┘                  ├─▶ t3 command
+Your devices, over the tailnet ─────────┘                  ├─▶ T3, on 127.0.0.1:3773
 Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboard, on 127.0.0.1:4318
                    the token to Claude                     └─▶ Proton's mail app, on 127.0.0.1:1143
 ```
@@ -26,22 +26,29 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 | File in `mcp/kaylee/src` | Job |
 | - | - |
 | [`kaylee`](../mcp/kaylee/kaylee), one folder up | `sudo /usr/local/bin/kaylee approve` and `… tool`: the only code that runs as root. Passes other commands on |
-| `main.rs` | The other commands: `serve`, `mail`, `check`, `projects` |
+| `main.rs` | The other commands: `serve`, `mail`, `check`, `projects`, `t3-login` |
 | `config.rs` | Settings, see [example.env](../mcp/kaylee/example.env) |
 | `http.rs`, `auth.rs` | The public side: origin and token checks, limits, sign-in metadata |
 | `tools.rs` | Every tool Claude can see, the start limit, the log |
 | `projects.rs` | The approved list, and requests |
 | `switches.rs` | The tools that are switched off |
-| `t3.rs`, `aboard.rs` | T3 and Aboard |
+| `t3/` | `mod.rs` has the thread tools, and decides which threads Kaylee may see; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
+| `aboard.rs` | Aboard |
 | `mail/` | `mod.rs` lists, searches and reads; `imap.rs` talks to the app; `text.rs` cleans messages |
-| `tests.rs`, `mail/tests.rs` | The server over HTTP, and mail against a fake app |
+| `tests.rs`, `t3/tests.rs`, `mail/tests.rs` | The server over HTTP, the T3 tools with a fake T3, and mail against a fake app |
 
 ## Tools
 
 | Tool | Does |
 | - | - |
-| `kaylee_t3_start_thread` | Starts an agent in an approved project, in a new worktree and a new branch from `main`; returns an id |
-| `kaylee_t3_list_threads`, `kaylee_t3_get_thread` | Status, whether it waits for an answer, and the latest reply |
+| `kaylee_t3_start_thread` | Starts an agent in an approved project, in a new worktree and a new branch from `main`, or with `worktree=false` in the project's own folder; returns an id |
+| `kaylee_t3_start_scratch_thread` | Starts an agent for a general job outside any project, such as checking a system setting |
+| `kaylee_t3_send_message` | Answers the question a thread waits on, or sends a follow-up if there is none |
+| `kaylee_t3_stop_thread` | Stops what a thread is doing, like the Stop button in T3 |
+| `kaylee_t3_settle_thread` | Settles a thread in T3's list, or undoes that |
+| `kaylee_t3_list_threads`, `kaylee_t3_search_threads` | The 20 newest threads of a project, or of those outside any; finds threads by their words |
+| `kaylee_t3_get_thread` | Status, the questions it waits on, the reply to its latest message, pull requests, and the model, effort and permission mode |
+| `kaylee_t3_list_models` | The providers that work now, with their models and effort levels |
 | `kaylee_aboard_create_task` | Creates a task with a plan; `run=true` also lets Autopilot start it |
 | `kaylee_aboard_run_task` | Lets Autopilot start a task that is in Planned |
 | `kaylee_aboard_list_tasks`, `kaylee_aboard_get_task` | Status, plan, pull request, how a run went |
@@ -51,6 +58,14 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 - **Names.** Every tool is called `kaylee_<area>_<action>`, in lowercase with underscores, so that it is clear whose it
   is next to the tools of other connectors. The areas are `t3`, `aboard`, `projects` and `mail`. New tools follow
   this too, and a test checks it.
+- **Which threads.** Those of approved projects, and those outside any project that were started through MCP or the
+  `t3` command, as Kaylee's are. She never shows or touches the ones without a project that you opened in the app, nor a fork or
+  subagent of one. See [T3](#t3).
+- **The acting tools** are `kaylee_t3_start_thread`, `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`,
+  `kaylee_t3_stop_thread`, `kaylee_t3_settle_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. All
+  but stopping and settling can set an agent to work.
+- **Pull requests.** Kaylee shows the links that T3 has, not how the checks or reviews are doing. Try Claude's own GitHub
+  connector for that.
 - **Long jobs.** Starting returns an id in seconds, and the work runs on in T3 or Aboard. A status
   tool reports on it later, from any chat.
 - **Auto-merge.** Kaylee always creates tasks with it off, refuses to run a task that has it on, and turns
@@ -58,9 +73,9 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 - **Aboard projects** are matched by folder, not by name. Titles on the board can have line breaks and so
   imitate another task; Kaylee refuses a task whose text is not clear about its project. Aboard itself
   refuses to change a task that another of its machines holds, and Kaylee passes that on.
-- **Limits.** Ten agent starts per hour by default (`KAYLEE_STARTS_PER_HOUR`), threads and tasks together, and 30
-  new tasks. Calls that Kaylee itself refuses do not count; ones that T3 or Aboard refuses or does not answer do. The count is in memory, so a restart of the server clears it.
-- **Log.** Tool names, outcomes and times. Never prompts, mail, addresses or tokens.
+- **Limits.** Ten agent starts per hour by default (`KAYLEE_STARTS_PER_HOUR`), threads, messages to threads and tasks
+  together, and 30 new tasks. Calls that Kaylee itself refuses do not count; ones that T3 or Aboard refuses or does not answer do. The count is in memory, so a restart of the server clears it.
+- **Log.** Tool names, outcomes and times. Never prompts, replies, mail, addresses or tokens.
 
 ### Switching a tool off
 
@@ -74,7 +89,8 @@ sudo /usr/local/bin/kaylee tool on kaylee_mail_read
   while, but the calls are refused all the same.
 - **Not a way to stop work.** A call that is already running may finish, and agents that were started go on.
 - **It covers that one tool only.** `kaylee_aboard_create_task` can also start an agent, with `run=true`, so to stop all starts, switch off
-  `kaylee_t3_start_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. `kaylee_mail_search` and `kaylee_mail_list` show parts of mail without `kaylee_mail_read`.
+  `kaylee_t3_start_thread`, `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`, `kaylee_aboard_create_task` and
+  `kaylee_aboard_run_task`. `kaylee_mail_search` and `kaylee_mail_list` show parts of mail without `kaylee_mail_read`.
 - **Separate from approvals.** Whether a client asks before it calls a tool stays in that client's settings. A tool
   that is switched on again is as it was.
 - **The file** is `/etc/kaylee/disabled-tools`, one name per line, with `#` before a comment, and belongs to root, like the approved list. No file means that
@@ -128,8 +144,7 @@ No proxy checks sign-in first, so Kaylee does:
   and `Origin` values get 403 from the tools, after the sign-in check.
 - A slow caller from outside holds up Tailscale, not Kaylee: Tailscale passes a request on once it has all its headers.
 - Unknown keys make it ask AuthKit at most every 30 seconds, or 3 after a fetch that failed or whose caller hung up. Known ones keep working meanwhile.
-- systemd limits it to 1 GB of memory, including the `t3` commands it runs, at most two at a time. It does not
-  limit the number of requests.
+- systemd limits it to 1 GB of memory. It does not limit the number of requests.
 
 ### Who gets as far as the sign-in
 
@@ -165,7 +180,8 @@ it is. This comes from the source of Tailscale 1.106.4; check it again for other
 ## Projects
 
 The approved list is `/etc/kaylee/projects`, one `name /folder` per line, and belongs to root. `kaylee_t3_start_thread`
-needs a project with a branch called `main`; there is no setting for another name.
+needs a project that T3 has too, with the same folder. For a worktree it must have a branch called `main`; there is no
+setting for another name.
 
 1. `kaylee_projects_request` takes the name of a Git project in `~/Projects` and saves a request in
    `/var/lib/kaylee/requests`. That is all a remote caller can do.
@@ -185,6 +201,50 @@ compiled under your user, where any program could have tampered with the build. 
 script before its first use. The server refuses to run as root.
 
 **This protects the list, and nothing more.** See the first risk below.
+
+## T3
+
+Kaylee uses T3's own MCP server, at `KAYLEE_T3_URL`, which can only be on the host itself.
+
+### The monthly sign-in
+
+`kaylee t3-login` signs Kaylee in to T3 (step C3). T3 gives a sign-in for 30 days and no way to renew it, so you do this
+about once a month.
+
+- **In the last seven days**, every T3 result has a warning, and Claude is told to pass it on. `kaylee check` shows the days that are left.
+- **When it has ended**, the T3 tools say so and do nothing. Aboard and mail go on.
+- **A new sign-in works at once**, without a restart, and ends the one before.
+- **It needs Full access.** T3 refuses to message, stop or settle a thread that may do more than the client that asks.
+- **The file** is `~/.config/kaylee/t3-token`, which only your user can read. It allows everything T3's MCP server offers, also
+  changing projects and settings. Kaylee calls only the eleven T3 tools that `client.rs` names. To end the sign-in, revoke
+  Kaylee in T3 under Settings > Sharing & access, and delete the file.
+
+### What a thread may do
+
+No caller can choose T3's [permission mode](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md). It
+depends on how the thread starts, and the result says which one it got:
+
+| Start | Works in | Mode |
+| - | - | - |
+| `kaylee_t3_start_thread` | A new worktree and branch | The project's default in T3, which is Full access unless you changed it |
+| … with `worktree=false` | The project's own folder, with your uncommitted work in it | Auto |
+| `kaylee_t3_start_scratch_thread` | An empty folder in `~/.t3/scratch` | Auto |
+
+**Auto is not a fence.** The provider's own review lets an agent do what looks routine without asking, which includes editing and
+deleting files and running commands, and asks about what looks risky. The agent runs as your user and can reach all that you
+can. The folder it starts in limits nothing. The opening instructions tell it to look before it changes anything, to leave your uncommitted work alone, and not to
+use `sudo`, but that is only text.
+
+- **Questions and approvals.** Claude can answer an agent's questions with `kaylee_t3_send_message`. An approval, such as for a
+  risky command, can only be given in the T3 app. `kaylee_t3_get_thread` says when a thread waits for one.
+- **Providers without Auto** are refused for the two starts that need it.
+- **Provider, model and effort** can be chosen for each start. Left out, they are `claudeAgent`, `KAYLEE_T3_MODEL` and the model's own
+  default effort. Another provider needs a model too. Unknown values are refused, with the ones there are.
+- **A lost answer.** Kaylee asks once more with the same request id, so T3 does not start or send twice. If that fails too, she says
+  that it may have happened.
+
+Checked against the source of T3 Code 0.1.16-nightly.20261211.6081. Kaylee finds the threads outside any project by the folder
+`~/.t3/scratch`, so a T3 with its data elsewhere shows none.
 
 ## Mail
 
@@ -223,22 +283,24 @@ Nothing in Kaylee can prevent that, so treat being able to start an agent as ful
 
 | Risk | What limits it | What remains |
 | - | - | - |
-| Instructions hidden in mail, a thread or a task make Claude start an agent or leak something | Start tools are marked destructive. Claude is told not to act on such text | No guarantee. The real barrier is approving each start by hand, which a session without approvals does not have, see below |
+| Instructions hidden in mail, a thread or a task make Claude start or message an agent, or leak something | Acting tools are marked destructive. Claude is told not to act on such text | No guarantee. The real barrier is approving each start by hand, which a session without approvals does not have, see below |
 | Mail contains sign-in codes and password reset links | Read-only | Whoever can use the connector can read them |
 | Your Claude account or WorkOS sign-in is taken over | Turn on two-factor for both | Full use of the tools |
 | You approve a sign-in that someone else started | Claude's sign-in page names the application | Only approve right after clicking Connect in Claude |
 | A stolen token | It lasts five minutes | Renewal has [no end date](https://workos.com/docs/authkit/mcp#token-and-authorization-lifetimes), until revoked |
+| An agent without a worktree damages your uncommitted work, or the host | It is told to look first and to leave alone what is not its own. T3's Auto mode asks about risky steps | Auto decides by itself what is risky. Worktrees are the default for projects; switch off `kaylee_t3_start_scratch_thread` if you do not need it |
+| Someone reads the file with Kaylee's T3 sign-in | Only your user can read it, T3 listens on the host only, and it ends after 30 days | Full use of T3. Any program of yours could read it, but it could also use T3's own files |
 | Work reaches main unseen | No auto-merge; threads are told not to push or merge unless the request asks for it | Telling is not a lock. Branch protection is |
 | An agent plants code that root then runs | Root only runs a script that you have read, never the compiled server | Your own shell can have been changed, see step B |
 | An agent tampers with the server's build | The server runs as your user, so this gives nothing that such an agent does not have | It could read mail and tokens, as it could anyway |
 
 ### Who is asked before an agent starts
 
-- **The server does not decide this.** It does not mark the three start tools (`kaylee_t3_start_thread`, `kaylee_aboard_create_task`,
-  `kaylee_aboard_run_task`) with `anthropic/requiresUserInteraction`, and only labels them as possibly destructive, which is
-  a hint. Approval is left to the settings for each tool in
+- **The server does not decide this.** It does not mark the seven [acting tools](#tools) with
+  `anthropic/requiresUserInteraction`, and only labels them as possibly destructive, which is a hint. Approval is left to the settings for each tool in
   each client, so that it is easy to change later.
-- **In Claude Duet**, set the three start tools to "Always ask" in the connector's settings.
+- **In Claude Duet**, set the seven acting tools to "Always ask" in the connector's settings. A message counts as much as a
+  start: it can give a running agent a new job, or answer a question it should have asked you.
 - **Claude Code sessions** on your machines follow the permission mode that is set there.
 
 The marker is the stricter choice. Once the connector exists, Claude Code sessions
@@ -248,7 +310,7 @@ documentation describes it for chat and Cowork only. With [the marker](https://c
 Claude Code asks even in its bypass mode, and refuses the call when nobody can answer.
 
 **Warning:** in a session that runs without approvals, untrusted text, such as a mail, a web page or a repo, could lead to
-an agent start with nobody asked. Do not give such sessions the start tools.
+an agent start with nobody asked. Do not give such sessions the acting tools.
 
 Where to set this:
 
@@ -256,20 +318,20 @@ Where to set this:
 | - | - |
 | Claude Duet | The connector's Permissions tab (step E2) |
 | One machine with Claude Code | The optional rules in step E6, for the connector, or G2, for a server added by hand |
-| Everywhere at once | The marker on the three tools in `mcp/kaylee/src/tools.rs`, then build and install again. It also makes Claude's [scheduled tasks go on without them](https://claude.com/docs/cowork/scheduled-tasks#tools-a-task-can-use) |
+| Everywhere at once | The marker on the acting tools in `mcp/kaylee/src/tools.rs`, then build and install again. It also makes Claude's [scheduled tasks go on without them](https://claude.com/docs/cowork/scheduled-tasks#tools-a-task-can-use) |
 
 ### Mail and agents share one connector
 
-Anyone can send you mail, and Claude may read it with the start tools at hand. So a hostile email
+Anyone can send you mail, and Claude may read it with the acting tools at hand. So a hostile email
 could try to get Claude to start an agent. In a chat with "Always ask", you still see the
 request to start. In an unattended triage run nobody is there to say no. Hidden text is removed and
 Claude is told only to report, but neither can be relied on. What to do:
 
-- **Keep the three start tools on "Always ask" in Claude Duet.** Claude then [asks every time, in every
+- **Keep the acting tools on "Always ask" in Claude Duet.** Claude then [asks every time, in every
   mode](https://claude.com/docs/cowork/safety), but one "Always allow", in a chat or on the phone,
   overrides that. Do not use Research with this connector: it [does not fully support that
   setting](https://claude.com/docs/cowork/safety).
-- **Leave the start tools out of unattended triage.** A scheduled task made from a chat [does not get the tools that
+- **Leave the acting tools out of unattended triage.** A scheduled task made from a chat [does not get the tools that
   were turned off in that chat](https://claude.com/docs/cowork/scheduled-tasks). With "Always ask" alone,
   a run may wait for an answer or go on without the tool. Never choose "Allow for all scheduled runs" for them.
 - **Give triage no other way out either**, such as web access or connectors that send or publish.
@@ -277,7 +339,7 @@ Claude is told only to report, but neither can be relied on. What to do:
 - **Do not triage with Claude Code's cloud scheduled tasks** (formerly routines). They include [all
   connectors by default](https://code.claude.com/docs/en/routines#connectors), and a classifier
   instead of you decides most approvals.
-- **For mail in Claude Code on the host, use `claude-mail.sh`** (step F). It has the mail tools and no start tools.
+- **For mail in Claude Code on the host, use `claude-mail.sh`** (step F). It has the mail tools and no acting tools.
 
 Not confirmed: whether "Always ask" also holds in voice mode and in Claude Code, and whether
 turning tools off for one scheduled task still works after it is edited. Try it with a harmless start (steps E3 and E5).
@@ -295,7 +357,7 @@ Before you start, the host needs:
 - Linux with systemd. The package names in step F are for Arch Linux.
 - This repo in `~/Projects/kaylee`, where the commands and units expect it.
 - [Tailscale](https://tailscale.com/docs), signed in, with MagicDNS on.
-- T3 Code, with its `t3` command, and [Aboard](https://github.com/AlexSandilands/aboard), both running.
+- T3 Code, and [Aboard](https://github.com/AlexSandilands/aboard), both running.
 - `rustup`, a C compiler (`base-devel` on Arch), `jq` and Python 3.
 
 ### A. WorkOS
@@ -350,9 +412,13 @@ of the relative paths, and your user name in place of `$USER`.
 1. `install -d -m 700 ~/.config/kaylee`
 2. `install -m 600 ~/Projects/kaylee/mcp/kaylee/example.env ~/.config/kaylee/kaylee.env`, then fill in
    the first three settings.
-3. `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`. Every line should say `ok`.
-4. `systemctl --user enable --now ~/Projects/kaylee/deploy/systemd/kaylee-mcp.service`
-5. **[sudo]** `sudo loginctl enable-linger "$USER"`, unless it is on already. Without it, your services, and the mail
+3. `(set -a; . ~/.config/kaylee/kaylee.env; kaylee t3-login)`. It prints a link. Open it in a browser on the host, or
+   on another machine after the `ssh -L` command that it prints. If T3 asks for a code, `t3 auth pairing create` on the host makes one.
+   Choose **Full access** and approve. The browser then shows a page that cannot be reached: paste its whole address
+   into the terminal within a minute. Repeat this step every month.
+4. `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`. Every line should say `ok`.
+5. `systemctl --user enable --now ~/Projects/kaylee/deploy/systemd/kaylee-mcp.service`
+6. **[sudo]** `sudo loginctl enable-linger "$USER"`, unless it is on already. Without it, your services, and the mail
    keyring of step F, stop when you log out, and nothing starts at boot.
 
 ### D. Funnel
@@ -375,12 +441,13 @@ To take it offline: **[sudo]** `sudo /usr/bin/tailscale funnel --https=443 off`
    [ignores `icons` in the server's own details](https://github.com/anthropics/claude-ai-mcp/issues/152). Anthropic documents those only for
    [MCP Apps](https://claude.com/docs/connectors/building/mcp-apps/design-guidelines#declare-an-app-icon-for-claude), which Kaylee has none of, and they have
    [broken connections](https://github.com/anthropics/claude-ai-mcp/issues/474). Do not loosen the address check for an icon.
-2. On the connector's Permissions tab, set `kaylee_t3_start_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`
-   to "Always ask". Never choose "Always allow" for these. The four mail tools only read, so they can be allowed.
+2. On the connector's Permissions tab, set the seven acting tools to "Always ask": `kaylee_t3_start_thread`,
+   `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`, `kaylee_t3_stop_thread`, `kaylee_t3_settle_thread`,
+   `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. Never choose "Always allow" for these. The four mail tools only read, so they can be allowed.
 3. Ask for the projects and for the threads of one. Then try a harmless start, also by voice, if you use that:
    custom connectors and approvals in voice mode are not documented.
 4. Reboot the host, log in nowhere, and ask again from your phone.
-5. For mail triage, after step F: start a new chat, turn the three start tools off there, and have Claude
+5. For mail triage, after step F: start a new chat, turn the seven acting tools off there, and have Claude
    create the scheduled task from it. Then run a trial task that is told to start a harmless thread, and
    check that it cannot.
 6. Optional, for a machine where you want to be stricter than its permission mode: keep the connector out of Claude
@@ -426,7 +493,7 @@ Everything else works without this, so it can wait.
 5. `cd ~/.config/kaylee && mv cert.pem mail-cert.pem && rm key.pem`
 6. `(umask 077; cat > ~/.config/kaylee/mail-password)`, paste the password from `info`, press Enter, then Ctrl-D.
 7. Fill in the three mail settings in `kaylee.env`.
-8. `~/Projects/kaylee/deploy/bin/unlock-mail.sh`, then repeat step C3.
+8. `~/Projects/kaylee/deploy/bin/unlock-mail.sh`, then repeat step C4.
 9. Check step E2 once more. Then `systemctl --user restart kaylee-mcp`, and reconnect the connector. From here on, Claude can read mail.
 
 **After each reboot**, over SSH: `~/Projects/kaylee/deploy/bin/unlock-mail.sh`. It asks for the
@@ -446,11 +513,15 @@ token is for the same Resource Indicator, and Claude Code registers through CIMD
 own entry in WorkOS.
 
 1. `claude mcp add --transport http --scope user kaylee https://<machine>.<tailnet>.ts.net/mcp`
-2. Optional, if you want to be stricter there than the device's permission mode: make it ask before every start, in
+2. Optional, if you want to be stricter there than the device's permission mode: make it ask before every acting tool, in
    every mode. Add this to `~/.claude/settings.json`, or use `deny` instead of `ask` to block starts.
 
    ```json
-   {"permissions": {"ask": ["mcp__kaylee__kaylee_t3_start_thread", "mcp__kaylee__kaylee_aboard_create_task", "mcp__kaylee__kaylee_aboard_run_task"]}}
+   {"permissions": {"ask": [
+     "mcp__kaylee__kaylee_t3_start_thread", "mcp__kaylee__kaylee_t3_start_scratch_thread", "mcp__kaylee__kaylee_t3_send_message",
+     "mcp__kaylee__kaylee_t3_stop_thread", "mcp__kaylee__kaylee_t3_settle_thread",
+     "mcp__kaylee__kaylee_aboard_create_task", "mcp__kaylee__kaylee_aboard_run_task"
+   ]}}
    ```
 
 3. `claude mcp login kaylee`, and sign in. Over SSH use `ssh -t` and add `--no-browser`: open the link it
@@ -464,6 +535,21 @@ from step E, through Anthropic. A server added as above takes its place.
 The server runs the installed program, not this folder. After a change: steps B2 and B3, then
 `systemctl --user restart kaylee-mcp`. If `mcp/kaylee/kaylee` changed, also B4 and B5.
 
+#### After the T3 tools moved to T3's MCP server
+
+Versions before this one used the `t3` command, and had only three T3 tools. When you update from one of them:
+
+1. Pause the scheduled tasks in Claude that use the connector, as they may get the new tools too.
+2. Install the server and the script together: steps B2 to B5. In `kaylee.env`, delete the line with `KAYLEE_T3_BIN`, if there
+   is one; nothing reads it any more.
+3. Sign in to T3 (step C3), and check (step C4). Then `systemctl --user restart kaylee-mcp`.
+4. Reconnect the connector in Claude, and set the **new acting tools** to "Always ask" (step E2). Rules in Claude Code (step
+   G2) need the new names too.
+5. Check that the scheduled tasks do not have the acting tools (step E5), and only then let them run.
+
+A tool that you switched off stays off, but that does not cover new ones: if `kaylee_t3_start_thread` is off so that nobody can start
+agents, switch off `kaylee_t3_start_scratch_thread` and `kaylee_t3_send_message` as well, before the restart.
+
 #### After the tools were renamed
 
 All tools got new names that start with `kaylee_`: `start_t3_thread` became `kaylee_t3_start_thread`, for example. The old names
@@ -473,9 +559,9 @@ can no longer be called. When you update from a version with the old names:
    old names (step G2), add the new names. Rules go by name, so the old ones no longer ask or block.
 2. Install the server and the script together: steps B2 to B5, then the restart. With only one of them new, a switch can
    look off in the script and be on in the server. Also end open `claude-mail.sh` sessions, as each runs its own server.
-3. Reconnect the connector in Claude, and **set the three start tools to "Always ask" again** (step E2). That setting goes by
+3. Reconnect the connector in Claude, and **set the acting tools to "Always ask" again** (step E2). That setting goes by
    name too, and Kaylee cannot carry it over. Do this before you use the connector.
-4. Check again that the scheduled tasks do not have the start tools (step E5), and only then let them run.
+4. Check again that the scheduled tasks do not have the acting tools (step E5), and only then let them run.
 
 Tools that were switched off with `kaylee tool off` stay off. `kaylee check` lists them by their new names. If you
 go back to the older version, it does not know the new names: install its script, switch those tools off again with it, and
@@ -485,6 +571,8 @@ only then install and restart its server.
 
 The automated tests use fakes, so they do not cover the real services: Tailscale, AuthKit, Claude, T3, Aboard,
 systemd, `sudo` and Proton's mail app. Check each in your own setup with the steps above.
+With T3 Code 0.1.16-nightly.20261211.6081, `kaylee t3-login` and `kaylee check` were tried by hand on a separate, empty T3
+server. Starting, messaging and stopping a real thread through Kaylee was not.
 WorkOS does not document whether it accepts the changing port that Claude Code signs in on. If it refuses,
 step G fails at the sign-in, and Claude Duet is not affected. `claude-mail.sh` was checked with a fake server and a
 throwaway Claude Code folder with a made-up sign-in and a fake Claude API: only the mail server's tools were left, they

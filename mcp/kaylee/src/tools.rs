@@ -307,7 +307,7 @@ impl Kaylee {
     }
 
     /// Start an agent on the host for a general job outside any project, such as checking a system
-    /// setting or what is running. It has a shell as the owner's user and does not ask before it acts.
+    /// setting or what is running. It has a shell as the owner's user, and asks only about risky steps.
     /// For work on a project, use kaylee_t3_start_thread. Returns the id at once.
     #[tool(annotations(
         read_only_hint = false,
