@@ -99,8 +99,19 @@ Then protect the tags, so that a published version cannot be moved to another co
 gh api "repos/$repo/rulesets" --input .github/rulesets/release-tags.json
 ```
 
-**A new key**, if this one is lost or leaked: the same again. Then each machine has to run the new `install-arch.sh`, and
-`sudo pacman-key --delete <old fingerprint>`.
+### A new key
+
+If this one is lost or leaked, in this order:
+
+1. Run the first block again, without the part about the environment, which exists already. Set `repo=AlexSandilands/kaylee`
+   by hand. The ruleset stays too. Get the two changed files into `main`.
+2. Publish a new version. Only a release signs the package and the database with the new key, and puts the new
+   `install-arch.sh` in the pacman repo. Until then, installing fails, and updates go on with the old key.
+3. On each machine: download `install-arch.sh` again and run it, as in the [README](../README.md#install). It trusts the new key
+   and updates Kaylee.
+4. Then, on each machine: `sudo pacman-key --delete <old fingerprint>`. After a leak, do not put this off: until then the machine
+   accepts anything that is signed with the old key. From then on, it refuses the packages of older releases, so there
+   is no going back to a version from before the new key.
 
 ## Why this way
 

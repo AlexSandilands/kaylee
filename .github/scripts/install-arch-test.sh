@@ -52,7 +52,8 @@ else
   # The same script with a repo in this container. Only the download of the key needs a stand-in for curl, as the
   # script insists on https for it.
   mkdir current
-  .github/scripts/pacman-repo.sh "$(built 1.0.0)" current served &> log || fail "$(cat log)"
+  first=$(built 1.0.0)
+  .github/scripts/pacman-repo.sh "$first" current served &> log || fail "$(cat log)"
   script=$work/packaging/install-arch.sh
   sed -i "s|^server=.*|server=file://$work/served|" "$script"
   mkdir bin
@@ -121,6 +122,21 @@ if $live; then
   step "The published package is complete"
   pacman -Qi "$repo"
   runuser -u nobody -- kaylee version
+else
+  step "A new key, in the order of docs/releases.md: a new version, the installer again, and then the old key can go"
+  old_fingerprint=$fingerprint
+  cp "$script" "$work/old-install-arch.sh"
+  use_key kaylee-new
+  refuses "isn't the expected one" bash "$work/old-install-arch.sh"
+  rm -r current
+  cp -R served current
+  .github/scripts/pacman-repo.sh "$(built 1.1.0)" current served &> log || fail "$(cat log)"
+  bash "$script" < <(yes '')
+  [ "$(pacman -Q "$repo")" = "$repo 1.1.0-1" ] || fail "still $(pacman -Q "$repo")"
+  pacman-key --delete "$old_fingerprint"
+  pacman -Syyu --noconfirm
+  if pacman -U --noconfirm "file://$first" &> log; then fail "a package with the old key was accepted"; fi
+  grep -i "signature\|key" log || fail "refused for another reason: $(cat log)"
 fi
 
 printf '\nAll passed.\n'

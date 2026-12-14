@@ -19,11 +19,16 @@ new_key() {
 
 cp -a .github packaging "$work/"
 cd "$work" || exit 1
-PACMAN_GPG_PRIVATE_KEY=$(new_key kaylee-test)
-export PACMAN_GPG_PRIVATE_KEY
-GNUPGHOME=$keys gpg --batch --armor --export kaylee-test > public.asc
-fingerprint=$(GNUPGHOME=$keys gpg --batch --with-colons --list-keys kaylee-test | awk -F: '$1 == "fpr" { print $10; exit }')
-sed -i "s/^key_fingerprint=.*/key_fingerprint=$fingerprint/" packaging/install-arch.sh
+
+# use_key <name>: makes a key, and signs with it from here on. The installer in $work pins it.
+use_key() {
+  PACMAN_GPG_PRIVATE_KEY=$(new_key "$1")
+  export PACMAN_GPG_PRIVATE_KEY
+  GNUPGHOME=$keys gpg --batch --armor --export "$1" > public.asc
+  fingerprint=$(GNUPGHOME=$keys gpg --batch --with-colons --list-keys "$1" | awk -F: '$1 == "fpr" { print $10; exit }')
+  sed -i "s/^key_fingerprint=.*/key_fingerprint=$fingerprint/" packaging/install-arch.sh
+}
+use_key kaylee-test
 
 # built <version>: a stand-in for the package that the build job makes. Prints its path.
 built() {
