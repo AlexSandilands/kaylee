@@ -34,7 +34,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD":/mnt:ro koalaman/shellcheck:v0.12.0 -x -P SCRIPTDIR \
             deploy/*.sh deploy/bin/*.sh packaging/*.sh .github/scripts/*.sh
-      - run: sudo apt-get install -y --no-install-recommends tmux
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
       - run: python3 deploy/test/test_setup.py
 
   # Builds the package in a clean Arch container, as a release does, and installs it there.

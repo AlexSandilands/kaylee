@@ -28,7 +28,7 @@ all_instances() {
             if [[ -L "$file" ]]; then instance_of "$(basename "$file")"; fi
         done
         systemctl --user list-units 'claude-rc@*.service' --no-legend --plain \
-            --state=active,activating,reloading,deactivating 2>/dev/null |
+            --state=active,activating,reloading,deactivating,failed 2>/dev/null |
             while read -r file _; do instance_of "$file"; done
     } | sort -u
 }
@@ -138,25 +138,26 @@ mcp_status() {
     unit_status kaylee-mcp.service
     [[ -r "$MCP_ENV" ]] || problems+=("there are no settings: $MCP_ENV")
     echo "   log:      journalctl --user -u kaylee-mcp"
-    echo "   mail:     $(mail_status)"
+    mail_status
     echo
 }
 
 mail_status() {
     local dropin="$USER_UNITS/protonmail-bridge.service.d/10-only-when-unlocked.conf"
     if ! grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV" 2>/dev/null; then
-        echo "not set up"
+        echo "   mail:     not set up"
         return
     fi
     if is_active protonmail-bridge.service; then
-        echo "Proton's mail app is running"
+        echo "   mail:     Proton's mail app is running"
     else
-        echo "locked. To unlock it: kaylee unlock-mail"
+        echo "   mail:     locked. To unlock it: kaylee unlock-mail"
     fi
-    if [[ -L "$dropin" ]]; then
-        echo "             note: $dropin is a link; \`kaylee setup mail\` replaces it with a copy"
-    elif [[ ! -e "$dropin" ]]; then
-        echo "             warning: $dropin is missing; run \`kaylee setup mail\` before Proton's mail app starts again"
+    # First, as this is also true for a link to a file that is gone.
+    if [[ ! -e "$dropin" ]]; then
+        problems+=("$dropin is missing, or a link to nothing. Without it, Proton's mail app can start with a locked keyring and lose its accounts. Run \`kaylee setup mail\` before it starts again")
+    elif [[ -L "$dropin" ]]; then
+        notes+=("$dropin is a link; \`kaylee setup mail\` replaces it with a copy")
     fi
 }
 

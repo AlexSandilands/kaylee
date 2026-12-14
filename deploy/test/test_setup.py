@@ -95,7 +95,7 @@ class Setup(unittest.TestCase):
         fake = self.bin / "claude"
         fake.write_text(FAKE)
         fake.chmod(0o755)
-        for name in ("t3", "systemctl", "loginctl", "sudo", "tailscale", "gpg", "tmux"):
+        for name in ("t3", "systemctl", "loginctl", "sudo", "tailscale", "gpg", "tmux", "pass", "protonmail-bridge-core"):
             (self.bin / name).symlink_to("claude")
         self.set("claude-version", "2.1.400")
         self.set("claude-auth", SIGNED_IN)
@@ -349,7 +349,7 @@ class Setup(unittest.TestCase):
         dropin.parent.mkdir(parents=True)
         dropin.symlink_to(REPO / "deploy/systemd/protonmail-bridge.service.d/10-only-when-unlocked.conf")
 
-        output = self.run_script("setup mail", ["y", "y", "se cret", "me@example.com", "y"])
+        output = self.run_script("setup mail", ["y", "se cret", "me@example.com", "y"])
         self.assertNotIn("se cret", output.split("(it is not shown)")[1])
         self.assertFalse(dropin.is_symlink())
         self.assertIn("ExecCondition", dropin.read_text())
@@ -376,10 +376,27 @@ class Setup(unittest.TestCase):
         before = calls[: calls.index("protonmail-bridge-core --cli")]
         return any(call.startswith("gpg ") and " --decrypt " in call for call in before)
 
+    def test_mail_asks_for_its_packages(self):
+        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
+        # The system's programs without these two, which may be installed here.
+        programs = self.temp / "programs"
+        programs.mkdir()
+        for name in ("pass", "protonmail-bridge-core"):
+            (self.bin / name).unlink()
+        for path in pathlib.Path("/usr/bin").iterdir():
+            if path.name not in ("pass", "protonmail-bridge-core"):
+                (programs / path.name).symlink_to(path)
+        self.environment["PATH"] = f"{self.bin}:{programs}"
+        self.run_script("setup mail", ["n"], works=False)
+        self.assertEqual(self.calls("sudo /usr/bin/pacman"), [])
+        self.run_script("setup mail", ["y", "y", "secret", "me@example.com", "y"])
+        self.assertEqual(len(self.calls("sudo /usr/bin/pacman")), 1)
+        self.assertTrue((self.config / "mail-password").exists())
+
     def test_mail_never_opens_the_app_with_a_locked_keyring(self):
         self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y"])
         self.set("wrong-passphrase", "")
-        output = self.run_script("setup mail", ["y", "y"], works=False)
+        output = self.run_script("setup mail", ["y"], works=False)
         self.assertIn("still locked", output)
         self.assertEqual(self.calls("protonmail-bridge-core"), [])
         # Going on later, maybe after a reboot: the keyring exists already, and is locked.
@@ -388,6 +405,18 @@ class Setup(unittest.TestCase):
         output = self.run_script("setup mail", ["y", "secret", "me@example.com", "y"])
         self.assertIn("kept   the keyring", output)
         self.assertTrue(self.unlocked_before_the_app(self.calls()))
+
+    def test_status_reports_a_missing_mail_guard(self):
+        self.set_up()
+        self.run_script("setup mail", ["y", "secret", "me@example.com", "y"])
+        guard = self.home / ".config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf"
+        copy = self.temp / "guard.conf"
+        guard.rename(copy)
+        self.assertIn("PROBLEM: " + str(guard), self.run_script("status mcp", works=False))
+        guard.symlink_to(copy)
+        self.assertIn("is a link", self.run_script("status mcp"))
+        copy.unlink()
+        self.assertIn("PROBLEM: " + str(guard), self.run_script("status mcp", works=False))
 
     # --- status, restart and remove
 

@@ -61,8 +61,9 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/i
 **What remains, first: the server itself.** A bad dependency would be in the compiled server, which runs as you, never as
 root. `Cargo.lock` pins every dependency, so it changes only with a commit.
 
-**And whoever can publish a release, or push to `main`, with the owner's GitHub login can change what root runs on
-every machine with Kaylee.** An agent with that login can too. To see what an update changes before installing it:
+**And whoever can publish a release, push to `main` or push a `v*` tag with the owner's GitHub login can change what root
+runs on every machine with Kaylee.** An agent with that login can too. Protecting `main` alone would not change that: a tag
+can be on any commit, and brings that commit's own workflow, which then gets the signing key. To see what an update changes before installing it:
 `git diff v1.2.2 v1.2.3 -- mcp/kaylee/kaylee`.
 
 ## Once, before the first release

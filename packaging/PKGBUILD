@@ -10,7 +10,7 @@ pkgdesc="Always-on Claude Code for one Linux machine: Remote Control, and an MCP
 arch=(x86_64)
 url="https://github.com/AlexSandilands/kaylee"
 license=(MIT)
-depends=(bash ca-certificates coreutils gcc-libs glibc grep procps-ng python sed systemd tmux)
+depends=(bash ca-certificates coreutils diffutils gcc-libs glibc grep procps-ng python sed systemd tmux)
 makedepends=(cargo)
 optdepends=(
   "pass: the keyring for mail"
