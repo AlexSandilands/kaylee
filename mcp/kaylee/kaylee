@@ -1,0 +1,224 @@
+#!/usr/bin/python3 -I
+"""The `kaylee` command. Installed as /usr/local/bin/kaylee, owned by root.
+
+`sudo /usr/local/bin/kaylee approve NAME [FOLDER]` adds a project to the approved list.
+`sudo /usr/local/bin/kaylee tool off|on TOOL` switches a tool off for every client, or on again.
+This script is everything that runs as root, so that it can be read before its first use. The compiled server next to it,
+kaylee-server, never runs as root; every other command is passed on to it.
+
+What a request says is untrusted: any program of the owner's user could have written it.
+"""
+
+import contextlib
+import fcntl
+import os
+import re
+import stat
+import sys
+
+SERVER = "/usr/local/bin/kaylee-server"
+USAGE = """usage: sudo /usr/local/bin/kaylee approve NAME [FOLDER]
+       sudo /usr/local/bin/kaylee tool off|on TOOL"""
+# All tools of the server. A test there fails if this differs.
+TOOLS = """
+    create_aboard_task get_aboard_task get_t3_thread list_aboard_tasks list_mail list_mailboxes list_projects
+    list_t3_threads read_mail request_project run_aboard_task search_mail start_t3_thread
+""".split()
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
+FOLDER = r"/[ -~]*[!-~]"
+
+
+class Refusal(Exception):
+    pass
+
+
+def approve(name, folder=None, *, etc="/etc/kaylee", state="/var/lib/kaylee", root=0, confirm=None):
+    """Returns a note for the owner, if there is one. Only tests pass the arguments after the star."""
+    if not re.fullmatch(NAME, name):
+        raise Refusal("a project name is 1 to 40 letters, digits, dots, dashes or underscores")
+    requests = open_requests(state, root)
+    if not folder:
+        folder = read_request(name, requests)
+    check_folder(folder)
+    read_projects(etc, name, root)
+    if not (confirm or ask)(name, folder):
+        raise Refusal("not approved; nothing was changed")
+
+    with locked(etc, root):
+        # Again, as it may have changed while the owner was asked.
+        lines = read_projects(etc, name, root)
+        write_lines(f"{etc}/projects", [*lines, f"{name} {folder}"])
+
+    # The project is approved now, whatever happens to the request.
+    try:
+        if requests is not None:
+            os.unlink(name, dir_fd=requests)  # also if it has been swapped for a link
+    except FileNotFoundError:
+        pass
+    except OSError as why:
+        return f"The request could not be removed: {why.strerror}."
+    return ""
+
+
+def switch_tool(switch, tool, *, etc="/etc/kaylee", root=0):
+    """Returns what happened. Only tests pass the arguments after the star."""
+    if tool not in TOOLS:
+        raise Refusal(f"there is no tool {ascii(tool)}; nothing was changed. The tools are: {', '.join(TOOLS)}")
+    path = f"{etc}/disabled-tools"
+    if (tool in read_lines(path, "[a-z0-9_]+", root)) == (switch == "off"):
+        return f"{tool} is already {switch}. Nothing was changed."
+    with locked(etc, root):
+        # Again, as another run may just have changed it.
+        lines = [line for line in read_lines(path, "[a-z0-9_]+", root) if line != tool]
+        write_lines(path, [*lines, tool] if switch == "off" else lines)
+    return f"{tool} is now {switch}, for every client. The server picks it up by itself."
+
+
+@contextlib.contextmanager
+def locked(etc, root):
+    """Makes the folder if needed, and keeps other runs of this script out of it."""
+    path = f"{etc}/lock"
+    if not os.path.lexists(etc):
+        os.mkdir(etc, 0o755)
+        os.chmod(etc, 0o755)  # mkdir leaves out what root's umask says
+    only_root_writes(etc, root)
+    try:
+        lock = open(os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "rb")
+        meta = os.fstat(lock.fileno())
+    except OSError as why:
+        raise Refusal(f"{path} cannot be opened: {why.strerror}") from None
+    with lock:
+        # Whoever can open it can lock it, and so block this script.
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != root or meta.st_mode & 0o077:
+            raise Refusal(f"{path} must be a file that only root can open; remove it and try again")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refusal("this command is already running elsewhere; try again") from None
+        yield
+
+
+def open_requests(state, root):
+    """A handle on the folder with the requests, so that it cannot be swapped. None if it does not exist."""
+    if not os.path.lexists(state):
+        return None
+    only_root_writes(state, root)
+    try:
+        return os.open(f"{state}/requests", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Refusal(f"{state}/requests is not a folder") from None
+
+
+def read_projects(etc, name, root):
+    """The lines of the approved list, if this project is not in it yet."""
+    lines = read_lines(f"{etc}/projects", f"{NAME} {FOLDER}", root)
+    if any(line.split(" ")[0].lower() == name.lower() for line in lines):
+        raise Refusal(f"{name} is already approved")
+    return lines
+
+
+def read_lines(path, entry, root):
+    """The lines of a file in /etc/kaylee. Refuses every file that the server would not use."""
+    etc = os.path.dirname(path)
+    if not os.path.lexists(etc):
+        return []
+    only_root_writes(etc, root, needs=0o011)
+    if not os.path.lexists(path):
+        return []
+    only_root_writes(path, root, stat.S_ISREG, needs=0o044)
+    try:
+        with open(path, encoding="utf-8", newline="") as file:
+            text = file.read().replace("\r\n", "\n").removesuffix("\n")
+    except UnicodeError:
+        raise Refusal(f"{path} is not valid UTF-8 text; correct it first") from None
+    lines = text.split("\n") if text else []
+    for line in lines:
+        if not re.fullmatch(rf"#.*|[ \t]*|{entry}", line):
+            raise Refusal(f"{path} has a line that is neither an entry nor a comment: {ascii(line)}; correct it first")
+    return lines
+
+
+def write_lines(path, lines):
+    # Replaced in one step. Only root can write in this folder.
+    new = f"{path}.new"
+    if os.path.lexists(new):
+        os.unlink(new)
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "w", encoding="utf-8") as file:
+        file.writelines(f"{line}\n" for line in lines)
+        file.flush()
+        os.fchmod(file.fileno(), 0o644)
+        os.fsync(file.fileno())
+    os.rename(new, path)
+
+
+def only_root_writes(path, root, is_kind=stat.S_ISDIR, needs=0):
+    """`needs` is the access that the server, which is not root, must have."""
+    meta = os.lstat(path)
+    if not is_kind(meta.st_mode) or meta.st_uid != root or meta.st_mode & 0o022:
+        raise Refusal(f"{path} must belong to root, and only root may be able to write it")
+    if meta.st_mode & needs != needs:
+        raise Refusal(f"the server cannot read {path}; correct that first: sudo /usr/bin/chmod go+rX {path}")
+
+
+def read_request(name, requests):
+    try:
+        if requests is None:
+            raise FileNotFoundError
+        # Does not follow a link, and does not wait on a pipe.
+        with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=requests), "rb") as file:
+            meta = os.fstat(file.fileno())
+            if stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1:
+                return file.read(4096).decode("ascii", "replace").removesuffix("\n")
+    except FileNotFoundError:
+        raise Refusal("nobody requested that project; to approve it anyway, give its folder too") from None
+    except OSError:
+        pass
+    raise Refusal("that request is not an ordinary file")
+
+
+def check_folder(folder):
+    """Only the real path of the main folder of a Git project, in plain characters."""
+    if not re.fullmatch(FOLDER, folder):
+        raise Refusal("the folder must be a full path, in plain characters")
+    real = os.path.realpath(folder)
+    if real != folder:
+        raise Refusal(f"{folder} is really {ascii(real)}; only the real path can be used")
+    git = f"{folder}/.git"
+    if not os.path.isdir(git) or os.path.islink(git):
+        raise Refusal(f"{folder} is not the main folder of a Git project")
+
+
+def ask(name, folder):
+    print(f"Project  {name}\nFolder   {folder}\n")
+    print("Claude will be able to start agents there remotely. They run as your user and can reach")
+    print("everything it can, not only this folder.")
+    try:
+        return input("Type the project's name to approve it: ").strip() == name
+    except EOFError:
+        return False
+
+
+def main(args):
+    if args[:1] not in (["approve"], ["tool"]):
+        if os.geteuid() == 0:
+            raise Refusal("only `approve` and `tool` run as root")
+        os.execv(SERVER, ["kaylee", *args])
+    is_tool = args[0] == "tool"
+    if not (len(args) == 3 and args[1] in ("off", "on") if is_tool else len(args) in (2, 3)):
+        raise Refusal(USAGE)
+    if os.geteuid() != 0:
+        raise Refusal("this changes a file that belongs to root: run it with sudo")
+    if is_tool:
+        print(switch_tool(*args[1:]))
+    else:
+        note = approve(*args[1:])
+        print(f"Approved {args[1]}. The server picks it up by itself. {note}")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (Refusal, OSError, UnicodeError) as why:
+        sys.exit(f"kaylee: {why}")

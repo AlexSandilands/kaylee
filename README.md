@@ -1,6 +1,7 @@
 # kaylee
 
-Always-on Claude Code setup for this machine.
+Always-on Claude Code setup for one Linux machine. It is a personal setup, so expect to adapt
+paths and names to your own.
 
 ## Layout
 
@@ -9,8 +10,12 @@ Always-on Claude Code setup for this machine.
 - `deploy/rc/` – one `<instance>.env` per Remote Control instance (folder, flags, session name)
 - `deploy/systemd/` – user unit templates (`claude-rc@.service`)
 - `deploy/install.sh`, `uninstall.sh`, `check.sh` – manage an instance (default: `kaylee`)
-- `mcp/` – MCP servers (TBD)
-- `docs/` – notes (TBD)
+- `mcp/kaylee/` – Kaylee's MCP server, in Rust: T3 threads, Aboard tasks and read-only Proton mail
+  for Claude Duet and Claude on the tailnet.
+  [docs/kaylee-mcp.md](docs/kaylee-mcp.md) has the design and the setup steps
+- `deploy/systemd/kaylee-mcp.service` – its user unit; `deploy/bin/unlock-mail.sh` and
+  `deploy/systemd/protonmail-bridge.service.d/` – unlocking mail after a reboot;
+  `deploy/bin/claude-mail.sh` – Claude Code with only the mail tools
 
 ## Remote Control service
 

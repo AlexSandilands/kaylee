@@ -1,0 +1,23 @@
+[Unit]
+Description=Kaylee MCP server (127.0.0.1 only; Tailscale Funnel publishes it)
+Documentation=file://%h/Projects/kaylee/docs/kaylee-mcp.md
+# Nothing here waits for T3, Aboard or Proton's mail app: each tool call connects anew, so
+# they can start later or restart, and only their own tools fail meanwhile.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+EnvironmentFile=%h/.config/kaylee/kaylee.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/kaylee-server serve
+Restart=on-failure
+RestartSec=5
+# A wrong setting does not get better by restarting.
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+UMask=0077
+# The server faces the internet, so it may not use up the machine.
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,141 @@
+//! Settings, from environment variables. `example.env` describes each one.
+
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+use axum::http::Uri;
+
+use crate::{Refusal, Result, refuse};
+
+/// Claude is given this path, and the public address must end in it.
+pub const MCP_PATH: &str = "/mcp";
+
+pub struct Config {
+    pub port: u16,
+    /// What Claude connects to, exactly as typed there: sign-in tokens are bound to this text.
+    pub public_url: String,
+    /// The `host` or `host:port` part of `public_url`.
+    pub public_host: String,
+    /// `https://` and the AuthKit domain.
+    pub issuer: String,
+    /// The owner's WorkOS user id. Nobody else gets in.
+    pub owner: String,
+    pub starts_per_hour: usize,
+    pub home: PathBuf,
+    pub t3: PathBuf,
+    pub model: String,
+    pub aboard_url: String,
+    /// None until the owner has set mail up. The server runs without it.
+    pub mail: Option<MailConfig>,
+}
+
+#[derive(Clone)]
+pub struct MailConfig {
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    /// The certificate exported from Proton's mail app, the only one that is trusted.
+    pub certificate: PathBuf,
+}
+
+impl Config {
+    pub fn load(get: impl Fn(&str) -> Option<String>) -> Result<Config> {
+        let set = |name: &str| get(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+        let home = match set("HOME") {
+            Some(home) => PathBuf::from(home),
+            None => return refuse("HOME is not set"),
+        };
+
+        let public_url = set("KAYLEE_PUBLIC_URL").unwrap_or_default();
+        let public_host = match https_host(&public_url, MCP_PATH) {
+            Some(host) => host,
+            None => return refuse("set KAYLEE_PUBLIC_URL to https://<machine>.<tailnet>.ts.net/mcp"),
+        };
+        let issuer = set("KAYLEE_AUTHKIT_URL").unwrap_or_default();
+        if https_host(&issuer, "").is_none() {
+            return refuse("set KAYLEE_AUTHKIT_URL to https://<name>.authkit.app, without a slash at the end");
+        }
+        let owner = set("KAYLEE_OWNER_ID").unwrap_or_default();
+        let id = owner.strip_prefix("user_").unwrap_or_default();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return refuse("set KAYLEE_OWNER_ID to your WorkOS user id, which starts with user_");
+        }
+        let aboard_url = set("KAYLEE_ABOARD_URL").unwrap_or("http://127.0.0.1:4318/mcp".into());
+        if !aboard_url.starts_with("http://127.0.0.1:") {
+            return refuse("KAYLEE_ABOARD_URL must start with http://127.0.0.1:");
+        }
+
+        let mail = match set("KAYLEE_MAIL_USERNAME") {
+            Some(_) => Some(MailConfig::load(&get)?),
+            None if set("KAYLEE_MAIL_PASSWORD_FILE").or(set("KAYLEE_MAIL_CERT_FILE")).is_some() => {
+                return refuse("mail needs KAYLEE_MAIL_USERNAME too");
+            }
+            None => None,
+        };
+
+        Ok(Config {
+            port: number(set("KAYLEE_PORT"), 8765, "KAYLEE_PORT")?,
+            public_url,
+            public_host,
+            issuer,
+            owner,
+            starts_per_hour: number(set("KAYLEE_STARTS_PER_HOUR"), 10, "KAYLEE_STARTS_PER_HOUR")?,
+            t3: set("KAYLEE_T3_BIN").map_or_else(|| home.join(".local/bin/t3"), PathBuf::from),
+            model: set("KAYLEE_T3_MODEL").unwrap_or("claude-opus-5-5".into()),
+            home,
+            aboard_url,
+            mail,
+        })
+    }
+}
+
+impl MailConfig {
+    pub fn load(get: impl Fn(&str) -> Option<String>) -> Result<MailConfig> {
+        let need = |name: &str| match get(name).map(|value| value.trim().to_owned()) {
+            Some(value) if !value.is_empty() => Ok(value),
+            _ => refuse(format!("mail needs {name}")),
+        };
+        let certificate = PathBuf::from(need("KAYLEE_MAIL_CERT_FILE")?);
+        if !certificate.is_file() {
+            return refuse("KAYLEE_MAIL_CERT_FILE does not exist");
+        }
+        Ok(MailConfig {
+            port: 1143, // what Proton's mail app uses
+            username: need("KAYLEE_MAIL_USERNAME")?,
+            password: read_secret(Path::new(&need("KAYLEE_MAIL_PASSWORD_FILE")?))?,
+            certificate,
+        })
+    }
+}
+
+/// The host of `https://host/path`, if the address is exactly that.
+fn https_host(url: &str, path: &str) -> Option<String> {
+    let host = url.strip_prefix("https://")?.strip_suffix(path)?;
+    let plain = !host.contains(['/', '?', '#', '@', '<']) && host.contains('.') && host.to_lowercase() == host;
+    (plain && Uri::from_str(url).is_ok()).then(|| host.to_owned())
+}
+
+fn number<T: FromStr>(value: Option<String>, default: T, name: &str) -> Result<T> {
+    match value {
+        None => Ok(default),
+        Some(text) => text.parse().map_err(|_| Refusal(format!("{name} must be a whole number in range"))),
+    }
+}
+
+fn read_secret(path: &Path) -> Result<String> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.mode() & 0o077 != 0 => {
+            return refuse("KAYLEE_MAIL_PASSWORD_FILE can be read by others; run chmod 600 on it");
+        }
+        Ok(_) => {}
+        Err(_) => return refuse("KAYLEE_MAIL_PASSWORD_FILE does not exist"),
+    }
+    match fs::read_to_string(path).map(|text| text.trim().to_owned()) {
+        Ok(secret) if !secret.is_empty() => Ok(secret),
+        _ => refuse("KAYLEE_MAIL_PASSWORD_FILE is empty or unreadable"),
+    }
+}
