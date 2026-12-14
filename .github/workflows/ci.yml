@@ -12,9 +12,14 @@ concurrency:
 permissions:
   contents: read
 
+# The branch rules require only `check`, the last job. A new job has to go in its `needs`.
 jobs:
   server:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Only makes the cached build larger.
+      CARGO_INCREMENTAL: 0
     defaults:
       run:
         working-directory: mcp/kaylee
@@ -22,12 +27,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The version and the components come from rust-toolchain.toml.
       - run: rustup toolchain install
+      # The downloaded crates and the built dependencies. No restore-keys, so that old builds do not pile up.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            mcp/kaylee/target
+          key: server-${{ runner.os }}-${{ hashFiles('mcp/kaylee/rust-toolchain.toml', 'mcp/kaylee/Cargo.toml', 'mcp/kaylee/Cargo.lock') }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
   scripts:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
@@ -40,6 +55,7 @@ jobs:
   # Builds the package in a clean Arch container, as a release does, and installs it there.
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker run --rm -v "$PWD":/src:ro -v "$RUNNER_TEMP":/out -w /src archlinux:base-devel packaging/in-container.sh 0.0.0
@@ -47,3 +63,18 @@ jobs:
         run: docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/pacman-repo-test.sh
       - name: Run the installer for Arch Linux
         run: docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/install-arch-test.sh
+
+  # It has to run also after a job failed: GitHub counts a skipped required check as passed.
+  check:
+    if: always()
+    needs: [server, scripts, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job it needs passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then echo "A job it needs ended $result"; exit 1; fi
+          done
