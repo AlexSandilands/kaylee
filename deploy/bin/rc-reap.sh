@@ -9,7 +9,6 @@
 # start time must both match). Exits 0 when the process is gone.
 set -u
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INSTANCE="${1:-kaylee}"
 GRACE="${2:-5}"
 if [[ ! "$INSTANCE" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -17,7 +16,10 @@ if [[ ! "$INSTANCE" =~ ^[A-Za-z0-9._-]+$ ]]; then
     exit 2
 fi
 [[ "$GRACE" =~ ^[0-9]+$ ]] || GRACE=5
-PIDFILE="${RC_RUN_DIR:-${XDG_RUNTIME_DIR:-$REPO/logs}}/claude-rc-$INSTANCE.pid"
+# The same folder as in rc-run.sh.
+LOG_DIR="${RC_LOG_DIR:-$HOME/.local/state/kaylee}"
+RUN_DIR="${RC_RUN_DIR:-${XDG_RUNTIME_DIR:-$LOG_DIR}}"
+PIDFILE="$RUN_DIR/claude-rc-$INSTANCE.pid"
 
 [[ -r "$PIDFILE" ]] || exit 0
 pid="" start=""

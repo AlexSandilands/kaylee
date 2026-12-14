@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # rc-run.sh <instance> — keep `claude remote-control` running for one instance.
 #
-# Loads deploy/rc/<instance>.env, then the optional, git-ignored
-# deploy/rc/<instance>.local.env (machine-local overrides; may also `export PATH=...`
-# or other environment for claude). They may set:
+# Loads ~/.config/kaylee/rc/<instance>.env, which belongs to this machine and may also
+# `export PATH=...` or other environment for claude. It may set:
 #   RC_FOLDER  folder to run in            (required)
 #   RC_FLAGS   bash array of extra flags   (default: none)
-#   RC_NAME    session name                (default: "engine · <instance>")
+#   RC_NAME    session name                (default: "<host name> · <instance>")
 #
 # Restart policy: claude is relaunched after RC_RESTART_DELAY seconds. A run shorter
 # than RC_MIN_UPTIME counts as a failure; consecutive failures back off exponentially
@@ -14,35 +13,42 @@
 # exits 1, which fails the systemd unit so its start limit applies. A long run resets
 # the count. It also exits 1 at once when claude is definitely signed out.
 #
-# Tunables (environment, or either env file):
+# Tunables (environment, or the env file):
 #   RC_RESTART_DELAY  base seconds between runs             (default: 15)
 #   RC_MAX_DELAY      cap for the backoff delay             (default: 300)
 #   RC_MIN_UPTIME     runs shorter than this are failures   (default: 60)
 #   RC_MAX_FAILURES   consecutive failures before giving up (default: 5)
 #   RC_LOG_MAX_BYTES  rotate logs to <log>.1 above this     (default: 5242880)
-# Environment only (mainly for testing; the unit sets RC_RUN_DIR):
-#   RC_ENV_DIR  where <instance>.env lives           (default: <repo>/deploy/rc)
-#   RC_LOG_DIR  where rc-<instance>*.log go          (default: <repo>/logs)
-#   RC_RUN_DIR  where claude-rc-<instance>.pid goes  (default: $XDG_RUNTIME_DIR, else <repo>/logs)
+# Environment only (deploy/dev.sh and the tests use these; the unit sets RC_RUN_DIR):
+#   RC_ENV_DIR  where <instance>.env lives           (default: ~/.config/kaylee/rc)
+#   RC_LOG_DIR  where rc-<instance>*.log go          (default: ~/.local/state/kaylee)
+#   RC_RUN_DIR  where claude-rc-<instance>.* go      (default: $XDG_RUNTIME_DIR, else the log dir)
 #
 # Files: <log dir>/rc-<instance>.log       this supervisor's log
 #        <log dir>/rc-<instance>.pane.log  raw pane output (claude's own output), via tmux pipe-pane
 #        <run dir>/claude-rc-<instance>.pid  "<pid> <starttime>" of the running claude (see rc-reap.sh)
+#        <run dir>/claude-rc-<instance>.version  the version of Kaylee this run started with
+#
+# rc-panelog.sh and the file `version` are looked up next to this script.
 set -uo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTANCE="${1:-kaylee}"
 if [[ ! "$INSTANCE" =~ ^[A-Za-z0-9._-]+$ ]]; then
     printf 'rc-run: invalid instance name %q (allowed: A-Z a-z 0-9 . _ -)\n' "$INSTANCE" >&2
     exit 2
 fi
-ENV_DIR="${RC_ENV_DIR:-$REPO/deploy/rc}"
-LOG_DIR="${RC_LOG_DIR:-$REPO/logs}"
+ENV_DIR="${RC_ENV_DIR:-$HOME/.config/kaylee/rc}"
+LOG_DIR="${RC_LOG_DIR:-$HOME/.local/state/kaylee}"
 LOG="$LOG_DIR/rc-$INSTANCE.log"
 PANE_LOG="$LOG_DIR/rc-$INSTANCE.pane.log"
-PIDFILE="${RC_RUN_DIR:-${XDG_RUNTIME_DIR:-$REPO/logs}}/claude-rc-$INSTANCE.pid"
+RUN_DIR="${RC_RUN_DIR:-${XDG_RUNTIME_DIR:-$LOG_DIR}}"
+PIDFILE="$RUN_DIR/claude-rc-$INSTANCE.pid"
+VERSION_FILE="$RUN_DIR/claude-rc-$INSTANCE.version"
+# Read now: an upgrade may replace it while this runs.
+VERSION="$(cat "$HERE/version" 2>/dev/null || echo dev)"
 
-mkdir -p "$LOG_DIR" "$(dirname "$PIDFILE")"
+mkdir -p "$LOG_DIR" "$RUN_DIR"
 
 log() {
     local line
@@ -50,7 +56,7 @@ log() {
     printf '%s\n' "$line" | tee -a "$LOG" >&2
 }
 
-die() { log "FATAL: $*"; rm -f "$PIDFILE"; exit 1; }
+die() { log "FATAL: $*"; rm -f "$PIDFILE" "$VERSION_FILE"; exit 1; }
 
 # --- signals: stop the child and exit cleanly ---------------------------------
 child=""
@@ -88,7 +94,7 @@ on_signal() {
             kill -KILL "$child" 2>/dev/null
         fi
     fi
-    rm -f "$PIDFILE"
+    rm -f "$PIDFILE" "$VERSION_FILE"
     exit 0
 }
 trap 'on_signal HUP' HUP
@@ -105,22 +111,16 @@ nap() {
 
 # --- config -------------------------------------------------------------------
 ENV_FILE="$ENV_DIR/$INSTANCE.env"
-[[ -r "$ENV_FILE" ]] || die "no instance config: $ENV_FILE"
+[[ -r "$ENV_FILE" ]] || die "no instance config: $ENV_FILE (kaylee setup rc writes one)"
 
 RC_FOLDER=""
 RC_FLAGS=()
 RC_NAME=""
 # shellcheck source=/dev/null
 source "$ENV_FILE" || die "failed to load $ENV_FILE"
-# Optional untracked overrides next to it (git-ignored).
-LOCAL_ENV_FILE="$ENV_DIR/$INSTANCE.local.env"
-if [[ -r "$LOCAL_ENV_FILE" ]]; then
-    # shellcheck source=/dev/null
-    source "$LOCAL_ENV_FILE" || die "failed to load $LOCAL_ENV_FILE"
-fi
 
 [[ -n "$RC_FOLDER" ]] || die "RC_FOLDER not set in $ENV_FILE"
-RC_NAME="${RC_NAME:-engine · $INSTANCE}"
+RC_NAME="${RC_NAME:-$(uname -n) · $INSTANCE}"
 
 DELAY="${RC_RESTART_DELAY:-15}"
 MAX_DELAY="${RC_MAX_DELAY:-300}"
@@ -144,7 +144,7 @@ rotate_log
 
 # claude's own output only reaches the tmux pane; copy the pane into a size-bounded log.
 if [[ -n "${TMUX:-}" && -n "${TMUX_PANE:-}" ]]; then
-    printf -v pipe_cmd 'exec %q %q %q' "$REPO/deploy/bin/rc-panelog.sh" "$PANE_LOG" "$LOG_MAX"
+    printf -v pipe_cmd 'exec %q %q %q' "$HERE/rc-panelog.sh" "$PANE_LOG" "$LOG_MAX"
     tmux pipe-pane -t "$TMUX_PANE" "$pipe_cmd" || log "warning: could not start the pane log ($PANE_LOG)"
 fi
 
@@ -189,7 +189,9 @@ while true; do
     nap "$auth_delay"
 done
 
-log "starting supervisor: folder=$RC_FOLDER name=\"$RC_NAME\" flags=${RC_FLAGS[*]:-} claude=$(command -v claude) ($(claude --version 2>/dev/null | head -1))"
+# Only now: the supervisor of a run that was just stopped may still be removing its own.
+printf '%s\n' "$VERSION" >"$VERSION_FILE"
+log "starting supervisor: kaylee=$VERSION folder=$RC_FOLDER name=\"$RC_NAME\" flags=${RC_FLAGS[*]:-} claude=$(command -v claude) ($(claude --version 2>/dev/null | head -1))"
 
 # --- supervise ----------------------------------------------------------------
 failures=0
@@ -198,7 +200,7 @@ failures=0
 failed() {
     failures=$((failures + 1))
     if ((failures >= MAX_FAILURES)); then
-        die "$1; $failures consecutive failures, giving up (systemd retries until its start limit; see deploy/check.sh)"
+        die "$1; $failures consecutive failures, giving up (systemd retries until its start limit; see: kaylee status)"
     fi
     auth_state
     [[ $? -eq 1 ]] && die "$1; $AUTH_PROBLEM"

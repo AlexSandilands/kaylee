@@ -1,4 +1,5 @@
 //! Kaylee's MCP server. The script `mcp/kaylee/kaylee` runs it, approves projects and switches tools off.
+//! The package installs the script as /usr/bin/kaylee and this server as /usr/lib/kaylee/kaylee-server.
 //! `docs/kaylee-mcp.md` in the repo explains the design and the setup.
 
 mod aboard;
@@ -46,10 +47,27 @@ usage: kaylee serve     serve Claude over HTTP on 127.0.0.1
        kaylee mail      serve only the mail tools, over stdio
        kaylee check     try everything the server needs, changing nothing
        kaylee projects  show approved and requested projects
-       sudo /usr/local/bin/kaylee approve NAME [FOLDER]
+       kaylee version   the installed version
+       sudo /usr/bin/kaylee approve NAME [FOLDER]
                         let remote callers start agents in a project
-       sudo /usr/local/bin/kaylee tool off|on TOOL
-                        switch a tool off for every client, or on again";
+       sudo /usr/bin/kaylee tool off|on TOOL
+                        switch a tool off for every client, or on again
+
+       kaylee setup rc [INSTANCE] | mcp | mail
+                        set up Remote Control, this server, or its mail tools
+       kaylee status    what is set up, whether it runs, and in which version
+       kaylee restart [rc [INSTANCE] | mcp]
+       kaylee remove [rc [INSTANCE] | mcp]
+       kaylee unlock-mail
+                        unlock the mail keyring, after each reboot
+       kaylee claude-mail [QUESTION]
+                        Claude Code with the mail tools and nothing else";
+
+/// The release this was built from, or "dev". `packaging/PKGBUILD` sets it.
+pub const VERSION: &str = match option_env!("KAYLEE_VERSION") {
+    Some(version) => version,
+    None => "dev",
+};
 
 /// systemd does not restart the server after this one: see `kaylee-mcp.service`.
 const BAD_SETTINGS: u8 = 78;
@@ -63,6 +81,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match words[..] {
+        ["version"] => {
+            println!("{VERSION}");
+            Ok(())
+        }
         ["projects"] => show_projects(),
         ["serve"] => with_settings(|config| run(http::serve(config))),
         ["mail"] => with_settings_for_mail(|config| run(tools::serve_mail(Mail::new(config)))),
@@ -106,7 +128,7 @@ fn show_projects() -> Done {
         println!("approved   {}  {}", project.name, project.folder.display());
     }
     for name in projects.requested() {
-        println!("requested  {name}  (sudo /usr/local/bin/kaylee approve {name})");
+        println!("requested  {name}  (sudo /usr/bin/kaylee approve {name})");
     }
     Ok(())
 }

@@ -169,7 +169,7 @@ impl ServerHandler for Kaylee {
 
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("kaylee", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("kaylee", crate::VERSION))
             .with_instructions(self.instructions.clone())
     }
 }
@@ -332,9 +332,7 @@ impl Kaylee {
             let work = self.work()?;
             let name = project.project_name.trim();
             work.projects.request(name, &work.home)?;
-            Ok(format!(
-                "Requested. To approve it, the owner runs on the host: sudo /usr/local/bin/kaylee approve {name}"
-            ))
+            Ok(format!("Requested. To approve it, the owner runs on the host: sudo /usr/bin/kaylee approve {name}"))
         })
         .await
     }

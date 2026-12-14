@@ -3,6 +3,7 @@
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -25,7 +26,7 @@ use serde_json::json;
 use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
-    Refusal, Result,
+    Refusal, Result, VERSION,
     aboard::Aboard,
     auth::{Auth, Denied},
     config::{Config, MCP_PATH},
@@ -69,8 +70,19 @@ pub async fn serve(config: Config) -> Result<()> {
         .map_err(|error| Refusal(format!("cannot listen on 127.0.0.1:{}: {}", config.port, error.kind())))?;
     let app = app(&config, Auth::new(&config), kaylee(&config, Projects::system()));
     let mail = if config.mail.is_some() { "with" } else { "without" };
-    eprintln!("listening on 127.0.0.1:{}, {mail} mail", config.port);
+    eprintln!("kaylee {VERSION} is listening on 127.0.0.1:{}, {mail} mail", config.port);
+    // systemd makes this folder, and removes it when the service stops. See `kaylee-mcp.service`.
+    if let Some(folder) = std::env::var_os("RUNTIME_DIRECTORY") {
+        record_version(Path::new(&folder));
+    }
     axum::serve(listener, app).await.map_err(|error| Refusal(format!("the server stopped: {}", error.kind())))
+}
+
+/// For `kaylee status`, which tells the owner when an older version than the installed one still runs.
+pub fn record_version(folder: &Path) {
+    if let Err(error) = std::fs::write(folder.join("version"), format!("{VERSION}\n")) {
+        eprintln!("the running version could not be recorded: {}", error.kind());
+    }
 }
 
 /// What a signed-in caller gets. Mail too, once it is set up.
