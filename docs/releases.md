@@ -114,6 +114,29 @@ If this one is lost or leaked, in this order:
    accepts anything that is signed with the old key. From then on, it refuses the packages of older releases, so there
    is no going back to a version from before the new key.
 
+## Branch rules and Dependabot
+
+`main` takes only pull requests, merged by squash or rebase once CI's `check` job has passed. The rules are in
+`.github/rulesets/main.json`, and nobody can bypass them. The owner turns them on, and Dependabot's alerts and security
+updates, not an agent. It is done once, when the `check` job is on `main`:
+
+```sh
+repo=AlexSandilands/kaylee
+gh api "repos/$repo/rulesets" --input .github/rulesets/main.json
+gh api -X PUT "repos/$repo/vulnerability-alerts"
+gh api -X PUT "repos/$repo/automated-security-fixes"
+```
+
+A pull request that was open before then needs a new push before `check` reports on it. The monthly updates need
+nothing: GitHub reads `.github/dependabot.yml`.
+
+After a change to `main.json`, update the ruleset that is there:
+
+```sh
+id=$(gh api "repos/$repo/rulesets" --jq '.[] | select(.name == "main") | .id')
+gh api -X PUT "repos/$repo/rulesets/$id" --input .github/rulesets/main.json
+```
+
 ## Why this way
 
 | Instead of | Why not |

@@ -1,5 +1,5 @@
 # Monthly version updates, minor and patch grouped into one PR per ecosystem; majors come one PR each. Security
-# updates come as soon as there's an alert, once they are turned on in the repo's settings.
+# updates come as soon as there's an alert, once they are turned on, see docs/releases.md.
 version: 2
 updates:
   - package-ecosystem: cargo

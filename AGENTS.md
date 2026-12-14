@@ -18,10 +18,10 @@ Repo for the always-on Claude Code ("Kaylee") setup on the owner's Linux machine
 - Before a commit, run what CI runs for what you changed; README.md lists it under Development. For `mcp/kaylee`:
   `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 - `main` only takes pull requests, merged by squash or rebase once CI's `check` job has passed
-  (`.github/rulesets/main.json`); nobody can push to it. CI (`.github/workflows/ci.yml`) runs `server` (fmt, clippy,
-  tests), `scripts` (shellcheck, setup tests) and `package` (the Arch package, the pacman repo and the installer). A new
-  job goes in the `needs` of `check`, the only required check. Give CI no path filters: a required check that never
-  reports blocks the PR.
+  (`.github/rulesets/main.json`, `docs/releases.md`); nobody can push to it. CI (`.github/workflows/ci.yml`) runs
+  `server` (fmt, clippy, tests), `scripts` (shellcheck, setup tests) and `package` (the Arch package, the pacman repo and
+  the installer). A new job goes in the `needs` of `check`, the only required check. Give CI no path filters: a required
+  check that never reports blocks the PR.
 - Kaylee's MCP server (`mcp/kaylee`, Rust; `docs/kaylee-mcp.md`) faces the internet and starts agents, so keep it small, and
   never add a tool that approves projects, switches tools on or off, turns on auto-merge or changes mail.
   Name every tool `kaylee_<area>_<action>`, in lowercase with underscores. The areas are `t3`, `aboard`, `projects` and
