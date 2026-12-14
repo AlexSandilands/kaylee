@@ -74,6 +74,16 @@ running_version() {
     echo "$version"
 }
 
+# comes_up <unit>: whether it runs, and not only for a moment. systemd calls a service active as soon as its process
+# exists. The MCP server records its version once it listens, and systemd removes that when it stops.
+comes_up() {
+    for _ in {1..20}; do
+        if is_active "$1" && [[ "$1" != kaylee-mcp.service || -n "$(running_version "$1")" ]]; then return 0; fi
+        sleep 0.25
+    done
+    return 1
+}
+
 # in_use <unit>: starts at boot, runs, or failed. Settings alone do not count: `kaylee remove` leaves those.
 in_use() {
     is_enabled "$1" && return
@@ -93,5 +103,5 @@ instance_of() { local name="${1#claude-rc@}"; echo "${name%.service}"; }
 
 trust_prompt_help() {
     echo "The first start in a folder stops at a question, \"Trust <folder>? [y/N]\". Answer it once:"
-    echo "    tmux -L kaylee attach -t =claude-rc-$1     (type y, Enter; leave with Ctrl-b d)"
+    echo "    tmux -L kaylee attach -t '=claude-rc-$1'     (type y, Enter; leave with Ctrl-b d)"
 }

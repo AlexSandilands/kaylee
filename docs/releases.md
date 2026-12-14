@@ -20,7 +20,7 @@ That starts `.github/workflows/release.yml`:
 | Job | What it does | What it can reach |
 | - | - | - |
 | `version` | Refuses a tag that is not `vX.Y.Z` or not on `main`, and pre-releases | Reads the repo |
-| `build` | Builds and tests the package in a clean Arch container, with the Rust version in `rust-toolchain.toml` | Reads the repo. No key, as it compiles other people's code |
+| `build` | Compiles the server in a clean Arch container, with the Rust version in `rust-toolchain.toml`. Another user there, who runs no code of the dependencies, makes the package. Then tests it | Reads the repo. No key, as it compiles other people's code |
 | `publish` | Signs the package, attaches it to the release, then updates the pacman repo, with the database last | The signing key, and writing to releases |
 
 If a run stops halfway, run it again. A package that is attached to its release already is used again, not replaced,
@@ -54,8 +54,14 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/i
 - Only GitHub's `release` environment has that key, and only jobs on `main` and on `v*` tags can use it. `publish` refuses any other key.
 - The package runs nothing as root when it is installed, updated or removed. `packaging/test-package.sh` checks in every
   build that it has no install script, and exactly the files that are listed there.
+- Compiling runs code of the server's dependencies. It cannot reach the other files of the package, such as the one that
+  runs as root: `packaging/in-container.sh` takes only the compiled server from it, and `packaging/test-package.sh`
+  compares the rest with the repo.
 
-**What remains: whoever can publish a release, or push to `main`, with the owner's GitHub login can change what root runs on
+**What remains, first: the server itself.** A bad dependency would be in the compiled server, which runs as you, never as
+root. `Cargo.lock` pins every dependency, so it changes only with a commit.
+
+**And whoever can publish a release, or push to `main`, with the owner's GitHub login can change what root runs on
 every machine with Kaylee.** An agent with that login can too. To see what an update changes before installing it:
 `git diff v1.2.2 v1.2.3 -- mcp/kaylee/kaylee`.
 

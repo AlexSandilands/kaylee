@@ -56,6 +56,10 @@ offer_linger() {
         /usr/bin/loginctl enable-linger "$ME" || true
 }
 
+did_not_start() {
+    fail "$1 did not start, or stopped again. To see why: journalctl --user -u $1" "Correct that, then run this again."
+}
+
 # enable_and_start <unit>: returns 1 if the user does not want to start it now. Stops the setup if something fails;
 # `set -e` would not, as the callers test the result.
 enable_and_start() {
@@ -68,6 +72,7 @@ enable_and_start() {
         echo "done   $unit starts at boot"
     fi
     if is_active "$unit"; then
+        comes_up "$unit" || did_not_start "$unit"
         running="$(running_version "$unit")"
         echo "ok     $unit is running${running:+ ($running)}"
         [[ "$running" == "$VERSION" ]] || echo "       $VERSION is installed. To change over: kaylee restart"
@@ -75,9 +80,7 @@ enable_and_start() {
     fi
     if confirm "Start $unit now?"; then
         systemctl --user reset-failed "$unit" 2>/dev/null || true
-        if ! systemctl --user start "$unit" || ! is_active "$unit"; then
-            fail "$unit did not start. To see why: journalctl --user -u $unit" "Correct that, then run this again."
-        fi
+        if ! systemctl --user start "$unit" || ! comes_up "$unit"; then did_not_start "$unit"; fi
         echo "done   started $unit"
         return 0
     fi
@@ -268,6 +271,7 @@ setup_mcp() {
     echo
     echo "What is left is in Claude: adding the connector, and \"Always ask\" for the tools that start agents."
     echo "See step E of $DOCS"
+    echo "To check the server later: kaylee status"
 }
 
 # --- Mail -------------------------------------------------------------------------------------------------------

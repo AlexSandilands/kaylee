@@ -65,7 +65,7 @@ case "$name $*" in
             start | restart) touch "$FAKE/active-$unit"
                 mkdir -p "$XDG_RUNTIME_DIR/kaylee-mcp"
                 version=$(cat "$FAKE/version")
-                [[ $unit == kaylee-mcp* ]] && echo "$version" >"$XDG_RUNTIME_DIR/kaylee-mcp/version"
+                [[ $unit == kaylee-mcp* && ! -e $FAKE/never-listens ]] && echo "$version" >"$XDG_RUNTIME_DIR/kaylee-mcp/version"
                 [[ $unit == claude-rc* ]] && { i=${unit#*@}; echo "$version" >"$XDG_RUNTIME_DIR/claude-rc-${i%.service}.version"; }
                 exit 0 ;;
             disable) rm -f "$FAKE/active-$unit" "$HOME/.config/systemd/user/default.target.wants/$unit" ;;
@@ -177,7 +177,7 @@ class Setup(unittest.TestCase):
         self.assertIn("send_message", (self.home / "kaylee/AGENTS.md").read_text())
         self.assertEqual((self.home / "kaylee/CLAUDE.md").read_text(), "@AGENTS.md\n")
         self.assertIn("systemctl --user start claude-rc@kaylee.service", self.calls())
-        self.assertIn("tmux -L kaylee attach -t =claude-rc-kaylee", output)
+        self.assertIn("tmux -L kaylee attach -t '=claude-rc-kaylee'", output)
 
     def test_a_second_run_changes_nothing(self):
         self.run_script("setup rc", ["y", "y"])
@@ -279,6 +279,16 @@ class Setup(unittest.TestCase):
                     self.assertNotRegex(output, f"done   .*{wrong}")
                     self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
             (self.fake / f"{verb}-fails").unlink()
+
+    def test_a_server_that_stops_again_is_not_called_started(self):
+        """For systemd it is active for a moment, for example when something else has its port."""
+        self.set("never-listens", "")
+        # The second time it counts as running already.
+        for answers in ([*MCP_ANSWERS, *["y"] * 6], ["y"] * 6):
+            output = self.run_script("setup mcp", answers, works=False)
+            self.assertIn("did not start, or stopped again", output)
+            self.assertNotRegex(output, "done   started|is running")
+            self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
 
     # --- The MCP server
 
@@ -410,7 +420,7 @@ class Setup(unittest.TestCase):
             fake.write_text(f'#!/bin/sh\ncase "$*" in *capture-pane*) printf "%s\\n" "{shown}" ;; esac\n')
             fake.chmod(0o755)
             output = self.run_script("status rc", works=works)
-            self.assertIn("attach -t =claude-rc-kaylee" if not works else "claude:   Connected", output)
+            self.assertIn("attach -t '=claude-rc-kaylee'" if not works else "claude:   Connected", output)
 
     def test_restart(self):
         self.assertIn("nothing is set up", self.run_script("restart", works=False))

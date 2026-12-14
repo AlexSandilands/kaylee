@@ -39,7 +39,7 @@ EOF
         fi
         tmux -L "$SOCKET" new-session -d -s "$SESSION" -x 200 -y 50 -e PATH="$PATH" \
             -e RC_ENV_DIR="$DEV/rc" -e RC_LOG_DIR="$DEV/logs" -e RC_RUN_DIR="$DEV/run" "$BIN/rc-run.sh" dev
-        echo "started. Watch it (and answer the trust prompt, the first time): tmux -L $SOCKET attach -t =$SESSION"
+        echo "started. Watch it (and answer the trust prompt, the first time): tmux -L $SOCKET attach -t '=$SESSION'"
         echo "settings: $DEV/rc/dev.env   log: $DEV/logs/rc-dev.log   stop: $REPO/deploy/dev.sh rc-stop"
         ;;
     rc-stop)

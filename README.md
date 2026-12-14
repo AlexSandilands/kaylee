@@ -33,7 +33,7 @@ kaylee status        # what is set up, whether it runs, and in which version
   overwrites settings.
 - When something needs root, it shows the exact command, and runs it with `sudo` only after you say yes.
 - **The first start in a folder stops at a question**, `Trust <folder>? [y/N]`, and does nothing until it is answered.
-  `kaylee status` shows that. Answer it once: `tmux -L kaylee attach -t =claude-rc-kaylee`, type `y`, Enter, and leave
+  `kaylee status` shows that. Answer it once: `tmux -L kaylee attach -t '=claude-rc-kaylee'`, type `y`, Enter, and leave
   with Ctrl-b d.
 
 Remote Control needs Claude Code 2.1.302 or later in `~/.local/bin`, signed in with a claude.ai account.

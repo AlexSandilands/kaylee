@@ -3,6 +3,7 @@
 #
 # Needs an Arch machine or container with base-devel and Rust (the version in mcp/kaylee/rust-toolchain.toml; rustup
 # gets it by itself). Not as root: makepkg refuses that. It neither signs nor installs anything.
+# With KAYLEE_SERVER, the full path of a compiled server, it packages that one and compiles nothing.
 set -euo pipefail
 
 version="${1:?usage: build-package.sh <version> <out folder>}"

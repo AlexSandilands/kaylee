@@ -49,6 +49,12 @@ tar -tvf "$package" | awk '$1 !~ /^d/ && $6 !~ /^\./ { print $1, $2, $6 }' | sor
 diff <(sort -k3 /tmp/expected) /tmp/found || fail "the files differ"
 tar -tvf "$package" | awk '/^d/ && ($1 != "drwxr-xr-x" || $2 != "root/root")' | grep . && fail "odd folders"
 
+step "Says what the repo says, in every file but the compiled server"
+mkdir /tmp/package /tmp/repo
+tar -xf "$package" -C /tmp/package --exclude='.*'
+packaging/install-files.sh /tmp/repo "$version" /tmp/package/usr/lib/kaylee/kaylee-server
+diff -r /tmp/repo /tmp/package || fail "the package differs from the repo"
+
 step "Installs, with its dependencies"
 # The container image leaves out documentation.
 sed -i '/^NoExtract/d' /etc/pacman.conf
