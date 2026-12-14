@@ -23,7 +23,7 @@ use crate::{
     mail::Mail,
     projects::Projects,
     switches::Switches,
-    t3::{Login, T3, show_links, sign_in_file},
+    t3::{Login, T3, show_links, show_machine, sign_in_file},
 };
 
 /// The only error type: a sentence for the caller. It never holds mail, prompts or secrets.
@@ -139,11 +139,7 @@ fn show_projects() -> Done {
 
 fn show_machines(projects: &Projects) -> Result<()> {
     let machines = projects.machines()?;
-    for machine in &machines {
-        let more = format!("sudo /usr/bin/kaylee approve-machine {} {} scratch", machine.name, machine.id);
-        let scratch = if machine.scratch { "and threads outside any" } else { &more };
-        println!("approved   machine {}  {}, all projects  ({scratch})", machine.name, machine.id);
-    }
+    machines.iter().for_each(|machine| println!("{}", show_machine(machine)));
     // Without T3 the rest is still worth showing.
     let links = async {
         let home = setting("HOME").filter(|home| !home.is_empty());
@@ -220,10 +216,7 @@ async fn check(config: Config) -> Result<()> {
             let threads = t3.list(None, Some(&project.name)).await;
             report(&format!("T3 threads in {}", project.name), threads.map(|list| list.threads.len().to_string()));
         }
-        match t3.check_machines().await {
-            Ok(machines) => machines.into_iter().for_each(|(name, state)| report(&format!("machine {name}"), state)),
-            Err(why) => report("approved machines", Err(why)),
-        }
+        t3.check_machines().await.iter().for_each(|line| println!("{line}"));
     }
     report("Aboard", aboard.check().await);
     match config.mail {

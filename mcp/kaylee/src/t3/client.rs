@@ -351,10 +351,6 @@ impl Link {
         let days = ends.signed_duration_since(Utc::now()).num_days();
         Ok(format!("answers, linked with {} access, {days} days left", link.access))
     }
-
-    pub fn is_off(link: Option<&Link>) -> bool {
-        link.is_some_and(|link| link.status == "unreachable")
-    }
 }
 
 impl No {

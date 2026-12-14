@@ -285,7 +285,8 @@ Two steps, and both are yours. No tool of Kaylee links a machine or approves one
    | - | - |
    | Full access | Start threads in the mode that the project has there. Message, stop and settle **every** thread in the projects there |
    | Auto | Start threads, at most in Auto. Change only threads that came through this link |
-   | Lower | The same, at most in that mode. Starts with `worktree=false` and outside a project are refused, as they need Auto |
+   | Auto-accept edits, or Supervised | The same, at most in that mode. Starts with `worktree=false` and outside a project are refused, as they need Auto |
+   | Read only | Only list, search and read threads. She cannot start, message, stop or settle any |
 
    Reading is not limited: with any access, she can read all threads in the projects there. Below Full access, T3 also skips the
    setup scripts of the projects.
@@ -296,7 +297,8 @@ Two steps, and both are yours. No tool of Kaylee links a machine or approves one
    ```
 
    It says what you allow and asks you to type the name. You can choose another name than T3 has. The server picks it up by itself.
-   `kaylee check` then shows whether the machine answers, the link's access, and how many days it has left.
+   `kaylee check` then shows whether the machine answers, the link's access, and how many days it has left. A problem there is a
+   `note`, not a failure, as the host works without it.
 
 Threads outside any project need an approval of their own: the same command with `scratch` at the end, at once or later. Until then,
 Kaylee neither starts nor shows any there.
@@ -481,7 +483,7 @@ first, and runs only after a yes. You can also do them by hand.
    `t3 auth pairing create` on the host makes one. Choose **Full access** and approve. The browser then shows a page that cannot
    be reached: paste its whole address into the terminal within a minute. By hand, also every month: `kaylee t3-login`, or, if
    you changed `KAYLEE_T3_URL`, `(set -a; . ~/.config/kaylee/kaylee.env; kaylee t3-login)`.
-7. `kaylee check`, with the settings from the file. Every line should say `ok`. If not, it stops here. By hand:
+7. `kaylee check`, with the settings from the file. No line should say `FAILED`. If one does, it stops here. By hand:
    `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`
 8. `systemctl --user enable --now kaylee-mcp`
 9. **[sudo]** The first command of step D.

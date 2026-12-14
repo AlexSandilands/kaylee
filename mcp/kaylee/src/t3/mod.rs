@@ -315,28 +315,32 @@ impl T3 {
         self.client.check().await
     }
 
-    /// For `kaylee check`: each approved machine, with how its link is and how many projects it has.
-    pub async fn check_machines(&self) -> Result<Vec<(String, Result<String>)>> {
-        let machines = self.projects.machines()?;
-        if machines.is_empty() {
-            return Ok(Vec::new());
-        }
-        let links = self.client.links().await?;
-        Ok(join_all(machines.into_iter().map(async |machine| {
+    /// For `kaylee check`: a line for each approved machine, with how its link is and how many projects it has.
+    /// What is wrong there is only a note. The host works without it, and `kaylee setup` stops at a failed check.
+    pub async fn check_machines(&self) -> Vec<String> {
+        let line = |what: &str, state: Result<String>| match state {
+            Ok(text) => format!("ok      {what}: {text}"),
+            Err(why) => format!("note    {what}: {why}"),
+        };
+        let machines = match self.projects.machines() {
+            Ok(machines) if machines.is_empty() => return Vec::new(),
+            Ok(machines) => machines,
+            Err(why) => return vec![line("other machines", Err(why))],
+        };
+        let links = match self.client.links().await {
+            Ok(links) => links,
+            Err(why) => return vec![line("other machines", Err(why))],
+        };
+        join_all(machines.into_iter().map(async |machine| {
             let name = machine.name.clone();
-            let link = links.iter().find(|link| link.id == machine.id);
-            let state = match Link::describe(link, &name) {
-                // A machine may well be off. That is no reason to call the setup on this one broken.
-                Err(Refusal(why)) if Link::is_off(link) => Ok(why),
-                Err(why) => Err(why),
-                Ok(link) => {
-                    let areas = self.areas(&self.client.on(Some(machine))).await;
-                    areas.map(|areas| format!("{link}, {} projects", areas.iter().filter_map(Area::name).count()))
-                }
+            let state = async {
+                let link = Link::describe(links.iter().find(|link| link.id == machine.id), &name)?;
+                let areas = self.areas(&self.client.on(Some(machine))).await?;
+                Ok(format!("{link}, {} projects", areas.iter().filter_map(Area::name).count()))
             };
-            (name, state)
+            line(&format!("machine {name}"), state.await)
         }))
-        .await)
+        .await
     }
 
     /// The approved machines with their projects. One that cannot be used now does not hide the others.
@@ -920,6 +924,14 @@ fn no_scratch(machine: &str) -> String {
         "threads outside a project are not approved on {machine}, only those in its projects. Only the owner can approve \
          them, on the host: `kaylee projects` shows the command"
     )
+}
+
+/// For `kaylee projects`: an approved machine. `kaylee setup mcp` takes the word "approved" for a project.
+pub fn show_machine(machine: &Machine) -> String {
+    let Machine { name, id, scratch } = machine;
+    let more = format!("sudo /usr/bin/kaylee approve-machine {name} {id} scratch");
+    let scratch = if *scratch { "and threads outside any" } else { &more };
+    format!("machine    {name}  {id}, all projects  ({scratch})")
 }
 
 /// For `kaylee projects`: what T3 is linked to, with the command that approves a machine, if it can be.

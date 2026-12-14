@@ -36,7 +36,7 @@ use super::{
     T3,
     client::Client,
     login::{Login, SignIn, file},
-    show_links,
+    show_links, show_machine,
 };
 use crate::{
     Refusal, config,
@@ -1551,6 +1551,9 @@ async fn the_owner_sees_the_links_and_how_they_are() {
     assert!(!shown.concat().contains('\u{1b}') && !shown.concat().contains("approved"));
     approve_machine(&kaylee.projects, "box", BRIDGE, false, "yes");
     assert_eq!(links().await.unwrap().len(), 2);
+    let machine = show_machine(&kaylee.projects.machines().unwrap()[0]);
+    let more = format!("(sudo /usr/bin/kaylee approve-machine box {BRIDGE} scratch)");
+    assert_eq!(machine, format!("machine    box  {BRIDGE}, all projects  {more}"));
 
     let server = T3 {
         client: Client::new(&t3.url, &t3.home),
@@ -1558,23 +1561,23 @@ async fn the_owner_sees_the_links_and_how_they_are() {
         projects: kaylee.projects.clone(),
         scratch: PathBuf::new(),
     };
-    let check = async || {
-        let mut machines = server.check_machines().await?;
-        assert_eq!((machines.len(), machines[0].0.as_str()), (1, "box"));
-        machines.remove(0).1
-    };
-    assert_eq!(check().await.unwrap(), "answers, linked with auto access, 29 days left, 4 projects");
-    // One that is off does not make the check fail.
+    let check = async || server.check_machines().await.join("\n");
+    assert_eq!(check().await, "ok      machine box: answers, linked with auto access, 29 days left, 4 projects");
+    // What is wrong with another machine is a note: it does not make the check of this one fail.
     t3.link("unreachable", Value::Null);
-    assert!(check().await.unwrap().contains("box does not answer"));
+    assert!(check().await.starts_with("note    machine box: box does not answer"));
     t3.link("expired", Value::Null);
-    assert!(check().await.unwrap_err().0.contains("has expired"));
+    assert!(check().await.starts_with("note    machine box: the link from T3 on the host to box has expired"));
     t3.lock().links = None;
-    assert!(check().await.unwrap_err().0.contains("does not give its links"));
+    let note = check().await;
+    assert!(note.starts_with("note    other machines: ") && note.contains("does not give its links"), "{note}");
     // T3 hides its links while they are switched off, and that is fine too.
     server.check().await.unwrap();
-    fs::remove_file(kaylee.projects.list.with_file_name("machines")).unwrap();
+    let file = kaylee.projects.list.with_file_name("machines");
+    fs::write(&file, "damaged\n").unwrap();
+    assert!(check().await.starts_with("note    other machines: "));
+    fs::remove_file(file).unwrap();
     let before = t3.calls().len();
-    assert!(server.check_machines().await.unwrap().is_empty() && server.machines().await.unwrap().is_empty());
+    assert!(server.check_machines().await.is_empty() && server.machines().await.unwrap().is_empty());
     assert_eq!(t3.calls().len(), before);
 }
