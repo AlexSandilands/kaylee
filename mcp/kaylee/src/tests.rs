@@ -50,6 +50,12 @@ const DEVICE: &[(&str, &str)] = &[(FROM, "100.101.102.103")];
 const FUNNEL: &str = "Tailscale-Funnel-Request";
 const FROM: &str = "X-Forwarded-For";
 
+/// The MCP version that sends what it is about in `_meta` and again in headers, with no `initialize` first.
+const NEW_MCP: &str = "2026-07-28";
+const VERSION: &str = "MCP-Protocol-Version";
+const METHOD: &str = "Mcp-Method";
+const NAME: &str = "Mcp-Name";
+
 struct Kaylee {
     temp: TempDir,
     address: String,
@@ -124,6 +130,36 @@ impl Kaylee {
         let answer = self.post(Some(&self.token(json!({}))), &body).await;
         assert_eq!(answer.status(), StatusCode::OK);
         answer.json::<Value>().await.unwrap()["result"].clone()
+    }
+
+    /// Asks as `NEW_MCP` does, with headers that match the body except for the given ones.
+    async fn ask_new(&self, method: &str, params: Value, other: &[(&str, &str)]) -> (StatusCode, Value) {
+        self.ask_version(NEW_MCP, method, params, other).await
+    }
+
+    async fn ask_version(
+        &self,
+        version: &str,
+        method: &str,
+        mut params: Value,
+        other: &[(&str, &str)],
+    ) -> (StatusCode, Value) {
+        let mut headers = HashMap::from([(VERSION, version), (METHOD, method)]);
+        let name = params["name"].as_str().map(str::to_owned);
+        if let Some(name) = &name {
+            headers.insert(NAME, name);
+        }
+        headers.extend(other.iter().copied());
+        let headers: Vec<_> = CLAUDE.iter().copied().chain(headers).collect();
+
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let answer = self.post_from(&headers, Some(&self.token(json!({}))), &body).await;
+        (answer.status(), answer.json().await.unwrap())
     }
 
     async fn tools(&self) -> Vec<String> {
@@ -423,6 +459,59 @@ async fn large_requests_and_other_hosts_are_refused() {
             "{origin}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_new_request_format_works() {
+    let kaylee = Kaylee::start(&[]).await;
+
+    let (status, answer) = kaylee.ask_new("server/discover", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let versions = answer["result"]["supportedVersions"].as_array().unwrap();
+    assert!(versions.contains(&json!(NEW_MCP)), "{answer}");
+    assert!(answer["result"]["capabilities"]["tools"].is_object(), "{answer}");
+
+    let (status, answer) = kaylee.ask_new("tools/list", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let tools = answer["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names, kaylee.tools().await);
+
+    let (status, answer) = kaylee.ask_new("tools/call", json!({ "name": "list_projects", "arguments": {} }), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_ne!(answer["result"]["isError"], true, "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), kaylee.call("list_projects", json!({})).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_new_request_format_refuses_what_does_not_match() {
+    let kaylee = Kaylee::start(&[]).await;
+    let call = json!({ "name": "list_projects", "arguments": {} });
+    for wrong in [(METHOD, "tools/list"), (NAME, "list_t3_threads"), (VERSION, "2025-11-25")] {
+        let (status, answer) = kaylee.ask_new("tools/call", call.clone(), &[wrong]).await;
+        assert_eq!(
+            (status, &answer["error"]["code"]),
+            (StatusCode::BAD_REQUEST, &json!(-32020)),
+            "{wrong:?}: {answer}"
+        );
+    }
+
+    let (status, answer) = kaylee.ask_new("no/such/method", json!({}), &[]).await;
+    assert_eq!((status, &answer["error"]["code"]), (StatusCode::NOT_FOUND, &json!(-32601)), "{answer}");
+
+    let (status, answer) = kaylee.ask_version("2099-01-01", "tools/list", json!({}), &[]).await;
+    assert_eq!((status, &answer["error"]["code"]), (StatusCode::BAD_REQUEST, &json!(-32022)), "{answer}");
+}
+
+#[tokio::test]
+async fn the_older_request_format_still_works() {
+    let kaylee = Kaylee::start(&[]).await;
+    let client = json!({ "name": "test", "version": "1" });
+    let params = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": client });
+    let answer = kaylee.ask("initialize", params).await;
+    assert_eq!(answer["protocolVersion"], "2025-11-25", "{answer}");
+    assert!(answer["capabilities"]["tools"].is_object(), "{answer}");
 }
 
 #[tokio::test]
