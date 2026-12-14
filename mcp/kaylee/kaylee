@@ -21,9 +21,27 @@ USAGE = """usage: sudo /usr/local/bin/kaylee approve NAME [FOLDER]
        sudo /usr/local/bin/kaylee tool off|on TOOL"""
 # All tools of the server. A test there fails if this differs.
 TOOLS = """
-    create_aboard_task get_aboard_task get_t3_thread list_aboard_tasks list_mail list_mailboxes list_projects
-    list_t3_threads read_mail request_project run_aboard_task search_mail start_t3_thread
+    kaylee_aboard_create_task kaylee_aboard_get_task kaylee_aboard_list_tasks kaylee_aboard_run_task
+    kaylee_mail_list kaylee_mail_list_mailboxes kaylee_mail_read kaylee_mail_search
+    kaylee_projects_list kaylee_projects_request
+    kaylee_t3_get_thread kaylee_t3_list_threads kaylee_t3_start_thread
 """.split()
+# What renamed tools were called before. The file may still have these names, and the server still follows them.
+OLD_NAMES = {
+    "kaylee_aboard_create_task": "create_aboard_task",
+    "kaylee_aboard_get_task": "get_aboard_task",
+    "kaylee_aboard_list_tasks": "list_aboard_tasks",
+    "kaylee_aboard_run_task": "run_aboard_task",
+    "kaylee_mail_list": "list_mail",
+    "kaylee_mail_list_mailboxes": "list_mailboxes",
+    "kaylee_mail_read": "read_mail",
+    "kaylee_mail_search": "search_mail",
+    "kaylee_projects_list": "list_projects",
+    "kaylee_projects_request": "request_project",
+    "kaylee_t3_get_thread": "get_t3_thread",
+    "kaylee_t3_list_threads": "list_t3_threads",
+    "kaylee_t3_start_thread": "start_t3_thread",
+}
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
 FOLDER = r"/[ -~]*[!-~]"
 
@@ -65,11 +83,12 @@ def switch_tool(switch, tool, *, etc="/etc/kaylee", root=0):
     if tool not in TOOLS:
         raise Refusal(f"there is no tool {ascii(tool)}; nothing was changed. The tools are: {', '.join(TOOLS)}")
     path = f"{etc}/disabled-tools"
-    if (tool in read_lines(path, "[a-z0-9_]+", root)) == (switch == "off"):
+    names = (tool, OLD_NAMES.get(tool))
+    if any(line in names for line in read_lines(path, "[a-z0-9_]+", root)) == (switch == "off"):
         return f"{tool} is already {switch}. Nothing was changed."
     with locked(etc, root):
         # Again, as another run may just have changed it.
-        lines = [line for line in read_lines(path, "[a-z0-9_]+", root) if line != tool]
+        lines = [line for line in read_lines(path, "[a-z0-9_]+", root) if line not in names]
         write_lines(path, [*lines, tool] if switch == "off" else lines)
     return f"{tool} is now {switch}, for every client. The server picks it up by itself."
 

@@ -36,7 +36,7 @@ use crate::{
         Projects,
         tests::{command_line, fake_projects, make_pipe, run_script, switch_tool},
     },
-    switches::Switches,
+    switches::{RENAMED, Switches},
     tools,
 };
 
@@ -448,10 +448,10 @@ async fn mail_is_offered_once_set_up_and_only_after_signing_in() {
     let tools = kaylee.ask("tools/list", json!({})).await["tools"].as_array().unwrap().clone();
     let added: Vec<_> = tools.iter().filter(|tool| !without.iter().any(|name| tool["name"] == **name)).collect();
     let names: Vec<_> = added.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_mail", "list_mailboxes", "read_mail", "search_mail"]);
+    assert_eq!(names, ["kaylee_mail_list", "kaylee_mail_list_mailboxes", "kaylee_mail_read", "kaylee_mail_search"]);
     assert!(added.iter().all(|tool| tool["annotations"]["readOnlyHint"] == true));
 
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_mailboxes" } });
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "kaylee_mail_list_mailboxes" } });
     for origin in [CLAUDE, DEVICE] {
         for token in [None, Some("nonsense")] {
             assert_eq!(kaylee.post_from(origin, token, &body).await.status(), StatusCode::UNAUTHORIZED);
@@ -464,7 +464,7 @@ async fn agents_start_only_in_approved_projects_and_not_too_often() {
     let kaylee = Kaylee::start(&[("KAYLEE_STARTS_PER_HOUR", "2")]).await;
     let start = |project: &str| {
         let arguments = json!({ "project_name": project, "title": "Fix  it; now", "prompt": "Please $(fix) it" });
-        kaylee.call("start_t3_thread", arguments)
+        kaylee.call("kaylee_t3_start_thread", arguments)
     };
 
     assert!(start("elsewhere").await.unwrap_err().contains("Approved: kaylee, aboard"));
@@ -478,14 +478,14 @@ async fn agents_start_only_in_approved_projects_and_not_too_often() {
     assert!(call.contains("--worktree=main --branch=kaylee/fix-it-now-") && call.ends_with("/code/kaylee -"), "{call}");
     assert!(fs::read_to_string(kaylee.temp.path().join("prompt")).unwrap().ends_with("\n\nPlease $(fix) it"));
 
-    let thread = kaylee.call("get_t3_thread", json!({ "thread_id": "thread-1" })).await.unwrap();
+    let thread = kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "thread-1" })).await.unwrap();
     assert_eq!(thread["last_reply"], "Done.");
-    assert!(kaylee.call("get_t3_thread", json!({ "thread_id": "thread-2" })).await.is_err());
-    assert!(kaylee.call("get_t3_thread", json!({ "thread_id": "--help" })).await.is_err());
+    assert!(kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "thread-2" })).await.is_err());
+    assert!(kaylee.call("kaylee_t3_get_thread", json!({ "thread_id": "--help" })).await.is_err());
 
     // Threads and tasks share the limit. What was refused does not count.
-    assert!(kaylee.call("run_aboard_task", json!({ "task": "#10" })).await.is_err());
-    kaylee.call("run_aboard_task", json!({ "task": "7" })).await.unwrap();
+    assert!(kaylee.call("kaylee_aboard_run_task", json!({ "task": "#10" })).await.is_err());
+    kaylee.call("kaylee_aboard_run_task", json!({ "task": "7" })).await.unwrap();
     assert!(start("kaylee").await.unwrap_err().contains("limit of 2"));
 }
 
@@ -495,11 +495,11 @@ async fn a_remote_caller_can_request_a_project_but_not_approve_it() {
     let garden = kaylee.temp.path().join("Projects/garden");
     fs::create_dir_all(garden.join(".git")).unwrap();
 
-    kaylee.call("request_project", json!({ "project_name": "garden" })).await.unwrap();
-    let projects = kaylee.call("list_projects", json!({})).await.unwrap();
+    kaylee.call("kaylee_projects_request", json!({ "project_name": "garden" })).await.unwrap();
+    let projects = kaylee.call("kaylee_projects_list", json!({})).await.unwrap();
     assert_eq!(projects, json!({ "approved": ["kaylee", "aboard"], "requested": ["garden"] }));
     let start = json!({ "project_name": "garden", "title": "t", "prompt": "p" });
-    assert!(kaylee.call("start_t3_thread", start).await.unwrap_err().contains("not approved"));
+    assert!(kaylee.call("kaylee_t3_start_thread", start).await.unwrap_err().contains("not approved"));
     assert!(!kaylee.tools().await.iter().any(|tool| tool.contains("approve")));
 }
 
@@ -510,18 +510,18 @@ async fn auto_merge_is_never_turned_on() {
         let task = json!({
             "project_name": "kaylee", "title": "t", "description": "d", "steps": ["s"], "run": run, "autoMerge": "on",
         });
-        assert_eq!(kaylee.call("create_aboard_task", task).await.unwrap()["task"], "#7");
+        assert_eq!(kaylee.call("kaylee_aboard_create_task", task).await.unwrap()["task"], "#7");
     }
     let created = kaylee.board.calls_to("create_task");
     assert_eq!([&created[0]["autoMerge"], &created[1]["autoMerge"]], ["off", "off"]);
     assert_eq!([&created[0]["autopilot"], &created[1]["autopilot"]], [&Value::Null, &json!("on")]);
 
-    let run = |task: &str| kaylee.call("run_aboard_task", json!({ "task": task }));
+    let run = |task: &str| kaylee.call("kaylee_aboard_run_task", json!({ "task": task }));
     assert!(run("#8").await.unwrap_err().contains("auto-merge"));
     assert!(run("#9").await.unwrap_err().contains("not in an approved project"));
     assert!(run("#11").await.unwrap_err().contains("looks like that of another task"));
     assert!(run("#10").await.unwrap_err().contains("not in Planned"));
-    assert!(kaylee.call("get_aboard_task", json!({ "task": "#9" })).await.is_err());
+    assert!(kaylee.call("kaylee_aboard_get_task", json!({ "task": "#9" })).await.is_err());
     assert!(kaylee.board.calls_to("update_task").is_empty());
 
     run("#7").await.unwrap();
@@ -536,14 +536,14 @@ async fn a_tool_is_off_for_every_client_until_it_is_on_again() {
     let start = json!({ "project_name": "kaylee", "title": "t", "prompt": "p" });
     let switch = |switch: &str, tool: &str| switch_tool(&kaylee.projects, switch, tool);
 
-    assert!(switch("off", "start_t3_thread").contains("now off"));
-    assert!(switch("off", "start_t3_thread").contains("already off"));
-    assert!(switch("off", "list_mail").contains("now off"));
-    let without: Vec<_> = all.iter().filter(|name| *name != "start_t3_thread").cloned().collect();
+    assert!(switch("off", "kaylee_t3_start_thread").contains("now off"));
+    assert!(switch("off", "kaylee_t3_start_thread").contains("already off"));
+    assert!(switch("off", "kaylee_mail_list").contains("now off"));
+    let without: Vec<_> = all.iter().filter(|name| *name != "kaylee_t3_start_thread").cloned().collect();
     assert_eq!(kaylee.tools().await, without);
-    assert!(kaylee.call("start_t3_thread", start.clone()).await.unwrap_err().contains("switched this tool off"));
+    assert!(kaylee.call("kaylee_t3_start_thread", start.clone()).await.unwrap_err().contains("switched this tool off"));
     assert!(kaylee.t3_calls().is_empty());
-    kaylee.call("list_projects", json!({})).await.unwrap();
+    kaylee.call("kaylee_projects_list", json!({})).await.unwrap();
 
     // The mail-only server, in one long session.
     let config = MailConfig { port: 1, username: "owner".into(), password: "x".into(), certificate: "/nowhere".into() };
@@ -552,16 +552,16 @@ async fn a_tool_is_off_for_every_client_until_it_is_on_again() {
     tokio::spawn(async move { mail.serve(there).await.unwrap().waiting().await });
     let client = ().serve(here).await.unwrap();
     let names = async || client.list_all_tools().await.unwrap().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
-    assert_eq!(names().await, ["list_mailboxes", "read_mail", "search_mail"]);
-    let refused = client.call_tool(CallToolRequestParams::new("list_mail")).await.unwrap();
+    assert_eq!(names().await, ["kaylee_mail_list_mailboxes", "kaylee_mail_read", "kaylee_mail_search"]);
+    let refused = client.call_tool(CallToolRequestParams::new("kaylee_mail_list")).await.unwrap();
     assert!(serde_json::to_string(&refused).unwrap().contains("switched this tool off"));
-    assert!(switch("on", "list_mail").contains("now on"));
+    assert!(switch("on", "kaylee_mail_list").contains("now on"));
     assert_eq!(names().await.len(), 4);
 
-    assert!(switch("on", "start_t3_thread").contains("now on"));
-    assert!(switch("on", "start_t3_thread").contains("already on"));
+    assert!(switch("on", "kaylee_t3_start_thread").contains("now on"));
+    assert!(switch("on", "kaylee_t3_start_thread").contains("already on"));
     assert_eq!(kaylee.tools().await, all);
-    kaylee.call("start_t3_thread", start).await.unwrap();
+    kaylee.call("kaylee_t3_start_thread", start).await.unwrap();
 }
 
 #[tokio::test]
@@ -573,10 +573,10 @@ async fn a_list_of_switches_that_cannot_be_trusted_turns_everything_off() {
     let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     let all_off = async |what: &str| {
         assert!(kaylee.tools().await.is_empty(), "{what}");
-        let why = kaylee.call("list_projects", json!({})).await.unwrap_err();
+        let why = kaylee.call("kaylee_projects_list", json!({})).await.unwrap_err();
         assert!(why.contains("every tool is off"), "{what}: {why}");
         let before = fs::read(&file).ok();
-        assert!(!switch_tool(&kaylee.projects, "off", "read_mail").contains("now off"), "{what}");
+        assert!(!switch_tool(&kaylee.projects, "off", "kaylee_mail_read").contains("now off"), "{what}");
         assert_eq!(fs::read(&file).ok(), before, "{what}");
     };
 
@@ -585,13 +585,18 @@ async fn a_list_of_switches_that_cannot_be_trusted_turns_everything_off() {
     fs::write(&file, "# why\n\nsome_old_tool\n").unwrap();
     mode(&file, 0o644);
     assert_eq!(kaylee.tools().await, all);
-    assert!(switch_tool(&kaylee.projects, "off", "read_mail").contains("now off"));
-    assert!(switch_tool(&kaylee.projects, "on", "read_mail").contains("now on"));
+    assert!(switch_tool(&kaylee.projects, "off", "kaylee_mail_read").contains("now off"));
+    assert!(switch_tool(&kaylee.projects, "on", "kaylee_mail_read").contains("now on"));
     assert_eq!(fs::read_to_string(&file).unwrap(), "# why\n\nsome_old_tool\n");
 
-    for text in
-        ["read_mail, list_mail\n", "Read_Mail\n", " read_mail\n", "\x1c\n", "read_mail\rlist_mail\n", "read_mail\r"]
-    {
+    for text in [
+        "kaylee_mail_read, kaylee_mail_list\n",
+        "Kaylee_Mail_Read\n",
+        " kaylee_mail_read\n",
+        "\x1c\n",
+        "kaylee_mail_read\rkaylee_mail_list\n",
+        "kaylee_mail_read\r",
+    ] {
         fs::write(&file, text).unwrap();
         all_off(text).await;
     }
@@ -599,8 +604,8 @@ async fn a_list_of_switches_that_cannot_be_trusted_turns_everything_off() {
     all_off("not UTF-8").await;
     fs::write(&file, "# für später\r\nread_mail\r\n").unwrap();
     assert_eq!(kaylee.tools().await, all);
-    assert!(switch_tool(&kaylee.projects, "off", "read_mail").contains("already off"));
-    assert!(switch_tool(&kaylee.projects, "on", "read_mail").contains("now on"));
+    assert!(switch_tool(&kaylee.projects, "off", "kaylee_mail_read").contains("already off"));
+    assert!(switch_tool(&kaylee.projects, "on", "kaylee_mail_read").contains("now on"));
     assert_eq!(fs::read_to_string(&file).unwrap(), "# für später\n");
     mode(&file, 0o664);
     all_off("file others can write").await;
@@ -608,10 +613,10 @@ async fn a_list_of_switches_that_cannot_be_trusted_turns_everything_off() {
     assert!(kaylee.tools().await.is_empty());
     // The server would be somebody else than the owner of these.
     mode(&file, 0o600);
-    assert!(switch_tool(&kaylee.projects, "on", "read_mail").contains("server cannot read"));
+    assert!(switch_tool(&kaylee.projects, "on", "kaylee_mail_read").contains("server cannot read"));
     mode(&file, 0o644);
     mode(folder, 0o700);
-    assert!(switch_tool(&kaylee.projects, "off", "read_mail").contains("server cannot read"));
+    assert!(switch_tool(&kaylee.projects, "off", "kaylee_mail_read").contains("server cannot read"));
     mode(folder, 0o755);
 
     let moved = folder.join("moved");
@@ -662,11 +667,11 @@ fn only_root_can_change_something_with_the_script() {
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
     // Nothing is left behind where nothing was changed.
-    assert!(switch_tool(&projects, "on", "read_mail").contains("already on"));
-    for args in [&["tool", "off", "read_mail"][..], &["approve", "kaylee"]] {
+    assert!(switch_tool(&projects, "on", "kaylee_mail_read").contains("already on"));
+    for args in [&["tool", "off", "kaylee_mail_read"][..], &["approve", "kaylee"]] {
         assert!(command_line(&projects, 1000, args).contains("run it with sudo"), "{args:?}");
     }
-    for args in [&["tool"][..], &["tool", "read_mail"], &["tool", "maybe", "read_mail"], &["approve"]] {
+    for args in [&["tool"][..], &["tool", "kaylee_mail_read"], &["tool", "maybe", "kaylee_mail_read"], &["approve"]] {
         assert!(command_line(&projects, 0, args).starts_with("usage"), "{args:?}");
     }
     assert!(command_line(&projects, 0, &["serve"]).contains("only `approve` and `tool`"));
@@ -674,7 +679,7 @@ fn only_root_can_change_something_with_the_script() {
     assert!(!etc.exists());
 
     assert!(command_line(&projects, 0, &["approve", "kaylee"]).contains("Approved kaylee"));
-    assert!(switch_tool(&projects, "off", "read_mail").contains("now off"));
+    assert!(switch_tool(&projects, "off", "kaylee_mail_read").contains("now off"));
     // The server can read it, whatever root's umask is, and only root can take the lock.
     assert_eq!((mode(etc), mode(&etc.join("disabled-tools")), mode(&etc.join("lock"))), (0o755, 0o644, 0o600));
 }
@@ -685,7 +690,7 @@ fn other_programs_cannot_block_the_script() {
     let projects = fake_projects(temp.path(), &["kaylee"]);
     let etc = projects.list.parent().unwrap();
     let lock = etc.join("lock");
-    let switch = |switch: &str| switch_tool(&projects, switch, "read_mail");
+    let switch = |switch: &str| switch_tool(&projects, switch, "kaylee_mail_read");
 
     // Anyone can open these two, and so lock them.
     let open = [etc, &projects.list].map(|path| fs::File::open(path).unwrap());
@@ -709,6 +714,62 @@ fn other_programs_cannot_block_the_script() {
     assert!(Switches::beside(&projects).names().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn a_tool_that_was_off_by_its_old_name_stays_off() {
+    let kaylee = Kaylee::start(&[]).await;
+    let all = kaylee.tools().await;
+    let file = kaylee.projects.list.with_file_name("disabled-tools");
+    let write = |text: &str| {
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    let switch = |switch: &str, tool: &str| switch_tool(&kaylee.projects, switch, tool);
+
+    for (old, new) in RENAMED {
+        write(&format!("{old}\n"));
+        let without: Vec<_> = all.iter().filter(|name| *name != new).cloned().collect();
+        assert_eq!(kaylee.tools().await, without, "{old}");
+        assert!(Switches::beside(&kaylee.projects).read().check(new).is_err(), "{old}");
+    }
+
+    write("# why\nstart_t3_thread\nlist_projects\n");
+    let start = json!({ "project_name": "kaylee", "title": "t", "prompt": "p" });
+    let refused = kaylee.call("kaylee_t3_start_thread", start.clone()).await.unwrap_err();
+    assert!(refused.contains("switched this tool off"), "{refused}");
+    assert!(kaylee.t3_calls().is_empty());
+
+    // It is off already, and the script says so. Switching it on clears both names, and nothing else.
+    assert!(switch("off", "kaylee_t3_start_thread").contains("already off"));
+    write("# why\nstart_t3_thread\nlist_projects\nkaylee_t3_start_thread\n");
+    assert!(switch("on", "kaylee_t3_start_thread").contains("now on"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "# why\nlist_projects\n");
+    assert!(switch("on", "kaylee_projects_list").contains("now on"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "# why\n");
+    assert_eq!(kaylee.tools().await, all);
+    kaylee.call("kaylee_t3_start_thread", start).await.unwrap();
+}
+
+#[test]
+fn every_tool_is_named_by_the_rule() {
+    // The rule is in AGENTS.md. A new area is added here and there.
+    let rule = regex::Regex::new("^kaylee_(t3|aboard|projects|mail)_[a-z0-9]+(_[a-z0-9]+)*$").unwrap();
+    for tool in tools::all_tools() {
+        assert!(rule.is_match(&tool), "{tool} is not named kaylee_<area>_<action>");
+    }
+}
+
+#[test]
+fn the_script_and_the_server_know_the_same_old_names() {
+    let listed = run_script("print(' '.join(f'{old}={new}' for new, old in kaylee.OLD_NAMES.items()), end='')", &[]);
+    let mut listed: Vec<_> = listed.split(' ').map(str::to_owned).collect();
+    let mut renamed: Vec<_> = RENAMED.iter().map(|(old, new)| format!("{old}={new}")).collect();
+    listed.sort();
+    renamed.sort();
+    assert_eq!(listed, renamed);
+    let tools = tools::all_tools();
+    assert!(RENAMED.iter().all(|(old, new)| tools.iter().any(|tool| tool == new) && !tools.iter().any(|t| t == old)));
+}
+
 #[test]
 fn the_script_knows_exactly_the_tools_there_are() {
     let listed = run_script("print(' '.join(sorted(kaylee.TOOLS)), end='')", &[]);
@@ -716,7 +777,7 @@ fn the_script_knows_exactly_the_tools_there_are() {
 
     let temp = tempfile::tempdir().unwrap();
     let projects = fake_projects(temp.path(), &[]);
-    for name in ["read_mial", "READ_MAIL", "", "read_mail\n"] {
+    for name in ["kaylee_mail_raed", "KAYLEE_MAIL_READ", "read_mail", "", "kaylee_mail_read\n"] {
         assert!(switch_tool(&projects, "off", name).contains("there is no tool"), "{name:?}");
     }
     assert!(!projects.list.parent().unwrap().exists());
