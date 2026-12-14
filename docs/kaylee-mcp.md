@@ -40,14 +40,17 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 
 | Tool | Does |
 | - | - |
-| `start_t3_thread` | Starts an agent in an approved project, in a new worktree and a new branch from `main`; returns an id |
-| `list_t3_threads`, `get_t3_thread` | Status, whether it waits for an answer, and the latest reply |
-| `create_aboard_task` | Creates a task with a plan; `run=true` also lets Autopilot start it |
-| `run_aboard_task` | Lets Autopilot start a task that is in Planned |
-| `list_aboard_tasks`, `get_aboard_task` | Status, plan, pull request, how a run went |
-| `list_projects`, `request_project` | Approved and requested projects; leaves a request for the owner |
-| `list_mailboxes`, `list_mail`, `search_mail`, `read_mail` | Read-only mail, once it is set up |
+| `kaylee_t3_start_thread` | Starts an agent in an approved project, in a new worktree and a new branch from `main`; returns an id |
+| `kaylee_t3_list_threads`, `kaylee_t3_get_thread` | Status, whether it waits for an answer, and the latest reply |
+| `kaylee_aboard_create_task` | Creates a task with a plan; `run=true` also lets Autopilot start it |
+| `kaylee_aboard_run_task` | Lets Autopilot start a task that is in Planned |
+| `kaylee_aboard_list_tasks`, `kaylee_aboard_get_task` | Status, plan, pull request, how a run went |
+| `kaylee_projects_list`, `kaylee_projects_request` | Approved and requested projects; leaves a request for the owner |
+| `kaylee_mail_list_mailboxes`, `kaylee_mail_list`, `kaylee_mail_search`, `kaylee_mail_read` | Read-only mail, once it is set up |
 
+- **Names.** Every tool is called `kaylee_<area>_<action>`, in lowercase with underscores, so that it is clear whose it
+  is next to the tools of other connectors. The areas are `t3`, `aboard`, `projects` and `mail`. New tools follow
+  this too, and a test checks it.
 - **Long jobs.** Starting returns an id in seconds, and the work runs on in T3 or Aboard. A status
   tool reports on it later, from any chat.
 - **Auto-merge.** Kaylee always creates tasks with it off, refuses to run a task that has it on, and turns
@@ -62,22 +65,24 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 ### Switching a tool off
 
 ```sh
-sudo /usr/local/bin/kaylee tool off read_mail
-sudo /usr/local/bin/kaylee tool on read_mail
+sudo /usr/local/bin/kaylee tool off kaylee_mail_read
+sudo /usr/local/bin/kaylee tool on kaylee_mail_read
 ```
 
 - **At once, and for every client:** through Funnel, from the tailnet, and the mail-only server on the host. The tool is no
   longer listed, and calls to it are refused. Nothing needs a restart. A client may show its old list of tools for a
   while, but the calls are refused all the same.
 - **Not a way to stop work.** A call that is already running may finish, and agents that were started go on.
-- **It covers that one tool only.** `create_aboard_task` can also start an agent, with `run=true`, so to stop all starts, switch off
-  `start_t3_thread`, `create_aboard_task` and `run_aboard_task`. `search_mail` and `list_mail` show parts of mail without `read_mail`.
+- **It covers that one tool only.** `kaylee_aboard_create_task` can also start an agent, with `run=true`, so to stop all starts, switch off
+  `kaylee_t3_start_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. `kaylee_mail_search` and `kaylee_mail_list` show parts of mail without `kaylee_mail_read`.
 - **Separate from approvals.** Whether a client asks before it calls a tool stays in that client's settings. A tool
   that is switched on again is as it was.
 - **The file** is `/etc/kaylee/disabled-tools`, one name per line, with `#` before a comment, and belongs to root, like the approved list. No file means that
   every tool is on. If the file or its folder is a link, damaged, unreadable, or not safe from others than root, every tool
   is off and the answer says why. `kaylee check` shows that too. To correct a damaged
   file, use `/usr/bin/sudoedit /etc/kaylee/disabled-tools`. Names of tools that no longer exist do no harm.
+  A tool that was switched off by the name it had before it was [renamed](#after-the-tools-were-renamed) stays off, and
+  switching it on removes both names.
 - The script refuses names that Kaylee does not have, so a typo cannot look like success. It also refuses to change a
   file that the server could not use. `/etc/kaylee/lock` keeps two runs apart, and only root can open it.
 
@@ -159,10 +164,10 @@ it is. This comes from the source of Tailscale 1.106.4; check it again for other
 
 ## Projects
 
-The approved list is `/etc/kaylee/projects`, one `name /folder` per line, and belongs to root. `start_t3_thread`
+The approved list is `/etc/kaylee/projects`, one `name /folder` per line, and belongs to root. `kaylee_t3_start_thread`
 needs a project with a branch called `main`; there is no setting for another name.
 
-1. `request_project` takes the name of a Git project in `~/Projects` and saves a request in
+1. `kaylee_projects_request` takes the name of a Git project in `~/Projects` and saves a request in
    `/var/lib/kaylee/requests`. That is all a remote caller can do.
 2. `kaylee projects` on the host shows what is approved and requested.
 3. `sudo /usr/local/bin/kaylee approve NAME` shows the real folder and asks you to type the name.
@@ -229,8 +234,8 @@ Nothing in Kaylee can prevent that, so treat being able to start an agent as ful
 
 ### Who is asked before an agent starts
 
-- **The server does not decide this.** It does not mark the three start tools (`start_t3_thread`, `create_aboard_task`,
-  `run_aboard_task`) with `anthropic/requiresUserInteraction`, and only labels them as possibly destructive, which is
+- **The server does not decide this.** It does not mark the three start tools (`kaylee_t3_start_thread`, `kaylee_aboard_create_task`,
+  `kaylee_aboard_run_task`) with `anthropic/requiresUserInteraction`, and only labels them as possibly destructive, which is
   a hint. Approval is left to the settings for each tool in
   each client, so that it is easy to change later.
 - **In Claude Duet**, set the three start tools to "Always ask" in the connector's settings.
@@ -330,7 +335,7 @@ Names in the dashboard may differ a little.
 3. **[sudo]** `sudo /usr/bin/install -m 755 /dev/stdin /usr/local/bin/kaylee-server < target/release/kaylee`
 4. **[sudo]** `sudo /usr/bin/install -m 755 /dev/stdin /usr/local/bin/kaylee < kaylee`
 5. Read what was installed, before running it as root for the first time: `/usr/bin/less /usr/local/bin/kaylee`. It is about
-   220 lines. `ls -l /usr/local/bin/kaylee` should show a plain file that belongs to root, `-rwxr-xr-x`.
+   240 lines. `ls -l /usr/local/bin/kaylee` should show a plain file that belongs to root, `-rwxr-xr-x`.
 6. **[sudo]** `sudo /usr/bin/install -d -m 755 /var/lib/kaylee`
 7. **[sudo]** `sudo /usr/bin/install -d -o "$USER" -m 700 /var/lib/kaylee/requests`
 8. **[sudo]** For each project that agents may start in: `sudo /usr/local/bin/kaylee approve NAME ~/Projects/NAME`
@@ -370,7 +375,7 @@ To take it offline: **[sudo]** `sudo /usr/bin/tailscale funnel --https=443 off`
    [ignores `icons` in the server's own details](https://github.com/anthropics/claude-ai-mcp/issues/152). Anthropic documents those only for
    [MCP Apps](https://claude.com/docs/connectors/building/mcp-apps/design-guidelines#declare-an-app-icon-for-claude), which Kaylee has none of, and they have
    [broken connections](https://github.com/anthropics/claude-ai-mcp/issues/474). Do not loosen the address check for an icon.
-2. On the connector's Permissions tab, set `start_t3_thread`, `create_aboard_task` and `run_aboard_task`
+2. On the connector's Permissions tab, set `kaylee_t3_start_thread`, `kaylee_aboard_create_task` and `kaylee_aboard_run_task`
    to "Always ask". Never choose "Always allow" for these. The four mail tools only read, so they can be allowed.
 3. Ask for the projects and for the threads of one. Then try a harmless start, also by voice, if you use that:
    custom connectors and approvals in voice mode are not documented.
@@ -445,7 +450,7 @@ own entry in WorkOS.
    every mode. Add this to `~/.claude/settings.json`, or use `deny` instead of `ask` to block starts.
 
    ```json
-   {"permissions": {"ask": ["mcp__kaylee__start_t3_thread", "mcp__kaylee__create_aboard_task", "mcp__kaylee__run_aboard_task"]}}
+   {"permissions": {"ask": ["mcp__kaylee__kaylee_t3_start_thread", "mcp__kaylee__kaylee_aboard_create_task", "mcp__kaylee__kaylee_aboard_run_task"]}}
    ```
 
 3. `claude mcp login kaylee`, and sign in. Over SSH use `ssh -t` and add `--no-browser`: open the link it
@@ -458,6 +463,23 @@ from step E, through Anthropic. A server added as above takes its place.
 
 The server runs the installed program, not this folder. After a change: steps B2 and B3, then
 `systemctl --user restart kaylee-mcp`. If `mcp/kaylee/kaylee` changed, also B4 and B5.
+
+#### After the tools were renamed
+
+All tools got new names that start with `kaylee_`: `start_t3_thread` became `kaylee_t3_start_thread`, for example. The old names
+can no longer be called. When you update from a version with the old names:
+
+1. First pause the scheduled tasks in Claude that use the connector, such as mail triage. Where Claude Code has rules for the
+   old names (step G2), add the new names. Rules go by name, so the old ones no longer ask or block.
+2. Install the server and the script together: steps B2 to B5, then the restart. With only one of them new, a switch can
+   look off in the script and be on in the server. Also end open `claude-mail.sh` sessions, as each runs its own server.
+3. Reconnect the connector in Claude, and **set the three start tools to "Always ask" again** (step E2). That setting goes by
+   name too, and Kaylee cannot carry it over. Do this before you use the connector.
+4. Check again that the scheduled tasks do not have the start tools (step E5), and only then let them run.
+
+Tools that were switched off with `kaylee tool off` stay off. `kaylee check` lists them by their new names. If you
+go back to the older version, it does not know the new names: install its script, switch those tools off again with it, and
+only then install and restart its server.
 
 ## Not tested
 

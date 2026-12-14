@@ -20,6 +20,9 @@ Repo for the always-on Claude Code ("Kaylee") setup on this machine.
   Before a commit there: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test`. It faces the internet and starts agents, so keep it small, and never add a
   tool that approves projects, switches tools on or off, turns on auto-merge or changes mail.
+  Name every tool `kaylee_<area>_<action>`, in lowercase with underscores. The areas are `t3`, `aboard`, `projects` and
+  `mail`; add a new one here, in the docs and in the test that checks the names. A renamed tool also goes into
+  `RENAMED` in `switches.rs` and `OLD_NAMES` in the script, so that one the owner switched off stays off.
   If mail is set up, signed-in remote callers can read it. `mcp/kaylee/kaylee` is the only code there that runs as root:
   keep it a short script that the owner can read, and never run the compiled server as root.
 - If installed, these do run from this folder: `deploy/systemd/kaylee-mcp.service`, `deploy/bin/unlock-mail.sh`,
