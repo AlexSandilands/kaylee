@@ -613,7 +613,7 @@ async fn a_list_of_switches_that_cannot_be_trusted_turns_everything_off() {
     }
     fs::write(&file, b"# f\xfcr\n").unwrap();
     all_off("not UTF-8").await;
-    fs::write(&file, "# für später\r\nread_mail\r\n").unwrap();
+    fs::write(&file, "# für später\r\nkaylee_mail_read\r\n").unwrap();
     assert_eq!(kaylee.tools().await, all);
     assert!(switch_tool(&kaylee.projects, "off", "kaylee_mail_read").contains("already off"));
     assert!(switch_tool(&kaylee.projects, "on", "kaylee_mail_read").contains("now on"));
