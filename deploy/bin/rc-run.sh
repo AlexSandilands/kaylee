@@ -27,7 +27,7 @@
 # Files: <log dir>/rc-<instance>.log       this supervisor's log
 #        <log dir>/rc-<instance>.pane.log  raw pane output (claude's own output), via tmux pipe-pane
 #        <run dir>/claude-rc-<instance>.pid  "<pid> <starttime>" of the running claude (see rc-reap.sh)
-#        <run dir>/claude-rc-<instance>.version  the version of Kaylee this run started with
+#        <run dir>/claude-rc-<instance>.version  "<version> <pid>": the version of Kaylee this run started with
 #
 # rc-panelog.sh and the file `version` are looked up next to this script.
 set -uo pipefail
@@ -47,6 +47,7 @@ PIDFILE="$RUN_DIR/claude-rc-$INSTANCE.pid"
 VERSION_FILE="$RUN_DIR/claude-rc-$INSTANCE.version"
 # Read now: an upgrade may replace it while this runs.
 VERSION="$(cat "$HERE/version" 2>/dev/null || echo dev)"
+child_id="" # what this run wrote to PIDFILE
 
 mkdir -p "$LOG_DIR" "$RUN_DIR"
 
@@ -56,7 +57,16 @@ log() {
     printf '%s\n' "$line" | tee -a "$LOG" >&2
 }
 
-die() { log "FATAL: $*"; rm -f "$PIDFILE" "$VERSION_FILE"; exit 1; }
+# drop <file> <content>: remove it, if this run wrote it. After a quick restart the next run may have replaced it
+# already, while this one is still stopping.
+drop() {
+    local now=""
+    { read -r now <"$1"; } 2>/dev/null || true
+    if [[ -n "$2" && "$now" == "$2" ]]; then rm -f "$1"; fi
+}
+drop_files() { drop "$PIDFILE" "$child_id"; drop "$VERSION_FILE" "$VERSION $$"; }
+
+die() { log "FATAL: $*"; drop_files; exit 1; }
 
 # --- signals: stop the child and exit cleanly ---------------------------------
 child=""
@@ -94,7 +104,7 @@ on_signal() {
             kill -KILL "$child" 2>/dev/null
         fi
     fi
-    rm -f "$PIDFILE" "$VERSION_FILE"
+    drop_files
     exit 0
 }
 trap 'on_signal HUP' HUP
@@ -189,8 +199,7 @@ while true; do
     nap "$auth_delay"
 done
 
-# Only now: the supervisor of a run that was just stopped may still be removing its own.
-printf '%s\n' "$VERSION" >"$VERSION_FILE"
+printf '%s %s\n' "$VERSION" "$$" >"$VERSION_FILE"
 log "starting supervisor: kaylee=$VERSION folder=$RC_FOLDER name=\"$RC_NAME\" flags=${RC_FLAGS[*]:-} claude=$(command -v claude) ($(claude --version 2>/dev/null | head -1))"
 
 # --- supervise ----------------------------------------------------------------
@@ -226,7 +235,8 @@ while true; do
     env --default-signal=INT,QUIT,TTIN,TTOU \
         claude remote-control --name "$RC_NAME" "${RC_FLAGS[@]}" <&3 3<&- &
     child=$!
-    printf '%s %s\n' "$child" "$(starttime "$child")" >"$PIDFILE"
+    child_id="$child $(starttime "$child")"
+    printf '%s\n' "$child_id" >"$PIDFILE"
     rc=0
     while true; do
         wait "$child"
@@ -234,7 +244,7 @@ while true; do
         alive "$child" || break
     done
     child=""
-    rm -f "$PIDFILE"
+    drop "$PIDFILE" "$child_id"
     ran=$((SECONDS - started))
     if ((ran >= MIN_UPTIME)); then
         failures=0

@@ -63,10 +63,13 @@ is_enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }
 
 # running_version <unit>: what the service recorded at its start, or nothing.
 running_version() {
+    local file version=""
     case "$1" in
-        kaylee-mcp.service) cat "$RUN/kaylee-mcp/version" 2>/dev/null || true ;;
-        claude-rc@*) cat "$RUN/claude-rc-$(instance_of "$1").version" 2>/dev/null || true ;;
+        claude-rc@*) file="$RUN/claude-rc-$(instance_of "$1").version" ;;
+        *) file="$RUN/kaylee-mcp/version" ;;
     esac
+    { read -r version _ <"$file"; } 2>/dev/null || true
+    echo "$version"
 }
 
 instance_of() { local name="${1#claude-rc@}"; echo "${name%.service}"; }

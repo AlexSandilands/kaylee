@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of `kaylee setup`, `status`, `restart` and `remove`, with fakes for everything outside.
+"""Tests of `kaylee setup`, `status`, `restart`, `remove` and the Remote Control supervisor, with fakes for
+everything outside.
 
     python3 deploy/test/test_setup.py
 
@@ -15,6 +16,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -414,6 +416,58 @@ class Setup(unittest.TestCase):
         shared = {str(path.relative_to(self.temp / "usr/share/kaylee")) for path in self.temp.glob("usr/share/kaylee/**/*.*")}
         used = set(re.findall(r"\$SHARE/([\w./-]+\w)", (self.lib / "setup.sh").read_text()))
         self.assertEqual(used, shared)
+
+
+class Supervisor(unittest.TestCase):
+    """rc-run.sh, which keeps Claude running, with a fake Claude that only waits."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = pathlib.Path(temp.name)
+        (self.home / ".config/kaylee/rc").mkdir(parents=True)
+        (self.home / ".config/kaylee/rc/test.env").write_text('RC_FOLDER="$HOME"\n')
+        fake = self.home / ".local/bin/claude"
+        fake.parent.mkdir(parents=True)
+        fake.write_text(f"#!/bin/sh\ncase $1 in auth) echo '{SIGNED_IN}' ;; --version) echo 2.1.400 ;; *) exec sleep 60 ;; esac\n")
+        fake.chmod(0o755)
+        self.files = [self.home / "run" / f"claude-rc-test.{kind}" for kind in ("pid", "version")]
+
+    def start(self):
+        process = subprocess.Popen(
+            [REPO / "deploy/bin/rc-run.sh", "test"],
+            env={
+                "PATH": f"{self.home}/.local/bin:/usr/bin:/bin",
+                "HOME": str(self.home),
+                "XDG_RUNTIME_DIR": str(self.home / "run"),
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(process.kill)
+        for _ in range(100):
+            if all(file.exists() and file.read_text() for file in self.files):
+                return process
+            time.sleep(0.1)
+        self.fail("it did not start")
+
+    def test_it_keeps_its_files_and_logs_outside_the_repo(self):
+        process = self.start()
+        self.assertEqual(self.files[1].read_text(), f"dev {process.pid}\n")
+        process.terminate()
+        self.assertEqual(process.wait(20), 0)
+        self.assertEqual([file for file in self.files if file.exists()], [])
+        self.assertIn("received SIGTERM", (self.home / ".local/state/kaylee/rc-test.log").read_text())
+
+    def test_stopping_leaves_the_files_of_the_next_run(self):
+        """After a quick restart, the next run has written its own before this one is done."""
+        process = self.start()
+        for file in self.files:
+            file.write_text("1 2\n")
+        process.terminate()
+        self.assertEqual(process.wait(20), 0)
+        self.assertEqual([file.read_text() for file in self.files], ["1 2\n", "1 2\n"])
 
 
 class AsRoot(unittest.TestCase):
