@@ -26,15 +26,6 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 
 **A started agent has a shell, as your user.** Read [Security and risks](security.md) before you set it up.
 
-## The pages
+## Where to read on
 
-| Page | What is in it |
-| - | - |
-| [Tools](tools.md) | Every tool, which threads and machines they reach, the hourly limits, the log, switching a tool off |
-| [Security and risks](security.md) | The sign-in, being on the internet, the risks, who is asked before an agent starts, mail next to agents |
-| [Projects](projects.md) | Approving the projects that agents may start in |
-| [T3](t3.md) | The monthly sign-in, and what a thread may do |
-| [Other machines](other-machines.md) | Starting agents on machines that T3 on the host is linked to |
-| [Mail](mail.md) | Reading Proton mail, read-only |
-| [Setup](setup.md) | Steps A to G, and what to do after an update |
-| [Architecture](architecture.md) | How the code is laid out, for changing it |
+The pages about the server are listed in the [index](README.md#the-mcp-server), from tools to setup.

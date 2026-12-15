@@ -45,8 +45,7 @@ The fourth builds the package in a clean container and installs it there.
 
 - **A new job goes in the `needs` of `check`**, or nothing requires it.
 - **No path filters.** A required check that never reports blocks the pull request.
-- **`main` takes only pull requests**, merged by squash or rebase once `check` has passed. The rules, and how the owner
-  turns them on: [releases.md](releases.md#branch-rules-and-dependabot).
+- **Branch rules** for `main`, and how the owner turns them on: [releases.md](releases.md#branch-rules-and-dependabot).
 
 ## What the tests do not cover
 

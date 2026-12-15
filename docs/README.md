@@ -2,7 +2,7 @@
 
 The first two groups are for people who install and use Kaylee, and the root [README.md](../README.md) links to them.
 The last is for people and agents who change this repo; its rules for agents are in [AGENTS.md](../AGENTS.md). The
-package installs all of these in `/usr/share/doc/kaylee/`.
+package installs all of these in `/usr/share/doc/kaylee/docs/`.
 
 ## Index
 

@@ -8,7 +8,7 @@ Rust, and a short Python script that is all that runs as root.
 
 ```
 /usr/bin/kaylee (mcp/kaylee/kaylee, Python)
-  ├─ as root: approve, approve-machine, tool        writes /etc/kaylee/*, nothing else
+  ├─ as root: approve, approve-machine, tool        writes /etc/kaylee/*, and removes the request it approved
   └─ as you:  everything else, passed on to
        ├─ /usr/lib/kaylee/*.sh (deploy/bin)         setup, status, restart, remove, Remote Control, mail
        └─ /usr/lib/kaylee/kaylee-server (mcp/kaylee/src)
@@ -49,14 +49,15 @@ Rust, and a short Python script that is all that runs as root.
 
 Each rule keeps a security property in one place, where a reviewer can see it.
 
-- **`tools/` is thin.** A tool checks its arguments, takes from the hourly limit and calls one area module: `t3`,
-  `aboard`, `projects` or `mail`. What it does lives there. A new tool goes in the file for its area, named
-  `kaylee_<area>_<action>`; a new area gets its own file here, its own module beside `t3/`, and its name in the test in
-  `tests/tool_names.rs`, in [AGENTS.md](../AGENTS.md) and in [tools.md](tools.md).
-- **Only `t3/client.rs` talks to T3**, and only to the tools in its `Tool` list. The arguments are built in the other
-  files of `t3/`, never from what a caller sent as is. Every call goes through a `Site`, so it reaches the machine meant.
+- **`tools/` is thin.** A tool checks its arguments, takes from the hourly limit if it starts or messages something, and
+  calls the area modules: `t3`, `aboard`, `projects` or `mail`. What it does lives there. A new tool goes in the file for its area, named
+  by the rule in [AGENTS.md](../AGENTS.md#conventions); a new area gets its own file here and its own module beside `t3/`.
+- **Only `t3/client.rs` calls T3's tools**, and only those in its `Tool` list; `t3/login.rs` only does the sign-in. The
+  arguments are built in the other files of `t3/`, never from what a caller sent as is. Every call about a thread or a
+  project goes through a `Site`, so it reaches the machine meant.
 - **Only `t3/open.rs` finds a single thread**, and only one that `t3/areas.rs` lets Kaylee see.
-- **Only `projects/` reads the approved lists**, at fixed paths. No setting or environment variable moves them.
+- **Only `projects/` reads the approved lists**, and `switches.rs` the switched-off tools beside them, at fixed paths.
+  No setting or environment variable moves them.
 - **Only the root script writes them.** The server never writes in `/etc/kaylee`, and refuses to run as root.
 - **Only `mail/imap.rs` talks to the mail app**, and opens mailboxes read-only.
 - **Refusals are sentences for the caller**: `crate::refuse` and `crate::Result` from `error.rs`. They say what happened

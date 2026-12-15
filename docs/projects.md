@@ -21,4 +21,4 @@ fixed in the programs. No setting moves them.
 root stays small enough to read. It comes with the signed package, which GitHub builds, not your own machine:
 [what you trust](releases.md#what-you-trust). The server refuses to run as root, and so does everything else in Kaylee.
 
-**This protects the list, and nothing more.** See the first risk below.
+**This protects the list, and nothing more.** See the first risk in [Security and risks](security.md#risks).

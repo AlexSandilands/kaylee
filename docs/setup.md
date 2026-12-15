@@ -170,7 +170,8 @@ from step E, through Anthropic. A server added as above takes its place.
 
 ## Updating
 
-Updates come with `sudo pacman -Syu`. They restart nothing, so afterwards: `kaylee restart mcp`. [Installing](install.md#update-go-back-remove) covers going back a version and removing it.
+[Installing](install.md#update-go-back-remove) covers updating, going back a version and removing. An update from one of
+the versions below needs more.
 
 ### After the T3 tools moved to T3's MCP server
 

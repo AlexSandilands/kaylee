@@ -25,12 +25,12 @@ Control only.
 - **Remote Control as a service.** `claude remote-control` runs under systemd in tmux, comes back after a crash or a
   reboot, and backs off when something is wrong. [More](docs/remote-control.md)
 - **T3 threads and Aboard tasks from Claude.** An MCP server lets Claude start, message, stop and check agents in the
-  projects you approved, on this machine and on [other machines](docs/other-machines.md) that T3 is linked to.
-  [The tools](docs/tools.md)
-- **Your mail, read-only.** Optionally, Claude can list, search and read your Proton mail, with hidden text taken out.
-  [More](docs/mail.md)
-- **Only you get in.** The server is on the internet through Tailscale Funnel, takes only Claude's addresses and your
-  tailnet, and only your WorkOS sign-in. [Security and risks](docs/security.md)
+  projects you approved, on this machine and on [other machines](docs/other-machines.md) that T3 is linked to and you
+  approved. [The tools](docs/tools.md)
+- **Your mail, read-only.** Optionally, Claude can list, search and read your Proton mail, with the common kinds of
+  hidden text taken out. [More](docs/mail.md)
+- **Only your sign-in gets in.** The server is on the internet through Tailscale Funnel, lets only Claude's addresses
+  and your tailnet reach the sign-in, and accepts only your WorkOS user. [Security and risks](docs/security.md)
 - **Root runs one short script.** Approving projects and machines, and switching tools off, need `sudo` on the machine.
   Nothing a caller can do changes them. [What you trust](docs/releases.md#what-you-trust)
 - **Signed packages.** GitHub builds and signs every release; updates come with `pacman -Syu` and restart nothing.
