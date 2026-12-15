@@ -37,19 +37,19 @@ Rust, and a short Python script that is all that runs as root.
 | `main.rs`, `cli.rs`, `error.rs` | The commands of the server: `serve`, `mail`, `check`, `projects`, `t3-login`, `version`; the refusal that every tool can answer with |
 | `config.rs` | Settings, see [example.env](../mcp/kaylee/example.env) |
 | `http.rs`, `auth.rs` | The public side: origin and token checks, limits, sign-in metadata |
-| `tools/`, `limit.rs` | Every tool Claude can see, one file per area, and the log; the start limit |
+| `tools/`, `limit.rs` | Every tool Claude can see, one file per area, and the log; the hourly limits |
 | `projects/` | The approved projects and machines, and requests |
 | `switches.rs` | The tools that are switched off |
 | `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
 | `aboard.rs` | Aboard |
-| `mail/` | `mod.rs` lists, searches and reads; `imap.rs` talks to the app; `text.rs` and `html.rs` clean messages |
+| `mail/` | `mod.rs` lists, searches and reads; `change.rs` marks, labels and moves; `imap.rs` talks to the app; `text.rs` and `html.rs` clean messages |
 | `tests/`, `t3/tests/`, `mail/tests.rs` | The server over HTTP, the T3 tools with a fake T3, and mail against a fake app |
 
 ## Boundaries
 
 Each rule keeps a security property in one place, where a reviewer can see it.
 
-- **`tools/` is thin.** A tool checks its arguments, takes from the hourly limit if it starts or messages something, and
+- **`tools/` is thin.** A tool checks its arguments, takes from the hourly limit if it starts, messages or changes something, and
   calls the area modules: `t3`, `aboard`, `projects` or `mail`. What it does lives there. A new tool goes in the file for its area, named
   by the rule in [AGENTS.md](../AGENTS.md#conventions); a new area gets its own file here and its own module beside `t3/`.
 - **Only `t3/client.rs` calls T3's tools**, and only those in its `Tool` list; `t3/login.rs` only does the sign-in. The
@@ -59,7 +59,8 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 - **Only `projects/` reads the approved lists**, and `switches.rs` the switched-off tools beside them, at fixed paths.
   No setting or environment variable moves them.
 - **Only the root script writes them.** The server never writes in `/etc/kaylee`, and refuses to run as root.
-- **Only `mail/imap.rs` talks to the mail app**, and opens mailboxes read-only.
+- **Only `mail/imap.rs` talks to the mail app**, and opens mailboxes read-only, except in `Changing`. That checks
+  where each message may go, and has no command that deletes mail or puts it in Trash, Spam, Drafts or Sent.
 - **Refusals are sentences for the caller**: `crate::refuse` and `crate::Result` from `error.rs`. They say what happened
   and who can change it. Do not pass on raw errors from T3, Aboard or IMAP without saying what they mean.
 - **Settings come from `config.rs`** only. A new one goes there, in `example.env`, and on the page that uses it.

@@ -16,7 +16,7 @@ usage() {
     cat >&2 <<EOF
 usage: kaylee setup rc [INSTANCE]   Remote Control: Claude Code sessions you start from Claude (default: kaylee)
        kaylee setup mcp             Kaylee's MCP server: lets Claude start and check threads and tasks
-       kaylee setup mail            read-only mail for that server, from Proton Mail Bridge
+       kaylee setup mail            mail for that server, from Proton Mail Bridge
 EOF
     exit 2
 }

@@ -1,9 +1,29 @@
 //! Approved projects in a temporary folder, and the root script, `mcp/kaylee/kaylee`, run on it as Python code with
 //! the test's own user in the place of root.
 
-use std::{fs, os::unix::fs::MetadataExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::Path,
+    process::Command,
+};
 
 use crate::projects::Projects;
+
+/// Mail settings with files of the test's own, so that the server offers the mail tools. Calls that reach mail fail.
+pub fn mail_settings(folder: &Path) -> Vec<(&'static str, String)> {
+    let file = |name: &str| {
+        let path = folder.join(name);
+        fs::write(&path, "x").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path.display().to_string()
+    };
+    vec![
+        ("KAYLEE_MAIL_USERNAME", "owner".into()),
+        ("KAYLEE_MAIL_PASSWORD_FILE", file("password")),
+        ("KAYLEE_MAIL_CERT_FILE", file("cert.pem")),
+    ]
+}
 
 /// Projects in a temporary folder, with the test's own user in the place of root.
 pub fn fake_projects(root: &Path, approved: &[&str]) -> Projects {

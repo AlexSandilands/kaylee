@@ -1,8 +1,14 @@
-//! Reads from the local IMAP server of Proton Mail Bridge.
+//! Talks to the local IMAP server of Proton Mail Bridge.
 //!
 //! Reading never changes the mailbox: mailboxes are opened with EXAMINE and bodies are fetched
 //! with BODY.PEEK, and either of those alone keeps messages from being marked as read. Each call
 //! makes its own connection, because the app is local and may restart at any time.
+//!
+//! Only `Changing` opens a mailbox with SELECT, and each of its methods checks where messages go. It
+//! sets the read and star flags, moves mail between the inbox, Archive and the owner's folders, and
+//! adds or removes the owner's labels. Nothing here may delete mail, or put it in Trash, Spam, Drafts or
+//! Sent: there is no plain EXPUNGE, and the only UID EXPUNGE is inside a label, where Proton's app takes
+//! the label off and keeps the message.
 
 use std::{collections::HashMap, io::ErrorKind, net::Ipv4Addr, sync::Arc};
 
@@ -65,16 +71,26 @@ pub struct Mailbox {
 
 pub async fn mailboxes(config: &MailConfig) -> Result<Vec<String>> {
     let mut session = connect(config).await?;
-    let names: Vec<_> = session.list(Some(""), Some("*")).await.map_err(lost)?.try_collect().await.map_err(lost)?;
+    let names = list(&mut session).await?;
     let _ = session.logout().await;
-    let usable = names.iter().filter(|name| !name.attributes().contains(&NameAttribute::NoSelect));
-    Ok(usable.map(|name| utf7_imap::decode_utf7_imap(name.name().to_owned())).collect())
+    Ok(names.into_iter().filter(|(_, selectable)| *selectable).map(|(name, _)| name.name).collect())
+}
+
+/// Every mailbox, and whether it can be opened.
+async fn list(session: &mut Connection) -> Result<Vec<(Listed, bool)>> {
+    let names: Vec<_> = session.list(Some(""), Some("*")).await.map_err(lost)?.try_collect().await.map_err(lost)?;
+    Ok(names
+        .iter()
+        .map(|name| {
+            let decoded = utf7_imap::decode_utf7_imap(name.name().to_owned());
+            let kind = kind(&decoded, name.attributes());
+            (Listed { name: decoded, kind }, !name.attributes().contains(&NameAttribute::NoSelect))
+        })
+        .collect())
 }
 
 pub async fn open(config: &MailConfig, name: &str) -> Result<Mailbox> {
-    if name.is_empty() || name.len() > 500 || name.chars().any(char::is_control) {
-        return refuse("that is not a valid mailbox name");
-    }
+    check_name(name)?;
     let mut session = connect(config).await?;
     match session.examine(utf7_imap::encode_utf7_imap(name.to_owned())).await {
         Ok(mailbox) => Ok(Mailbox { name: name.into(), validity: mailbox.uid_validity.unwrap_or_default(), session }),
@@ -140,6 +156,230 @@ impl Mailbox {
         }
         Ok(found)
     }
+}
+
+/// What a mailbox is to Proton's mail app, which decides what may change there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Inbox,
+    Archive,
+    /// One of the owner's folders, named Folders/….
+    Folder,
+    /// One of the owner's labels, named Labels/…. A message can have many.
+    Label,
+    /// Trash, Spam, Drafts, Sent, All Mail, Starred, and anything unknown. Kaylee changes no place there.
+    Other,
+}
+
+impl Kind {
+    /// The places a message is in one of at a time. Kaylee moves mail only between these.
+    pub fn is_folder(self) -> bool {
+        matches!(self, Kind::Inbox | Kind::Archive | Kind::Folder)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub name: String,
+    pub kind: Kind,
+}
+
+/// By what the app marks a mailbox as, before its name, so that a folder named like Trash is still Trash.
+fn kind(name: &str, attributes: &[NameAttribute]) -> Kind {
+    use NameAttribute::*;
+    let special =
+        |attribute: &NameAttribute| matches!(attribute, NoSelect | All | Drafts | Flagged | Junk | Sent | Trash);
+    if attributes.iter().any(special) {
+        Kind::Other
+    } else if name == "INBOX" {
+        Kind::Inbox
+    } else if attributes.contains(&Archive) {
+        Kind::Archive
+    } else if name.starts_with("Folders/") {
+        Kind::Folder
+    } else if name.starts_with("Labels/") {
+        Kind::Label
+    } else {
+        Kind::Other
+    }
+}
+
+/// The flags that Kaylee sets: read, and starred.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Seen,
+    Flagged,
+}
+
+/// A mailbox opened with SELECT, so that its messages can change.
+pub struct Changing {
+    pub name: String,
+    pub kind: Kind,
+    /// Changes when the server renumbers its messages.
+    pub validity: u32,
+    mailboxes: Vec<Listed>,
+    can_move: bool,
+    can_expunge_one: bool,
+    session: Connection,
+}
+
+pub async fn open_for_changes(config: &MailConfig, name: &str) -> Result<Changing> {
+    check_name(name)?;
+    let mut session = connect(config).await?;
+    let capabilities = session.capabilities().await.map_err(lost)?;
+    let (can_move, can_expunge_one) = (capabilities.has_str("MOVE"), capabilities.has_str("UIDPLUS"));
+    let mailboxes: Vec<_> = list(&mut session).await?.into_iter().filter(|(_, open)| *open).map(|(l, _)| l).collect();
+    let Some(kind) = mailboxes.iter().find(|listed| listed.name == name).map(|listed| listed.kind) else {
+        return refuse("no such mailbox; use kaylee_mail_list_mailboxes to see the names");
+    };
+    match session.select(utf7_imap::encode_utf7_imap(name.to_owned())).await {
+        Ok(mailbox) => Ok(Changing {
+            name: name.into(),
+            kind,
+            validity: mailbox.uid_validity.unwrap_or_default(),
+            mailboxes,
+            can_move,
+            can_expunge_one,
+            session,
+        }),
+        Err(Error::No(_)) => refuse("no such mailbox; use kaylee_mail_list_mailboxes to see the names"),
+        Err(error) => Err(lost(error)),
+    }
+}
+
+impl Changing {
+    /// The messages of `uids` that are still here, each with whether it is read and whether it is starred.
+    pub async fn flags(&mut self, uids: &[u32]) -> Result<HashMap<u32, (bool, bool)>> {
+        let set = uid_set(uids);
+        let answers = self.session.uid_fetch(set, "(FLAGS)").await.map_err(lost)?;
+        let items: Vec<_> = answers.try_collect().await.map_err(lost)?;
+        Ok(items
+            .iter()
+            .filter_map(|item| {
+                let has = |wanted: Flag| item.flags().any(|flag| flag == wanted);
+                Some((item.uid?, (has(Flag::Seen), has(Flag::Flagged))))
+            })
+            .collect())
+    }
+
+    pub async fn set(&mut self, uids: &[u32], flag: Mark, on: bool) -> Result<()> {
+        let name = match flag {
+            Mark::Seen => "\\Seen",
+            Mark::Flagged => "\\Flagged",
+        };
+        let sign = if on { '+' } else { '-' };
+        self.store(uids, &format!("{sign}FLAGS.SILENT ({name})")).await
+    }
+
+    /// The first mailbox of this kind, such as the Archive.
+    pub fn find(&self, kind: Kind) -> Option<String> {
+        self.mailboxes.iter().find(|listed| listed.kind == kind).map(|listed| listed.name.clone())
+    }
+
+    /// Only from one folder to another, and only with MOVE, which the app does in one step. Moving with COPY,
+    /// a delete mark and EXPUNGE could delete mail if it broke off half way, so that is never done.
+    pub fn may_move_to(&self, target: &str) -> Result<()> {
+        if !self.kind.is_folder() {
+            return refuse(
+                "only mail in INBOX, Archive or one of the owner's folders (Folders/…) can be moved; list or \
+                 search that mailbox for the message, and use the id from there",
+            );
+        }
+        if !self.is(target, Kind::is_folder) {
+            return refuse(
+                "mail can only be moved to INBOX, Archive or one of the owner's existing folders (Folders/…); \
+                 never to Trash, Spam, Drafts, Sent, All Mail, Starred or a label, and Kaylee cannot make folders",
+            );
+        }
+        if target == self.name {
+            return refuse("those messages are in that mailbox already");
+        }
+        if !self.can_move {
+            return refuse("Proton's mail app does not offer MOVE here, so Kaylee does not move mail");
+        }
+        Ok(())
+    }
+
+    pub async fn move_to(&mut self, uids: &[u32], target: &str) -> Result<()> {
+        self.may_move_to(target)?;
+        let target = utf7_imap::encode_utf7_imap(target.to_owned());
+        self.session.uid_mv(uid_set(uids), target).await.map_err(lost)
+    }
+
+    /// Copying into a label is how Proton's app adds the label. The message stays where it is.
+    pub fn may_add_label(&self, label: &str) -> Result<()> {
+        if !matches!(self.kind, Kind::Inbox | Kind::Archive | Kind::Folder | Kind::Label) {
+            return refuse(
+                "labels can only be added to mail in INBOX, Archive, a folder or a label; list or search one of \
+                 those for the message, and use the id from there",
+            );
+        }
+        if !self.is(label, |kind| kind == Kind::Label) {
+            return refuse("that is not one of the owner's labels (Labels/…); Kaylee cannot make labels");
+        }
+        if label == self.name {
+            return refuse("those messages have that label already");
+        }
+        Ok(())
+    }
+
+    pub async fn add_label(&mut self, uids: &[u32], label: &str) -> Result<()> {
+        self.may_add_label(label)?;
+        let label = utf7_imap::encode_utf7_imap(label.to_owned());
+        self.session.uid_copy(uid_set(uids), label).await.map_err(lost)
+    }
+
+    pub fn may_remove_label(&self) -> Result<()> {
+        if self.kind != Kind::Label {
+            return refuse(
+                "to take a label off, use ids listed from that label: kaylee_mail_list with mailbox Labels/…",
+            );
+        }
+        if !self.can_expunge_one {
+            return refuse("Proton's mail app does not offer UIDPLUS here, so Kaylee does not take labels off");
+        }
+        Ok(())
+    }
+
+    /// Inside a label, expunging a message takes only the label off: it stays in its folder, and does not go to
+    /// Trash. That was checked against Proton's app. Only the given messages are expunged, never others that
+    /// another client marked for deletion. If the call is cut off between the two steps, the delete mark stays on
+    /// the label's copy only, so a later expunge there, by any client, also only takes the label off.
+    pub async fn remove_label(&mut self, uids: &[u32]) -> Result<()> {
+        self.may_remove_label()?;
+        self.store(uids, "+FLAGS.SILENT (\\Deleted)").await?;
+        if let Err(error) = self.session.run_command_and_check_ok(format!("UID EXPUNGE {}", uid_set(uids))).await {
+            // Take the mark off again, so that the label stays as it was.
+            let _ = self.store(uids, "-FLAGS.SILENT (\\Deleted)").await;
+            return Err(lost(error));
+        }
+        Ok(())
+    }
+
+    pub async fn done(mut self) {
+        let _ = self.session.logout().await;
+    }
+
+    fn is(&self, name: &str, wanted: impl Fn(Kind) -> bool) -> bool {
+        self.mailboxes.iter().any(|listed| listed.name == name && wanted(listed.kind))
+    }
+
+    /// The library's own `uid_store` and `uid_expunge` end quietly when the app answers NO, so these commands
+    /// are sent as they are, and only the app's OK counts as done.
+    async fn store(&mut self, uids: &[u32], change: &str) -> Result<()> {
+        self.session.run_command_and_check_ok(format!("UID STORE {} {change}", uid_set(uids))).await.map_err(lost)
+    }
+}
+
+fn uid_set(uids: &[u32]) -> String {
+    uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.len() > 500 || name.chars().any(char::is_control) {
+        return refuse("that is not a valid mailbox name");
+    }
+    Ok(())
 }
 
 pub fn query(criteria: &Criteria) -> Result<String> {

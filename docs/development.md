@@ -61,6 +61,9 @@ systemd, `sudo` and Proton's mail app. Check each in your own setup with the [se
 - `kaylee claude-mail` was checked with a fake server and a throwaway Claude Code folder with a made-up sign-in and a
   fake Claude API: only the mail server's tools were left, they worked, and the hooks and plugin set up there did not
   run. It was not signed in to a real Claude account.
+- The [mail change tools](mail.md#changing-mail) were tested against a fake app. Against the real one (Proton Mail
+  Bridge, December 2026), the IMAP commands they send were tried by hand on a test message: adding and taking off a
+  label, moving to Archive and back, and the read and star flags. The tools themselves have not run against it yet.
 - [Step E6](setup.md#e-claude) comes from the documentation only.
 - `kaylee setup` was checked with fakes for what it calls, and Remote Control's part also with real systemd in a
   container. `kaylee setup mail` has not run against the real Proton app yet.

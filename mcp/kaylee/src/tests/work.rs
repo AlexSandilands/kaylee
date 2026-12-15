@@ -40,14 +40,19 @@ fn the_limits_are_settings_with_defaults() {
         .collect();
         Config::load(|name| env.get(name).map(|value| value.to_string())).map(|config| config.limits)
     };
-    let defaults = Limits { starts: 30, messages: 60, new_tasks: 30 };
-    let names = ["KAYLEE_STARTS_PER_HOUR", "KAYLEE_MESSAGES_PER_HOUR", "KAYLEE_NEW_TASKS_PER_HOUR"];
+    let defaults = Limits { starts: 30, messages: 60, new_tasks: 30, mail_changes: 200 };
+    let names = [
+        "KAYLEE_STARTS_PER_HOUR",
+        "KAYLEE_MESSAGES_PER_HOUR",
+        "KAYLEE_NEW_TASKS_PER_HOUR",
+        "KAYLEE_MAIL_CHANGES_PER_HOUR",
+    ];
 
     assert_eq!(load(&[]).ok().unwrap(), defaults);
     // An empty one is as good as none.
     assert_eq!(load(&names.map(|name| (name, " "))).ok().unwrap(), defaults);
-    let changed = load(&[(names[0], "5"), (names[1], " 200 "), (names[2], "0")]);
-    assert_eq!(changed.ok().unwrap(), Limits { starts: 5, messages: 200, new_tasks: 0 });
+    let changed = load(&[(names[0], "5"), (names[1], " 200 "), (names[2], "0"), (names[3], "7")]);
+    assert_eq!(changed.ok().unwrap(), Limits { starts: 5, messages: 200, new_tasks: 0, mail_changes: 7 });
     for name in names {
         for bad in ["ten", "-1", "1.5", "99999999999999999999"] {
             let Err(Refusal(why)) = load(&[(name, bad)]) else { panic!("{name}={bad} was taken") };

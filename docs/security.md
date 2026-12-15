@@ -85,7 +85,8 @@ Nothing in Kaylee can prevent that, so treat being able to start an agent as ful
 | Risk | What limits it | What remains |
 | - | - | - |
 | Instructions hidden in mail, a thread or a task make Claude start or message an agent, or leak something | Acting tools are marked destructive. Claude is told not to act on such text | No guarantee. The real barrier is approving each start by hand, which a session without approvals does not have, see below |
-| Mail contains sign-in codes and password reset links | Read-only | Whoever can use the connector can read them |
+| Mail contains sign-in codes and password reset links | No tool sends, deletes or forwards mail | Whoever can use the connector can read them |
+| A hostile email gets Claude to archive, move or mark read other mail, such as a security alert or a sign-in warning, so that you miss it | The mail change tools are marked destructive, can only move between INBOX, Archive and your folders, and never delete. Claude is told to change mail only when you ask. `KAYLEE_MAIL_CHANGES_PER_HOUR` | No guarantee. Keep them on "Always ask", see below. What was hidden is still in Archive, a folder, or All Mail |
 | Your Claude account or WorkOS sign-in is taken over | Turn on two-factor for both | Full use of the tools |
 | You approve a sign-in that someone else started | Claude's sign-in page names the application | Only approve right after clicking Connect in Claude |
 | A stolen token | It lasts five minutes | Renewal has [no end date](https://workos.com/docs/authkit/mcp#token-and-authorization-lifetimes), until revoked |
@@ -123,16 +124,17 @@ Where to set this:
 
 ### Mail and agents share one connector
 
-Anyone can send you mail, and Claude may read it with the acting tools at hand. So a hostile email
-could try to get Claude to start an agent. In a chat with "Always ask", you still see the
+Anyone can send you mail, and Claude may read it with the acting tools and the mail change tools at hand. So a hostile
+email could try to get Claude to start an agent, or to archive, move or mark read other mail, such as a security alert,
+so that you never see it. In a chat with "Always ask", you still see the
 request to start. In an unattended triage run nobody is there to say no. Hidden text is removed and
 Claude is told only to report, but neither can be relied on. What to do:
 
-- **Keep the acting tools on "Always ask" in Claude Duet.** Claude then [asks every time, in every
+- **Keep the acting tools and the eight [mail change tools](mail.md#changing-mail) on "Always ask" in Claude Duet.** Claude then [asks every time, in every
   mode](https://claude.com/docs/cowork/safety), but one "Always allow", in a chat or on the phone,
   overrides that. Do not use Research with this connector: it [does not fully support that
   setting](https://claude.com/docs/cowork/safety).
-- **Leave the acting tools out of unattended triage.** A scheduled task made from a chat [does not get the tools that
+- **Leave the acting tools and the mail change tools out of unattended triage.** A scheduled task made from a chat [does not get the tools that
   were turned off in that chat](https://claude.com/docs/cowork/scheduled-tasks). With "Always ask" alone,
   a run may wait for an answer or go on without the tool. Never choose "Allow for all scheduled runs" for them.
 - **Give triage no other way out either**, such as web access or connectors that send or publish.
@@ -140,7 +142,8 @@ Claude is told only to report, but neither can be relied on. What to do:
 - **Do not triage with Claude Code's cloud scheduled tasks** (formerly routines). They include [all
   connectors by default](https://code.claude.com/docs/en/routines#connectors), and a classifier
   instead of you decides most approvals.
-- **For mail in Claude Code on the host, use `kaylee claude-mail`** ([step F](setup.md#f-mail)). It has the mail tools and no acting tools.
+- **For mail in Claude Code on the host, use `kaylee claude-mail`** ([step F](setup.md#f-mail)). It has the four mail
+  tools that read, and no acting tools or tools that change mail.
 
 Not confirmed: whether "Always ask" also holds in voice mode and in Claude Code, and whether
 turning tools off for one scheduled task still works after it is edited. Try it with a harmless start ([steps E3 and E5](setup.md#e-claude)).

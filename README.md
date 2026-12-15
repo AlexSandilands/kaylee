@@ -27,8 +27,8 @@ Control only.
 - **T3 threads and Aboard tasks from Claude.** An MCP server lets Claude start, message, stop and check agents in the
   projects you approved, on this machine and on [other machines](docs/other-machines.md) that T3 is linked to and you
   approved. [The tools](docs/tools.md)
-- **Your mail, read-only.** Optionally, Claude can list, search and read your Proton mail, with the common kinds of
-  hidden text taken out. [More](docs/mail.md)
+- **Your mail.** Optionally, Claude can list, search and read your Proton mail, with the common kinds of hidden text
+  taken out, and mark, star, label and archive it. Nothing can send, delete or trash mail. [More](docs/mail.md)
 - **Only your sign-in gets in.** The server is on the internet through Tailscale Funnel, lets only Claude's addresses
   and your tailnet reach the sign-in, and accepts only your WorkOS user. [Security and risks](docs/security.md)
 - **Root runs one short script.** Approving projects and machines, and switching tools off, need `sudo` on the machine.

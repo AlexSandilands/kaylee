@@ -1,6 +1,8 @@
-//! Read-only mail: what the mail tools do. `imap` talks to Proton's mail app, `text` turns
-//! messages into plain text, and `html` finds the visible text of an HTML message.
+//! Mail: what the mail tools do. This file lists, searches and reads, which never changes mail; `change`
+//! marks, stars, labels and moves messages. `imap` talks to Proton's mail app, `text` turns messages into
+//! plain text, and `html` finds the visible text of an HTML message.
 
+mod change;
 mod html;
 mod imap;
 #[cfg(test)]
@@ -19,6 +21,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
+pub use self::change::{Change, Changed};
 use self::{
     imap::{Criteria, Mailbox, Raw},
     text::{Attachment, Letter},
@@ -240,16 +243,12 @@ impl Mail {
         if !(1..=MAX_BODY).contains(&max_chars) {
             return refuse(format!("max_chars must be between 1 and {MAX_BODY}"));
         }
-        let parts =
-            ID.captures(id).and_then(|parts| Some((parts[1].parse::<u32>().ok()?, parts[2].parse().ok()?, parts)));
-        let Some((validity, uid, parts)) = parts else {
-            return refuse("that is not a message id; use one from kaylee_mail_list or kaylee_mail_search");
-        };
-        let mailbox = &parts[3];
+        let Id { validity, uid, mailbox } = Id::parse(id)?;
+        let mailbox = &mailbox;
         in_time(async {
             let mut view = imap::open(&self.config, mailbox).await?;
             if view.validity != validity {
-                return refuse("Proton's mail app has renumbered this mailbox, so old ids are dead; search again");
+                return refuse(RENUMBERED);
             }
             let Some(raw) = view.messages(&[uid], READ_BYTES).await?.pop() else {
                 return refuse("that message is no longer in this mailbox; search again");
@@ -338,14 +337,38 @@ impl Mail {
     }
 }
 
+/// A message id as the tools give it out: `validity.uid:mailbox`.
+#[derive(PartialEq)]
+struct Id {
+    validity: u32,
+    uid: u32,
+    mailbox: String,
+}
+
+const RENUMBERED: &str = "Proton's mail app has renumbered this mailbox, so old ids are dead; search again";
+
+impl Id {
+    fn parse(id: &str) -> Result<Id> {
+        let parts = ID.captures(id).and_then(|parts| {
+            Some(Id { validity: parts[1].parse().ok()?, uid: parts[2].parse().ok()?, mailbox: parts[3].into() })
+        });
+        parts.ok_or_else(|| {
+            Refusal("that is not a message id; use one from kaylee_mail_list or kaylee_mail_search".into())
+        })
+    }
+}
+
 fn with_letter(raw: Raw) -> (Raw, Letter) {
     let letter = text::read(&raw.data);
     (raw, letter)
 }
 
 async fn in_time<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-    let late = || Refusal("Proton's mail app took too long to answer; try a narrower date range".into());
-    tokio::time::timeout(TIMEOUT, work).await.map_err(|_| late())?
+    in_time_or(work, "Proton's mail app took too long to answer; try a narrower date range").await
+}
+
+async fn in_time_or<T>(work: impl Future<Output = Result<T>>, late: &str) -> Result<T> {
+    tokio::time::timeout(TIMEOUT, work).await.map_err(|_| Refusal(late.into()))?
 }
 
 fn limit(given: Option<usize>) -> Result<usize> {
