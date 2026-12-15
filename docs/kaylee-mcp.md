@@ -27,16 +27,16 @@ Your browser ──▶ WorkOS AuthKit, which issues              ├─▶ Aboar
 | File in `mcp/kaylee/src` | Job |
 | - | - |
 | [`kaylee`](../mcp/kaylee/kaylee), one folder up | `sudo /usr/bin/kaylee approve`, `… approve-machine` and `… tool`: the only code that runs as root. Passes other commands on |
-| `main.rs` | The other commands of the server: `serve`, `mail`, `check`, `projects`, `t3-login`, `version` |
+| `main.rs`, `cli.rs`, `error.rs` | The other commands of the server: `serve`, `mail`, `check`, `projects`, `t3-login`, `version`; the refusal that every tool can answer with |
 | `config.rs` | Settings, see [example.env](../mcp/kaylee/example.env) |
 | `http.rs`, `auth.rs` | The public side: origin and token checks, limits, sign-in metadata |
-| `tools.rs` | Every tool Claude can see, the start limit, the log |
-| `projects.rs` | The approved projects and machines, and requests |
+| `tools/`, `limit.rs` | Every tool Claude can see, one file per area, and the log; the start limit |
+| `projects/` | The approved projects and machines, and requests |
 | `switches.rs` | The tools that are switched off |
-| `t3/` | `mod.rs` has the thread tools, and decides which threads Kaylee may see; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
+| `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
 | `aboard.rs` | Aboard |
-| `mail/` | `mod.rs` lists, searches and reads; `imap.rs` talks to the app; `text.rs` cleans messages |
-| `tests.rs`, `t3/tests.rs`, `mail/tests.rs` | The server over HTTP, the T3 tools with a fake T3, and mail against a fake app |
+| `mail/` | `mod.rs` lists, searches and reads; `imap.rs` talks to the app; `text.rs` and `html.rs` clean messages |
+| `tests/`, `t3/tests/`, `mail/tests.rs` | The server over HTTP, the T3 tools with a fake T3, and mail against a fake app |
 
 ## Tools
 
@@ -397,7 +397,7 @@ Where to set this:
 | - | - |
 | Claude Duet | The connector's Permissions tab (step E2) |
 | One machine with Claude Code | The optional rules in step E6, for the connector, or G2, for a server added by hand |
-| Everywhere at once | The marker on the acting tools in `mcp/kaylee/src/tools.rs`, then make a release. It also makes Claude's [scheduled tasks go on without them](https://claude.com/docs/cowork/scheduled-tasks#tools-a-task-can-use) |
+| Everywhere at once | The marker on the acting tools in `mcp/kaylee/src/tools/`, then make a release. It also makes Claude's [scheduled tasks go on without them](https://claude.com/docs/cowork/scheduled-tasks#tools-a-task-can-use) |
 
 ### Mail and agents share one connector
 
