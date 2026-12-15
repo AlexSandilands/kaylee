@@ -48,7 +48,7 @@ refuse_older_units() {
 }
 
 offer_linger() {
-    if [[ "$(loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo no)" == yes ]]; then
+    if [[ "$(linger)" == yes ]]; then
         echo "ok     your services run without you being logged in (linger is on)"
         return
     fi
@@ -296,25 +296,23 @@ setup_mcp() {
 
 # --- Mail -------------------------------------------------------------------------------------------------------
 
-DROPIN="$USER_UNITS/protonmail-bridge.service.d/10-only-when-unlocked.conf"
-
 mail_gpg() { GNUPGHOME="$MAIL/gnupg" gpg "$@"; }
 
 # Before the first start of Proton's mail app. Without this file it starts with a locked keyring, and then throws
 # away the accounts stored there.
 install_mail_guard() {
     local from="$SHARE/protonmail-bridge.conf"
-    if [[ -f "$DROPIN" && ! -L "$DROPIN" ]]; then
-        cmp -s "$from" "$DROPIN" || echo "note   $DROPIN differs from $from"
-        echo "kept   $DROPIN"
+    if [[ -f "$MAIL_GUARD" && ! -L "$MAIL_GUARD" ]]; then
+        cmp -s "$from" "$MAIL_GUARD" || echo "note   $MAIL_GUARD differs from $from"
+        echo "kept   $MAIL_GUARD"
         return
     fi
     # A link is from the time when Kaylee ran from its repo. A copy does not change with the repo.
-    mkdir -p "$(dirname "$DROPIN")"
-    rm -f "$DROPIN"
-    install -m 644 "$from" "$DROPIN"
+    mkdir -p "$(dirname "$MAIL_GUARD")"
+    rm -f "$MAIL_GUARD"
+    install -m 644 "$from" "$MAIL_GUARD"
     systemctl --user daemon-reload
-    echo "wrote  $DROPIN"
+    echo "wrote  $MAIL_GUARD"
 }
 
 make_mail_keyring() {
@@ -371,7 +369,7 @@ EOF
 
 add_mail_settings() {
     local lines
-    if grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV"; then
+    if mail_is_set_up; then
         echo "kept   the mail settings in $MCP_ENV"
         return
     fi
