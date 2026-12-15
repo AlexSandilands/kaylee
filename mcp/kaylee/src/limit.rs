@@ -25,7 +25,6 @@ impl Limit {
         Limit { per_hour, what, setting, used: Mutex::default() }
     }
 
-
     pub(crate) fn take(&self) -> Result<()> {
         self.take_at(Instant::now())
     }
@@ -65,5 +64,54 @@ impl Limit {
             // Nothing is counted and there is still no room: the limit is 0.
             None => format!("Kaylee's limit of {what} is 0 per hour ({setting}), so none are allowed"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::Limit;
+    use crate::Refusal;
+
+    #[test]
+    fn a_used_up_limit_says_when_it_frees_up() {
+        let limit = Limit::new(2, "messages", "KAYLEE_MESSAGES_PER_HOUR");
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let used_up = |wait: &str| {
+            format!(
+                "Kaylee's limit of 2 messages per hour (KAYLEE_MESSAGES_PER_HOUR) is used up; \
+                 the next one frees up in {wait}"
+            )
+        };
+        let refused = |seconds| {
+            let Err(Refusal(why)) = limit.check_at(after(seconds)) else { panic!("room after {seconds}s") };
+            why
+        };
+        limit.take_at(after(0)).ok().unwrap();
+        // Asking for room does not count.
+        limit.check_at(after(600)).ok().unwrap();
+        limit.take_at(after(600)).ok().unwrap();
+
+        // The oldest one counts for an hour. Part of a minute is a whole one.
+        for (seconds, wait) in [(600, "50 minutes"), (601, "50 minutes"), (3540, "1 minute"), (3599, "1 minute")] {
+            assert_eq!(refused(seconds), used_up(wait), "after {seconds}s");
+        }
+        assert!(limit.take_at(after(3599)).is_err());
+        // Now there is room for one, and then the second one is the oldest.
+        limit.take_at(after(3600)).ok().unwrap();
+        assert_eq!(refused(3600), used_up("10 minutes"));
+    }
+
+    #[test]
+    fn a_limit_of_0_allows_none() {
+        let limit = Limit::new(0, "agent starts", "KAYLEE_STARTS_PER_HOUR");
+        let why = "Kaylee's limit of agent starts is 0 per hour (KAYLEE_STARTS_PER_HOUR), so none are allowed";
+        let now = Instant::now();
+        for refused in [limit.check_at(now), limit.take_at(now)] {
+            let Err(Refusal(said)) = refused else { panic!("room for one") };
+            assert_eq!(said, why);
+        }
     }
 }

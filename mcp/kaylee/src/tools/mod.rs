@@ -25,13 +25,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Refusal, Result,
-    aboard::Aboard,
-    config::Limits,
-    limit::Limit,
-    mail::Mail,
-    projects::Projects,
-    switches::Switches,
+    Refusal, Result, aboard::Aboard, config::Limits, limit::Limit, mail::Mail, projects::Projects, switches::Switches,
     t3::T3,
 };
 
