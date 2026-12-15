@@ -1,6 +1,6 @@
 [Unit]
 Description=Claude Code Remote Control (%i) in tmux -L kaylee, session claude-rc-%i
-Documentation=file:///usr/share/doc/kaylee/README.md
+Documentation=file:///usr/share/doc/kaylee/docs/remote-control.md
 # Two layers of restart. rc-run.sh (in the tmux pane) relaunches claude
 # itself, backing off after short runs; it exits non-zero after 5 short runs in a row,
 # or at once when claude is definitely signed out. That ends the tmux session, which
@@ -15,7 +15,7 @@ StartLimitBurst=5
 Type=simple
 # Claude Code installs itself at ~/.local/bin/claude. This PATH is deliberately minimal;
 # extend it (or add SSH_AUTH_SOCK etc.) in ~/.config/kaylee/rc/<instance>.env or a unit
-# drop-in, see README.md.
+# drop-in, see docs/remote-control.md.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # Where rc-run.sh records claude's PID for rc-reap.sh, and its own version for `kaylee status`.
 Environment=RC_RUN_DIR=%t

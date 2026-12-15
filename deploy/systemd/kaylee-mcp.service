@@ -1,6 +1,6 @@
 [Unit]
 Description=Kaylee MCP server (127.0.0.1 only; Tailscale Funnel publishes it)
-Documentation=file:///usr/share/doc/kaylee/kaylee-mcp.md
+Documentation=file:///usr/share/doc/kaylee/docs/mcp.md
 # Nothing here waits for T3, Aboard or Proton's mail app: each tool call connects anew, so
 # they can start later or restart, and only their own tools fail meanwhile.
 StartLimitIntervalSec=300
