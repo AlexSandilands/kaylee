@@ -163,7 +163,7 @@ mail_status() {
 show_status() {
     local unit units linger
     echo "Kaylee $VERSION is installed."
-    linger="$(linger)"
+    linger="$(linger_state)"
     units="$(chosen_units "$@")"
     if [[ -z "$units" ]]; then
         echo "Nothing is set up yet: kaylee setup rc, kaylee setup mcp"

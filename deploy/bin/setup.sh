@@ -48,7 +48,7 @@ refuse_older_units() {
 }
 
 offer_linger() {
-    if [[ "$(linger)" == yes ]]; then
+    if [[ "$(linger_state)" == yes ]]; then
         echo "ok     your services run without you being logged in (linger is on)"
         return
     fi

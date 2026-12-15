@@ -65,8 +65,8 @@ older_units() {
 # Whether the MCP server's settings have mail in them.
 mail_is_set_up() { grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV" 2>/dev/null; }
 
-# linger: yes if the user's services run while they are logged out and start at boot; otherwise no, or unknown.
-linger() { loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo unknown; }
+# linger_state: yes if the user's services run while they are logged out and start at boot; otherwise no, or unknown.
+linger_state() { loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo unknown; }
 
 is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 is_enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }

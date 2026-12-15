@@ -89,8 +89,9 @@ RC_ALL = ["y", "y"]
 # The settings that `setup mcp` asks for first: the public address (taking the suggestion), the AuthKit domain and
 # the owner's id.
 MCP_SETTINGS = ["", "https://name.authkit.app", "user_01ABC"]
-# Then it asks, in order: the requests folder (as root), T3's service, linger (as root), the sign-in to T3, the start,
-# and Tailscale Funnel (as root). MCP_NO_FUNNEL says yes to all but the last; then the end of the input is a no.
+# Then it asks, in order: the requests folder (as root, two commands, so two answers), T3's service, linger (as root),
+# the sign-in to T3, the start, and Tailscale Funnel (as root). MCP_NO_FUNNEL says yes to all but the last; then the end
+# of the input is a no.
 MCP_NO_FUNNEL = [*MCP_SETTINGS, *["y"] * 6]
 MCP_ALL = [*MCP_SETTINGS, *["y"] * 7]
 # What `setup mail` asks, once the MCP server is set up: whether to open Proton's app, the password and user name
