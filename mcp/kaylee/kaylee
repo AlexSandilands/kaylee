@@ -204,7 +204,7 @@ def read_lines(path, entry, root):
 
 
 def write_lines(path, lines):
-    # Replaced in one step. Only root can write in this folder.
+    """Replaces the file in one step. Only root can write in this folder."""
     new = f"{path}.new"
     if os.path.lexists(new):
         os.unlink(new)
@@ -226,6 +226,7 @@ def only_root_writes(path, root, is_kind=stat.S_ISDIR, needs=0):
 
 
 def read_request(name, requests):
+    """The folder that the request for this project names."""
     try:
         if requests is None:
             raise FileNotFoundError

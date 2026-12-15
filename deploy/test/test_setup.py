@@ -83,10 +83,25 @@ esac
 """
 
 SIGNED_IN = '{"loggedIn": true, "authMethod": "claude.ai"}'
-MCP_ANSWERS = ["", "https://name.authkit.app", "user_01ABC"]
+
+# What `setup rc` asks, in order: whether to turn on linger (as root), and whether to start the service.
+RC_ALL = ["y", "y"]
+# The settings that `setup mcp` asks for first: the public address (taking the suggestion), the AuthKit domain and
+# the owner's id.
+MCP_SETTINGS = ["", "https://name.authkit.app", "user_01ABC"]
+# Then it asks, in order: the requests folder (as root, two commands, so two answers), T3's service, linger (as root),
+# the sign-in to T3, the start, and Tailscale Funnel (as root). MCP_NO_FUNNEL says yes to all but the last; then the end
+# of the input is a no.
+MCP_NO_FUNNEL = [*MCP_SETTINGS, *["y"] * 6]
+MCP_ALL = [*MCP_SETTINGS, *["y"] * 7]
+# What `setup mail` asks, once the MCP server is set up: whether to open Proton's app, the password and user name
+# from its `info`, and whether to add the settings.
+MAIL_ALL = ["y", "secret", "me@example.com", "y"]
 
 
-class Setup(unittest.TestCase):
+class ScriptTest(unittest.TestCase):
+    """The package's files in a temporary folder, with fakes first in PATH, and a way to run its scripts."""
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -101,7 +116,7 @@ class Setup(unittest.TestCase):
         fake = self.bin / "claude"
         fake.write_text(FAKE)
         fake.chmod(0o755)
-        for name in ("t3", "systemctl", "loginctl", "sudo", "tailscale", "gpg", "tmux", "pass", "protonmail-bridge-core"):
+        for name in "t3 systemctl loginctl sudo tailscale gpg tmux pass protonmail-bridge-core".split():
             (self.bin / name).symlink_to("claude")
         self.set("claude-version", "2.1.400")
         self.set("claude-auth", SIGNED_IN)
@@ -173,21 +188,29 @@ class Setup(unittest.TestCase):
         self.assertEqual(code == 0, works, f"`{command}` ended with {code}:\n{text}")
         return text
 
-    # --- Remote Control
+    def funnel_opened(self):
+        return any("tailscale funnel" in call for call in self.calls())
 
-    def test_rc_sets_everything_up(self):
-        output = self.run_script("setup rc", ["yes", "y"])
-        self.assertIn("sudo /usr/bin/loginctl enable-linger", output)
-        self.assertEqual(len(self.calls("sudo")), 1)
-        self.assertIn('RC_FOLDER="$HOME/kaylee"', (self.config / "rc/kaylee.env").read_text())
-        self.assertIn("send_message", (self.home / "kaylee/AGENTS.md").read_text())
-        self.assertEqual((self.home / "kaylee/CLAUDE.md").read_text(), "@AGENTS.md\n")
-        self.assertIn("systemctl --user start claude-rc@kaylee.service", self.calls())
-        self.assertIn("tmux -L kaylee attach -t '=claude-rc-kaylee'", output)
+    def mail_guard(self):
+        return self.home / ".config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf"
+
+    def unlocked_before_the_app(self, calls):
+        before = calls[: calls.index("protonmail-bridge-core --cli")]
+        return any(call.startswith("gpg ") and " --decrypt " in call for call in before)
+
+    def set_up(self):
+        """Remote Control and the MCP server, both running, and the calls so far forgotten."""
+        self.run_script("setup rc", RC_ALL)
+        self.run_script("setup mcp", MCP_NO_FUNNEL)
+        self.forget_calls()
+
+
+class EverySetup(ScriptTest):
+    """What holds for every part of `kaylee setup`."""
 
     def test_a_second_run_changes_nothing(self):
-        self.run_script("setup rc", ["y", "y"])
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        self.run_script("setup rc", RC_ALL)
+        self.run_script("setup mcp", MCP_NO_FUNNEL)
         before = self.files()
         self.forget_calls()
         # A "yes" to anything that it might still ask, so that a question would show.
@@ -199,14 +222,6 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.calls("sudo"), [])
         changing = re.compile(r"systemctl --user (enable|disable|start|restart|stop|daemon-reload)")
         self.assertEqual([call for call in self.calls() if changing.match(call)], [])
-
-    def test_no_skips_the_root_command_and_the_start(self):
-        for answer in ("n", "", "nope", "yesterday"):
-            output = self.run_script("setup rc", [answer, answer])
-            self.assertIn("Skipped", output)
-            self.assertIn("Not started", output)
-        self.assertEqual(self.calls("sudo"), [])
-        self.assertEqual(self.calls("systemctl --user start"), [])
 
     def test_without_a_terminal_nothing_runs_as_root(self):
         output = self.run_script("setup rc", terminal=False)
@@ -229,13 +244,76 @@ class Setup(unittest.TestCase):
         self.assertIn("https://mine.example/mcp", self.run_script("setup mcp", ["y"] * 5))
         self.assertEqual({path: path.read_text() for path in mine}, mine)
 
+    def test_an_older_unit_stops_the_setup(self):
+        units = self.home / ".config/systemd/user"
+        units.mkdir(parents=True)
+        # Links into a checkout, also ones that point nowhere any more.
+        for name in ("claude-rc@.service", "claude-rc@kaylee.service", "kaylee-mcp.service"):
+            (units / name).symlink_to(self.temp / "checkout" / name)
+        output = self.run_script("setup rc", ["y"] * 5, works=False)
+        self.assertIn("systemctl --user disable --now claude-rc@kaylee.service", output)
+        self.assertIn(f"rm -f {units}/claude-rc@.service {units}/claude-rc@kaylee.service\n", output)
+        self.assertIn(f"rm -f {units}/kaylee-mcp.service\n", self.run_script("setup mcp", ["y"] * 5, works=False))
+        self.assertFalse(self.config.exists())
+
+        self.config.mkdir()
+        (self.config / "kaylee.env").touch()
+        output = self.run_script("status", works=False)
+        self.assertIn(f"an older unit hides the packaged kaylee-mcp.service: {units}/kaylee-mcp.service", output)
+
+    def test_a_service_that_does_not_start_is_not_called_done(self):
+        for verb, wrong in (("enable", "starts at boot"), ("start", "started")):
+            self.set(f"{verb}-fails", "")
+            for command, answers in (("setup rc", []), ("setup mcp", MCP_SETTINGS)):
+                with self.subTest(verb=verb, command=command):
+                    (self.config / "kaylee.env").unlink(missing_ok=True)
+                    output = self.run_script(command, [*answers, *["y"] * 6], works=False)
+                    self.assertNotRegex(output, f"done   .*{wrong}")
+                    self.assertFalse(self.funnel_opened())
+            (self.fake / f"{verb}-fails").unlink()
+
+    def test_wrong_arguments(self):
+        wrong = ("setup", "setup all", "setup mcp x", "setup rc a b", "status x", "restart mcp x", "remove rc a b")
+        for command in wrong:
+            self.assertIn("usage", self.run_script(command, works=False), command)
+
+    def test_the_example_files_are_complete(self):
+        """Each file that setup copies is in the package, and the folder is not root's."""
+        shared = {
+            str(path.relative_to(self.temp / "usr/share/kaylee")) for path in self.temp.glob("usr/share/kaylee/**/*.*")
+        }
+        used = set(re.findall(r"\$SHARE/([\w./-]+\w)", (self.lib / "setup.sh").read_text()))
+        self.assertEqual(used, shared)
+
+
+class RemoteControlSetup(ScriptTest):
+    """`kaylee setup rc`."""
+
+    def test_rc_sets_everything_up(self):
+        output = self.run_script("setup rc", ["yes", "y"])
+        self.assertIn("sudo /usr/bin/loginctl enable-linger", output)
+        self.assertEqual(len(self.calls("sudo")), 1)
+        self.assertIn('RC_FOLDER="$HOME/kaylee"', (self.config / "rc/kaylee.env").read_text())
+        self.assertIn("send_message", (self.home / "kaylee/AGENTS.md").read_text())
+        self.assertEqual((self.home / "kaylee/CLAUDE.md").read_text(), "@AGENTS.md\n")
+        self.assertIn("systemctl --user start claude-rc@kaylee.service", self.calls())
+        self.assertIn("tmux -L kaylee attach -t '=claude-rc-kaylee'", output)
+
+    def test_no_skips_the_root_command_and_the_start(self):
+        for answer in ("n", "", "nope", "yesterday"):
+            output = self.run_script("setup rc", [answer, answer])
+            self.assertIn("Skipped", output)
+            self.assertIn("Not started", output)
+        self.assertEqual(self.calls("sudo"), [])
+        self.assertEqual(self.calls("systemctl --user start"), [])
+
     def test_another_folder_is_left_as_it_is(self):
         env = self.config / "rc/work.env"
         env.parent.mkdir(parents=True)
         env.write_text(f'RC_FOLDER="{self.temp}/work"\n')
         self.assertIn("does not exist", self.run_script("setup rc work", works=False))
         (self.temp / "work").mkdir()
-        self.run_script("setup rc work", ["y", "y"])
+        self.run_script("setup rc work", RC_ALL)
         self.assertEqual(list((self.temp / "work").iterdir()), [])
         self.assertFalse((self.home / "kaylee").exists())
         self.assertIn("systemctl --user start claude-rc@work.service", self.calls())
@@ -258,48 +336,12 @@ class Setup(unittest.TestCase):
         (self.bin / "fake").rename(self.bin / "claude")
         self.assertEqual(before.keys(), self.files().keys())
 
-    def test_an_older_unit_stops_the_setup(self):
-        units = self.home / ".config/systemd/user"
-        units.mkdir(parents=True)
-        # Links into a checkout, also ones that point nowhere any more.
-        for name in ("claude-rc@.service", "claude-rc@kaylee.service", "kaylee-mcp.service"):
-            (units / name).symlink_to(self.temp / "checkout" / name)
-        output = self.run_script("setup rc", ["y"] * 5, works=False)
-        self.assertIn("systemctl --user disable --now claude-rc@kaylee.service", output)
-        self.assertIn(f"rm -f {units}/claude-rc@.service {units}/claude-rc@kaylee.service\n", output)
-        self.assertIn(f"rm -f {units}/kaylee-mcp.service\n", self.run_script("setup mcp", ["y"] * 5, works=False))
-        self.assertFalse(self.config.exists())
 
-        self.config.mkdir()
-        (self.config / "kaylee.env").touch()
-        output = self.run_script("status", works=False)
-        self.assertIn(f"an older unit hides the packaged kaylee-mcp.service: {units}/kaylee-mcp.service", output)
-
-    def test_a_service_that_does_not_start_is_not_called_done(self):
-        for verb, wrong in (("enable", "starts at boot"), ("start", "started")):
-            self.set(f"{verb}-fails", "")
-            for command, answers in (("setup rc", []), ("setup mcp", MCP_ANSWERS)):
-                with self.subTest(verb=verb, command=command):
-                    (self.config / "kaylee.env").unlink(missing_ok=True)
-                    output = self.run_script(command, [*answers, *["y"] * 6], works=False)
-                    self.assertNotRegex(output, f"done   .*{wrong}")
-                    self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
-            (self.fake / f"{verb}-fails").unlink()
-
-    def test_a_server_that_stops_again_is_not_called_started(self):
-        """For systemd it is active for a moment, for example when something else has its port."""
-        self.set("never-listens", "")
-        # The second time it counts as running already.
-        for answers in ([*MCP_ANSWERS, *["y"] * 7], ["y"] * 7):
-            output = self.run_script("setup mcp", answers, works=False)
-            self.assertIn("did not start, or stopped again", output)
-            self.assertNotRegex(output, "done   started|is running")
-            self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
-
-    # --- The MCP server
+class McpSetup(ScriptTest):
+    """`kaylee setup mcp`."""
 
     def test_mcp_sets_everything_up(self):
-        answers = ["not an address", *MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"]
+        answers = ["not an address", *MCP_ALL]
         output = self.run_script("setup mcp", answers)
         self.assertIn("does not look right", output)
         settings = self.config / "kaylee.env"
@@ -322,34 +364,36 @@ class Setup(unittest.TestCase):
         self.assertIn("systemctl --user start kaylee-mcp.service", self.calls())
 
     def test_each_root_command_is_shown_exactly(self):
-        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"])
+        output = self.run_script("setup mcp", MCP_ALL)
         shown = re.findall(r"^    (sudo .*)$", output, re.M)
         self.assertEqual(shown, self.calls("sudo"))
 
     def test_mcp_goes_on_without_what_was_declined(self):
-        self.run_script("setup mcp", [*MCP_ANSWERS, "n", "n", "n", "n", "y", "n"])
+        # No to the requests folder (which skips its second command), T3's service, linger and the sign-in; yes to
+        # the start; no to Funnel.
+        self.run_script("setup mcp", [*MCP_SETTINGS, "n", "n", "n", "n", "y", "n"])
         self.assertEqual(self.calls("sudo"), [])
         self.assertNotIn("t3 service install", self.calls())
         self.assertIn("systemctl --user start kaylee-mcp.service", self.calls())
 
     def test_mcp_says_when_no_project_is_approved(self):
         hint = "No project is approved yet"
-        self.assertNotIn(hint, self.run_script("setup mcp", [*MCP_ANSWERS, *["y"] * 7]))
+        self.assertNotIn(hint, self.run_script("setup mcp", MCP_ALL))
         # An approved machine is not a project.
         self.set("no-projects", "")
         self.assertIn(hint, self.run_script("setup mcp", ["y"] * 7))
 
     def test_mcp_does_not_start_when_a_check_fails(self):
         self.set("check-fails", "")
-        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"], works=False)
+        output = self.run_script("setup mcp", MCP_ALL, works=False)
         self.assertIn("some checks failed", output)
         self.assertEqual(self.calls("systemctl --user start"), [])
-        self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
+        self.assertFalse(self.funnel_opened())
 
     def test_mcp_signs_in_to_t3_when_needed(self):
         done = self.fake / "t3-login"
         self.set("t3-refuses", "")
-        output = self.run_script("setup mcp", [*MCP_ANSWERS, *["y"] * 7], works=False)
+        output = self.run_script("setup mcp", MCP_ALL, works=False)
         self.assertIn("not signed in to T3", output)
         self.assertEqual(self.calls("systemctl --user start"), [])
         (self.fake / "t3-refuses").unlink()
@@ -367,17 +411,29 @@ class Setup(unittest.TestCase):
 
     def test_another_service_on_the_same_port_is_left_alone(self):
         self.set("serve", '{"Web": {"box.example.ts.net:443": {"Proxy": "http://127.0.0.1:3000"}}}')
-        output = self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y", "y"])
+        output = self.run_script("setup mcp", MCP_ALL)
         self.assertIn("already serves something else", output)
-        self.assertFalse(any("tailscale funnel" in call for call in self.calls()))
+        self.assertFalse(self.funnel_opened())
 
-    # --- Mail
+    def test_a_server_that_stops_again_is_not_called_started(self):
+        """For systemd it is active for a moment, for example when something else has its port."""
+        self.set("never-listens", "")
+        # The second time it counts as running already.
+        for answers in (MCP_ALL, ["y"] * 7):
+            output = self.run_script("setup mcp", answers, works=False)
+            self.assertIn("did not start, or stopped again", output)
+            self.assertNotRegex(output, "done   started|is running")
+            self.assertFalse(self.funnel_opened())
+
+
+class MailSetup(ScriptTest):
+    """`kaylee setup mail`."""
 
     def test_mail(self):
         self.assertIn("kaylee setup mcp", self.run_script("setup mail", works=False))
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", MCP_NO_FUNNEL)
         before = (self.config / "kaylee.env").read_text()
-        dropin = self.home / ".config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf"
+        dropin = self.mail_guard()
         dropin.parent.mkdir(parents=True)
         dropin.symlink_to(REPO / "deploy/systemd/protonmail-bridge.service.d/10-only-when-unlocked.conf")
 
@@ -401,15 +457,14 @@ class Setup(unittest.TestCase):
         output = self.run_script("setup mail", ["y"] * 5)
         self.assertNotIn("[y/N] ", output)
         ignored = str(self.home / ".local/share/kaylee-mail")
-        same = lambda all: {path: what for path, what in all.items() if not path.startswith(ignored)}
-        self.assertEqual(same(self.files()), same(files))
 
-    def unlocked_before_the_app(self, calls):
-        before = calls[: calls.index("protonmail-bridge-core --cli")]
-        return any(call.startswith("gpg ") and " --decrypt " in call for call in before)
+        def outside_the_keyring(found):
+            return {path: what for path, what in found.items() if not path.startswith(ignored)}
+
+        self.assertEqual(outside_the_keyring(self.files()), outside_the_keyring(files))
 
     def test_mail_asks_for_its_packages(self):
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", MCP_NO_FUNNEL)
         # The system's programs without these two, which may be installed here.
         programs = self.temp / "programs"
         programs.mkdir()
@@ -421,12 +476,12 @@ class Setup(unittest.TestCase):
         self.environment["PATH"] = f"{self.bin}:{programs}"
         self.run_script("setup mail", ["n"], works=False)
         self.assertEqual(self.calls("sudo /usr/bin/pacman"), [])
-        self.run_script("setup mail", ["y", "y", "secret", "me@example.com", "y"])
+        self.run_script("setup mail", ["y", *MAIL_ALL])  # first the yes to installing them
         self.assertEqual(len(self.calls("sudo /usr/bin/pacman")), 1)
         self.assertTrue((self.config / "mail-password").exists())
 
     def test_mail_never_opens_the_app_with_a_locked_keyring(self):
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
+        self.run_script("setup mcp", MCP_NO_FUNNEL)
         self.set("wrong-passphrase", "")
         output = self.run_script("setup mail", ["y"], works=False)
         self.assertIn("still locked", output)
@@ -434,28 +489,13 @@ class Setup(unittest.TestCase):
         # Going on later, maybe after a reboot: the keyring exists already, and is locked.
         (self.fake / "wrong-passphrase").unlink()
         self.forget_calls()
-        output = self.run_script("setup mail", ["y", "secret", "me@example.com", "y"])
+        output = self.run_script("setup mail", MAIL_ALL)
         self.assertIn("kept   the keyring", output)
         self.assertTrue(self.unlocked_before_the_app(self.calls()))
 
-    def test_status_reports_a_missing_mail_guard(self):
-        self.set_up()
-        self.run_script("setup mail", ["y", "secret", "me@example.com", "y"])
-        guard = self.home / ".config/systemd/user/protonmail-bridge.service.d/10-only-when-unlocked.conf"
-        copy = self.temp / "guard.conf"
-        guard.rename(copy)
-        self.assertIn("PROBLEM: " + str(guard), self.run_script("status mcp", works=False))
-        guard.symlink_to(copy)
-        self.assertIn("is a link", self.run_script("status mcp"))
-        copy.unlink()
-        self.assertIn("PROBLEM: " + str(guard), self.run_script("status mcp", works=False))
 
-    # --- status, restart and remove
-
-    def set_up(self):
-        self.run_script("setup rc", ["y", "y"])
-        self.run_script("setup mcp", [*MCP_ANSWERS, "y", "y", "y", "y", "y", "y"])
-        self.forget_calls()
+class Services(ScriptTest):
+    """`kaylee status`, `restart` and `remove`."""
 
     def test_status(self):
         self.assertIn("Nothing is set up yet", self.run_script("status"))
@@ -482,6 +522,18 @@ class Setup(unittest.TestCase):
             fake.chmod(0o755)
             output = self.run_script("status rc", works=works)
             self.assertIn("attach -t '=claude-rc-kaylee'" if not works else "claude:   Connected", output)
+
+    def test_status_reports_a_missing_mail_guard(self):
+        self.set_up()
+        self.run_script("setup mail", MAIL_ALL)
+        guard = self.mail_guard()
+        copy = self.temp / "guard.conf"
+        guard.rename(copy)
+        self.assertIn("PROBLEM: " + str(guard), self.run_script("status mcp", works=False))
+        guard.symlink_to(copy)
+        self.assertIn("is a link", self.run_script("status mcp"))
+        copy.unlink()
+        self.assertIn("PROBLEM: " + str(guard), self.run_script("status mcp", works=False))
 
     def test_restart(self):
         self.assertIn("nothing is set up", self.run_script("restart", works=False))
@@ -524,16 +576,6 @@ class Setup(unittest.TestCase):
         self.run_script("restart mcp")
         self.assertIn("systemctl --user restart kaylee-mcp.service", self.calls())
 
-    def test_wrong_arguments(self):
-        for command in ("setup", "setup all", "setup mcp x", "setup rc a b", "status x", "restart mcp x", "remove rc a b"):
-            self.assertIn("usage", self.run_script(command, works=False), command)
-
-    def test_the_example_files_are_complete(self):
-        """Each file that setup copies is in the package, and the folder is not root's."""
-        shared = {str(path.relative_to(self.temp / "usr/share/kaylee")) for path in self.temp.glob("usr/share/kaylee/**/*.*")}
-        used = set(re.findall(r"\$SHARE/([\w./-]+\w)", (self.lib / "setup.sh").read_text()))
-        self.assertEqual(used, shared)
-
 
 class Supervisor(unittest.TestCase):
     """rc-run.sh, which keeps Claude running, with a fake Claude that only waits."""
@@ -546,7 +588,9 @@ class Supervisor(unittest.TestCase):
         (self.home / ".config/kaylee/rc/test.env").write_text('RC_FOLDER="$HOME"\n')
         fake = self.home / ".local/bin/claude"
         fake.parent.mkdir(parents=True)
-        fake.write_text(f"#!/bin/sh\ncase $1 in auth) echo '{SIGNED_IN}' ;; --version) echo 2.1.400 ;; *) exec sleep 60 ;; esac\n")
+        fake.write_text(
+            f"#!/bin/sh\ncase $1 in auth) echo '{SIGNED_IN}' ;; --version) echo 2.1.400 ;; *) exec sleep 60 ;; esac\n"
+        )
         fake.chmod(0o755)
         self.files = [self.home / "run" / f"claude-rc-test.{kind}" for kind in ("pid", "version")]
 

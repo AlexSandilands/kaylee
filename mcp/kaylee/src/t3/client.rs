@@ -1,8 +1,8 @@
 //! Talks to T3 Code's MCP server on this machine, which passes calls on to the machines it is linked to.
 //!
 //! That server can change projects, settings and much else, and Kaylee's sign-in allows all of it. So
-//! only the tools named here can be called, and the arguments are built in this module's parent. Every call
-//! goes through a `Site`, so that none can end up on another machine than was meant.
+//! only the tools named here can be called, and the arguments are built in the other modules of `t3`. Every
+//! call goes through a `Site`, so that none can end up on another machine than was meant.
 
 use std::{
     error::Error,

@@ -1,6 +1,7 @@
 //! Read-only mail: what the mail tools do. `imap` talks to Proton's mail app, `text` turns
-//! messages into plain text.
+//! messages into plain text, and `html` finds the visible text of an HTML message.
 
+mod html;
 mod imap;
 #[cfg(test)]
 mod tests;

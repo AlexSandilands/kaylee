@@ -143,8 +143,7 @@ mcp_status() {
 }
 
 mail_status() {
-    local dropin="$USER_UNITS/protonmail-bridge.service.d/10-only-when-unlocked.conf"
-    if ! grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV" 2>/dev/null; then
+    if ! mail_is_set_up; then
         echo "   mail:     not set up"
         return
     fi
@@ -154,17 +153,17 @@ mail_status() {
         echo "   mail:     locked. To unlock it: kaylee unlock-mail"
     fi
     # First, as this is also true for a link to a file that is gone.
-    if [[ ! -e "$dropin" ]]; then
-        problems+=("$dropin is missing, or a link to nothing. Without it, Proton's mail app can start with a locked keyring and lose its accounts. Run \`kaylee setup mail\` before it starts again")
-    elif [[ -L "$dropin" ]]; then
-        notes+=("$dropin is a link; \`kaylee setup mail\` replaces it with a copy")
+    if [[ ! -e "$MAIL_GUARD" ]]; then
+        problems+=("$MAIL_GUARD is missing, or a link to nothing. Without it, Proton's mail app can start with a locked keyring and lose its accounts. Run \`kaylee setup mail\` before it starts again")
+    elif [[ -L "$MAIL_GUARD" ]]; then
+        notes+=("$MAIL_GUARD is a link; \`kaylee setup mail\` replaces it with a copy")
     fi
 }
 
 show_status() {
     local unit units linger
     echo "Kaylee $VERSION is installed."
-    linger="$(loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo unknown)"
+    linger="$(linger_state)"
     units="$(chosen_units "$@")"
     if [[ -z "$units" ]]; then
         echo "Nothing is set up yet: kaylee setup rc, kaylee setup mcp"

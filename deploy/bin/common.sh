@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared by setup.sh and service.sh. Not a command by itself.
+# Shared by setup.sh, service.sh and unlock-mail.sh. Not a command by itself.
 # shellcheck disable=SC2034 # what is unused here is used there
 
 LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +17,8 @@ STATE="${KAYLEE_TEST_STATE:-/var/lib/kaylee}"
 ME="$(id -un)"
 # The keyring of Proton's mail app.
 MAIL="$HOME/.local/share/kaylee-mail"
+# Keeps Proton's mail app from starting with a locked keyring, which would make it throw away its accounts.
+MAIL_GUARD="$USER_UNITS/protonmail-bridge.service.d/10-only-when-unlocked.conf"
 
 # fail <what went wrong> [more lines...]
 fail() { printf 'kaylee: '; printf '%s\n' "$@"; exit 1; } >&2
@@ -59,6 +61,12 @@ older_units() {
         if [[ -e "$USER_UNITS/$unit" || -L "$USER_UNITS/$unit" ]]; then echo "$USER_UNITS/$unit"; fi
     done
 }
+
+# Whether the MCP server's settings have mail in them.
+mail_is_set_up() { grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV" 2>/dev/null; }
+
+# linger_state: yes if the user's services run while they are logged out and start at boot; otherwise no, or unknown.
+linger_state() { loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo unknown; }
 
 is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 is_enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }
