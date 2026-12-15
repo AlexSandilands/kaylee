@@ -38,7 +38,7 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/i
   `/usr/lib/kaylee/version` and in the server. A build from a checkout calls itself `dev`.
 - **The pacman repo is a release too**, tagged `pacman`. It holds the newest package, the signed database, and
   `install-arch.sh`. It is marked as a pre-release, so that it never counts as the latest one.
-- **Going back** uses the package that is attached to each release, see the [README](../README.md#update-go-back-remove).
+- **Going back** uses the package that is attached to each release, see [Installing](install.md#update-go-back-remove).
 - **Updates restart nothing.** The package has no install script. pacman's own systemd hook reloads the units, and the
   running services go on until `kaylee restart` or a reboot. Remote Control and the server record the version they
   started with, so `kaylee status` can say which still run an older one.
@@ -108,7 +108,7 @@ If this one is lost or leaked, in this order:
    by hand. The ruleset stays too. Get the two changed files into `main`.
 2. Publish a new version. Only a release signs the package and the database with the new key, and puts the new
    `install-arch.sh` in the pacman repo. Until then, installing fails, and updates go on with the old key.
-3. On each machine: download `install-arch.sh` again and run it, as in the [README](../README.md#install). It trusts the new key
+3. On each machine: download `install-arch.sh` again and run it, as in [Installing](install.md#install). It trusts the new key
    and updates Kaylee.
 4. Then, on each machine: `sudo pacman-key --delete <old fingerprint>`. After a leak, do not put this off: until then the machine
    accepts anything that is signed with the old key. From then on, it refuses the packages of older releases, so there

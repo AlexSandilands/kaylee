@@ -1,6 +1,6 @@
 //! Kaylee's MCP server. The script `mcp/kaylee/kaylee` runs it, approves projects and switches tools off.
 //! The package installs the script as /usr/bin/kaylee and this server as /usr/lib/kaylee/kaylee-server.
-//! `docs/kaylee-mcp.md` in the repo explains the design and the setup.
+//! `docs/mcp.md` in the repo explains the design and the setup, and `docs/architecture.md` the code.
 
 mod aboard;
 mod auth;

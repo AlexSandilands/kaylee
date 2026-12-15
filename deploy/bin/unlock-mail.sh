@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unlock the keyring of Proton Mail Bridge, then start it. Run this after each reboot; see
-# /usr/share/doc/kaylee/kaylee-mcp.md. The app must never start with a locked keyring, because after a few tries it
+# /usr/share/doc/kaylee/docs/mail.md. The app must never start with a locked keyring, because after a few tries it
 # throws away the accounts stored in it.
 set -euo pipefail
 

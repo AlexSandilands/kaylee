@@ -10,7 +10,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 MIN_CLAUDE="2.1.302"
-DOCS=/usr/share/doc/kaylee/kaylee-mcp.md
+DOCS=/usr/share/doc/kaylee/docs/setup.md
 
 usage() {
     cat >&2 <<EOF

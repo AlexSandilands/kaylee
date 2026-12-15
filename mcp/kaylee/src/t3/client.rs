@@ -42,7 +42,7 @@ T3 on the host does not give its links to other machines. They may be switched o
 change that";
 const ENDED: &str = "T3 no longer accepts Kaylee's sign-in. The owner has to run `kaylee t3-login` on the host";
 
-/// Every T3 tool that Kaylee can call. `docs/kaylee-mcp.md` says what each one is for.
+/// Every T3 tool that Kaylee can call. `docs/t3.md` says why there are no others.
 #[derive(Clone, Copy)]
 pub enum Tool {
     Launch,

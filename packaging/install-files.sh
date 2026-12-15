@@ -30,6 +30,7 @@ put 644 deploy/share/work-folder/CLAUDE.md usr/share/kaylee/work-folder/CLAUDE.m
 put 644 deploy/systemd/protonmail-bridge.service.d/10-only-when-unlocked.conf usr/share/kaylee/protonmail-bridge.conf
 
 put 644 README.md usr/share/doc/kaylee/README.md
-put 644 docs/kaylee-mcp.md usr/share/doc/kaylee/kaylee-mcp.md
-put 644 docs/releases.md usr/share/doc/kaylee/releases.md
+for page in "$root"/docs/*.md; do
+    put 644 "docs/${page##*/}" "usr/share/doc/kaylee/docs/${page##*/}"
+done
 put 644 LICENSE usr/share/licenses/kaylee/LICENSE
