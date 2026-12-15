@@ -222,6 +222,7 @@ async fn answer<T: Serialize>(tool: &str, work: impl Future<Output = Result<T>>)
         Err(Refusal(why)) => CallToolResult::error(vec![ContentBlock::text(why)]),
     })
 }
+
 #[cfg(test)]
 pub fn all_tools() -> Vec<String> {
     let tools = [Kaylee::work_tools(), Kaylee::mail_tools()];
