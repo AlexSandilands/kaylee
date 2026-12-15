@@ -586,7 +586,7 @@ fn the_limits_are_settings_with_defaults() {
 
 #[test]
 fn a_used_up_limit_says_when_it_frees_up() {
-    let limit = tools::Limit::new(2, "messages", "KAYLEE_MESSAGES_PER_HOUR");
+    let limit = crate::limit::Limit::new(2, "messages", "KAYLEE_MESSAGES_PER_HOUR");
     let start = Instant::now();
     let after = |seconds| start + Duration::from_secs(seconds);
     let used_up = |wait: &str| {
@@ -616,7 +616,7 @@ fn a_used_up_limit_says_when_it_frees_up() {
 
 #[test]
 fn a_limit_of_0_allows_none() {
-    let limit = tools::Limit::new(0, "agent starts", "KAYLEE_STARTS_PER_HOUR");
+    let limit = crate::limit::Limit::new(0, "agent starts", "KAYLEE_STARTS_PER_HOUR");
     let why = "Kaylee's limit of agent starts is 0 per hour (KAYLEE_STARTS_PER_HOUR), so none are allowed";
     let now = Instant::now();
     for refused in [limit.check_at(now), limit.take_at(now)] {

@@ -1,0 +1,147 @@
+//! The commands of the server other than `serve` and `mail`: `check`, `projects` and `t3-login`, and what every
+//! command needs to load its settings and run.
+
+use std::path::Path;
+
+use crate::{
+    Refusal, Result,
+    aboard::Aboard,
+    auth::Auth,
+    config::{self, Config, MailConfig},
+    mail::Mail,
+    projects::Projects,
+    refuse,
+    switches::Switches,
+    t3::{Login, T3, show_links, show_machine, sign_in_file},
+};
+
+/// systemd does not restart the server after this one: see `kaylee-mcp.service`.
+const BAD_SETTINGS: u8 = 78;
+
+/// How a command ended: the exit code and the reason, if it failed.
+pub type Done = Result<(), (u8, Refusal)>;
+
+fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+pub fn with_settings(then: impl FnOnce(Config) -> Done) -> Done {
+    then(Config::load(setting).map_err(|why| (BAD_SETTINGS, why))?)
+}
+
+pub fn with_settings_for_mail(then: impl FnOnce(MailConfig) -> Done) -> Done {
+    then(MailConfig::load(setting).map_err(|why| (BAD_SETTINGS, why))?)
+}
+
+pub fn run(work: impl Future<Output = Result<()>>) -> Done {
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime starts");
+    runtime.block_on(work).map_err(|why| (1, why))
+}
+
+/// `kaylee projects`.
+pub fn show_projects() -> Done {
+    let projects = Projects::system();
+    for project in projects.approved().map_err(|why| (1, why))? {
+        println!("approved   {}  {}", project.name, project.folder.display());
+    }
+    for name in projects.requested() {
+        println!("requested  {name}  (sudo /usr/bin/kaylee approve {name})");
+    }
+    show_machines(&projects).map_err(|why| (1, why))
+}
+
+fn show_machines(projects: &Projects) -> Result<()> {
+    let machines = projects.machines()?;
+    for machine in &machines {
+        println!("{}", show_machine(machine));
+    }
+    // Without T3 the rest is still worth showing.
+    let links = async {
+        let home = setting("HOME").filter(|home| !home.is_empty());
+        let home = home.ok_or_else(|| Refusal("HOME is not set".into()))?;
+        show_links(&config::t3_url(setting)?, Path::new(&home), &machines).await
+    };
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime starts");
+    match runtime.block_on(links) {
+        Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+        Err(why) => eprintln!("The machines that T3 is linked to cannot be shown: {why}"),
+    }
+    Ok(())
+}
+
+/// `kaylee t3-login`. Needs none of the other settings, so it also works before they are all there.
+pub fn sign_in_to_t3() -> Done {
+    let url = config::t3_url(setting).map_err(|why| (BAD_SETTINGS, why))?;
+    let Some(home) = setting("HOME").filter(|home| !home.is_empty()) else {
+        return Err((BAD_SETTINGS, Refusal("HOME is not set".into())));
+    };
+    run(async {
+        let login = Login::begin(&url).await?;
+        println!(
+            "Open this address in a browser on this machine. From another one, first run there:\n\
+             ssh -L {port}:127.0.0.1:{port} <this machine>\n\n{link}\n\n\
+             1. If T3 asks for a code, `t3 auth pairing create` on this machine gives one.\n\
+             2. Choose Full access, and approve.\n\
+             3. The browser then shows a page that cannot be reached. Copy its whole address, paste it here and \
+             press Enter. It is good for one minute.",
+            port = url.trim_start_matches("http://127.0.0.1:").trim_end_matches("/mcp"),
+            link = login.link,
+        );
+        let mut address = String::new();
+        if std::io::stdin().read_line(&mut address).is_err() {
+            return refuse("nothing could be read");
+        }
+        let sign_in = login.finish(&address, &sign_in_file(Path::new(&home))).await?;
+        println!(
+            "Signed in to T3 for {} days. The server uses it from now on, without a restart.",
+            sign_in.days_left()
+        );
+        Ok(())
+    })
+}
+
+/// `kaylee check`. Read-only: lists threads, tool names and mailboxes, and prints only counts.
+pub async fn check(config: Config) -> Result<()> {
+    let projects = Projects::system();
+    let aboard = Aboard::new(&config.aboard_url, projects.clone());
+    let mut failed = false;
+    let mut report = |what: &str, result: Result<String>| match result {
+        Ok(text) => println!("ok      {what}: {text}"),
+        Err(why) => {
+            failed = true;
+            println!("FAILED  {what}: {why}");
+        }
+    };
+
+    report("sign-in keys", Auth::new(&config).check().await);
+    let approved = projects.approved();
+    report(
+        "approved projects",
+        approved.as_ref().map(|all| all.len().to_string()).map_err(|why| Refusal(why.0.clone())),
+    );
+    let off = Switches::beside(&projects).names();
+    report("switched-off tools", off.map(|names| if names.is_empty() { "none".into() } else { names.join(", ") }));
+    let t3 = T3::new(&config, projects.clone());
+    let sign_in = t3.check_sign_in();
+    let signed_in = sign_in.is_ok();
+    report("T3 sign-in", sign_in);
+    if signed_in {
+        report("T3", t3.check().await);
+        for project in approved.unwrap_or_default() {
+            let threads = t3.list(None, Some(&project.name)).await;
+            report(&format!("T3 threads in {}", project.name), threads.map(|list| list.threads.len().to_string()));
+        }
+        for line in t3.check_machines().await {
+            println!("{line}");
+        }
+    }
+    report("Aboard", aboard.check().await);
+    match config.mail {
+        Some(mail) => {
+            let names = Mail::new(mail).list_mailboxes().await;
+            report("mail", names.map(|list| format!("{} mailboxes", list.mailboxes.len())));
+        }
+        None => report("mail", Ok("not set up".into())),
+    }
+    if failed { refuse("some checks failed") } else { Ok(()) }
+}
