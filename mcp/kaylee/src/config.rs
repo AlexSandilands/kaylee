@@ -41,6 +41,8 @@ pub struct Limits {
     /// Messages to threads.
     pub messages: usize,
     pub new_tasks: usize,
+    /// Messages marked, starred, labelled or moved.
+    pub mail_changes: usize,
 }
 
 #[derive(Clone)]
@@ -93,6 +95,7 @@ impl Config {
             starts: per_hour("KAYLEE_STARTS_PER_HOUR", 30)?,
             messages: per_hour("KAYLEE_MESSAGES_PER_HOUR", 60)?,
             new_tasks: per_hour("KAYLEE_NEW_TASKS_PER_HOUR", 30)?,
+            mail_changes: per_hour("KAYLEE_MAIL_CHANGES_PER_HOUR", 200)?,
         };
 
         Ok(Config {

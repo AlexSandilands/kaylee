@@ -94,12 +94,13 @@ To take it offline: **[sudo]** `sudo /usr/bin/tailscale funnel --https=443 off`
    [broken connections](https://github.com/anthropics/claude-ai-mcp/issues/474). Do not loosen the address check for an icon.
 2. On the connector's Permissions tab, set the seven acting tools to "Always ask": `kaylee_t3_start_thread`,
    `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`, `kaylee_t3_stop_thread`, `kaylee_t3_settle_thread`,
-   `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. Never choose "Always allow" for these. The four mail tools only read, so they can be allowed.
+   `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. Never choose "Always allow" for these. Of the mail tools,
+   set the eight that [change mail](mail.md#changing-mail) to "Always ask" too. The four that read can be allowed.
 3. Ask for the projects and for the threads of one. Then try a harmless start, also by voice, if you use that:
    custom connectors and approvals in voice mode are not documented.
 4. Reboot the host, log in nowhere, and ask again from your phone.
-5. For mail triage, after step F: start a new chat, turn the seven acting tools off there, and have Claude
-   create the scheduled task from it. Then run a trial task that is told to start a harmless thread, and
+5. For mail triage, after step F: start a new chat, turn the seven acting tools and the eight mail change tools off
+   there, and have Claude create the scheduled task from it. Then run a trial task that is told to start a harmless thread, and
    check that it cannot.
 6. Optional, for a machine where you want to be stricter than its permission mode: keep the connector out of Claude
    Code there. Add this to `~/.claude/settings.json`, next to what is in it, with the real address:
@@ -133,12 +134,12 @@ the app shows, and saves it.
 6. Shows the three mail settings, and after a yes adds them at the end of `kaylee.env`.
 7. Unlocks the keyring, starts the app, and runs `kaylee check`.
 
-Then check step E2 once more, run `kaylee restart mcp`, and reconnect the connector. From here on, Claude can read mail.
+Then check step E2 once more, run `kaylee restart mcp`, and reconnect the connector. From here on, Claude can read mail, and change it [within limits](mail.md#changing-mail).
 
 **After each reboot**, over SSH: `kaylee unlock-mail`. It asks for the passphrase and then starts the app.
 
 For mail in Claude Code on the host, run `kaylee claude-mail`. That session has the four mail
-tools and nothing else: it starts in an empty folder of its own, `~/.local/share/kaylee-claude`, and loads no settings, so
+tools that read and nothing else: it starts in an empty folder of its own, `~/.local/share/kaylee-claude`, and loads no settings, so
 no hooks or plugins. What it reads stays in Claude Code's transcripts under `~/.claude/projects`, also while mail is
 locked; delete them there if you do not want that. An ordinary session there is a riskier place to read mail: it also has a shell, the web, your other MCP
 servers, such as Aboard with its own start tools, and the connectors of your Claude account.

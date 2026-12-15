@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Always-on Claude Code ("Kaylee") for the owner's Linux machines: Remote Control as a systemd service, and an MCP server
-in Rust that starts T3 threads and Aboard tasks and reads mail. Docs for users and for changing the code are in
+in Rust that starts T3 threads and Aboard tasks and reads and files mail. Docs for users and for changing the code are in
 [docs/](docs/README.md); start with [docs/architecture.md](docs/architecture.md).
 
 ## Must
@@ -17,12 +17,15 @@ in Rust that starts T3 threads and Aboard tasks and reads mail. Docs for users a
 - **No `sudo` from scripts**: print the command instead. The one exception is `as_root` in `deploy/bin/common.sh`, which
   `kaylee setup` uses to show each command and run it after a yes in a terminal. No `--yes` or other way around it.
 - **The MCP server faces the internet and starts agents** ([security](docs/security.md)). Keep it small. Never add a tool
-  that approves projects or machines, links a machine, switches tools on or off, turns on auto-merge or changes mail.
+  that approves projects or machines, links a machine, switches tools on or off, or turns on auto-merge.
+- **Mail tools never send, delete, trash or mark mail as spam**, and never make folders or labels. They may mark read,
+  star, add or take off a label, and move mail between the inbox, Archive and the owner's folders ([mail](docs/mail.md)).
 - **Kaylee's T3 sign-in allows everything in T3**, so she calls only the tools that `mcp/kaylee/src/t3/client.rs` names,
   never `t3_environment_link`, and no caller chooses a thread's permission mode ([T3](docs/t3.md)).
 - **Other machines:** the T3 id comes only from root's `/etc/kaylee/machines`, never from a caller, and every T3 call
   about a thread or project there carries it, or it acts on the host ([other machines](docs/other-machines.md)).
-- **If mail is set up, signed-in remote callers can read it** ([mail](docs/mail.md)).
+- **If mail is set up, signed-in remote callers can read it and file it** ([mail](docs/mail.md)). The mail-only server
+  of `kaylee claude-mail` only reads.
 - **Never** make the real signing key, touch GitHub's `release` environment, publish a release, or run `install-arch.sh`
   outside a throwaway container. Those are the owner's ([releases](docs/releases.md)).
 - **Keep secrets and `*.local.env` files out of commits.** They are git-ignored.

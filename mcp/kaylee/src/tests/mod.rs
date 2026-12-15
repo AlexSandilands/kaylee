@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
-use self::fixtures::{command_line, fake_projects, make_pipe, run_script, switch_tool};
+use self::fixtures::{command_line, fake_projects, mail_settings, make_pipe, run_script, switch_tool};
 use crate::{
     Refusal,
     auth::Auth,

@@ -234,28 +234,35 @@ async fn the_older_request_format_still_works() {
 #[tokio::test]
 async fn mail_is_offered_once_set_up_and_only_after_signing_in() {
     let temp = tempfile::tempdir().unwrap();
-    let file = |name: &str| {
-        let path = temp.path().join(name);
-        fs::write(&path, "x").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        path.display().to_string()
-    };
-    let (password, certificate) = (file("password"), file("cert.pem"));
-    let settings = [
-        ("KAYLEE_MAIL_USERNAME", "owner"),
-        ("KAYLEE_MAIL_PASSWORD_FILE", &password),
-        ("KAYLEE_MAIL_CERT_FILE", &certificate),
-    ];
+    let settings = mail_settings(temp.path());
+    let settings: Vec<_> = settings.iter().map(|(name, value)| (*name, value.as_str())).collect();
     let without = Kaylee::start(&[]).await.tools().await;
     assert!(!without.iter().any(|tool| tool.contains("mail")), "{without:?}");
 
-    // Setting mail up adds these four, all marked read-only, and nothing else.
+    // Setting mail up adds these four, all marked read-only, and the eight that change mail, marked destructive.
     let kaylee = Kaylee::start(&settings).await;
     let tools = kaylee.ask("tools/list", json!({})).await["tools"].as_array().unwrap().clone();
     let added: Vec<_> = tools.iter().filter(|tool| !without.iter().any(|name| tool["name"] == **name)).collect();
     let names: Vec<_> = added.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["kaylee_mail_list", "kaylee_mail_list_mailboxes", "kaylee_mail_read", "kaylee_mail_search"]);
-    assert!(added.iter().all(|tool| tool["annotations"]["readOnlyHint"] == true));
+    let reads = ["kaylee_mail_list", "kaylee_mail_list_mailboxes", "kaylee_mail_read", "kaylee_mail_search"];
+    let changes = [
+        "kaylee_mail_add_label",
+        "kaylee_mail_archive",
+        "kaylee_mail_mark_read",
+        "kaylee_mail_mark_unread",
+        "kaylee_mail_move",
+        "kaylee_mail_remove_label",
+        "kaylee_mail_star",
+        "kaylee_mail_unstar",
+    ];
+    let mut all: Vec<_> = reads.iter().chain(&changes).copied().collect();
+    all.sort();
+    assert_eq!(names, all);
+    for tool in added {
+        let reads_only = reads.contains(&tool["name"].as_str().unwrap());
+        assert_eq!(tool["annotations"]["readOnlyHint"], reads_only, "{tool}");
+        assert_eq!(tool["annotations"]["destructiveHint"] == true, !reads_only, "{tool}");
+    }
 
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "kaylee_mail_list_mailboxes" } });
     for origin in [CLAUDE, DEVICE] {

@@ -177,3 +177,37 @@ async fn a_tool_that_was_off_by_its_old_name_stays_off() {
     assert_eq!(kaylee.tools().await, all);
     kaylee.call("kaylee_t3_start_thread", start).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_mail_change_tool_that_is_off_is_not_listed_and_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = mail_settings(temp.path());
+    let settings: Vec<_> = settings.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let kaylee = Kaylee::start(&settings).await;
+    assert!(kaylee.tools().await.contains(&"kaylee_mail_archive".to_owned()));
+
+    assert!(switch_tool(&kaylee.projects, "off", "kaylee_mail_archive").contains("now off"));
+    let tools = kaylee.tools().await;
+    assert!(!tools.contains(&"kaylee_mail_archive".to_owned()) && tools.contains(&"kaylee_mail_move".to_owned()));
+    let why = kaylee.call("kaylee_mail_archive", json!({ "message_ids": ["1.1:INBOX"] })).await.unwrap_err();
+    assert!(why.contains("switched this tool off"), "{why}");
+}
+
+#[tokio::test]
+async fn the_mail_only_server_has_no_tool_that_changes_mail() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = MailConfig { port: 1, username: "owner".into(), password: "x".into(), certificate: "/nowhere".into() };
+    let projects = fake_projects(temp.path(), &[]);
+    let mail = tools::Kaylee::only_mail(Mail::new(config), Switches::beside(&projects));
+    let (here, there) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move { mail.serve(there).await.unwrap().waiting().await });
+    let client = ().serve(here).await.unwrap();
+
+    let names: Vec<_> = client.list_all_tools().await.unwrap().into_iter().map(|tool| tool.name).collect();
+    assert_eq!(names, ["kaylee_mail_list", "kaylee_mail_list_mailboxes", "kaylee_mail_read", "kaylee_mail_search"]);
+    let arguments = json!({ "message_ids": ["1.1:INBOX"] }).as_object().unwrap().clone();
+    let call = CallToolRequestParams::new("kaylee_mail_archive").with_arguments(arguments);
+    assert!(client.call_tool(call).await.is_err());
+    let instructions = client.peer_info().unwrap().instructions.clone().unwrap();
+    assert!(instructions.contains("read-only") && !instructions.contains("Archive"), "{instructions}");
+}

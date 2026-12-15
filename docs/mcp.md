@@ -1,7 +1,7 @@
 # Kaylee's MCP server
 
 Lets Claude Duet, and Claude on your own devices, start, message and check T3 threads and Aboard tasks on your
-Linux machine, and optionally read your mail. It is written in Rust, in [mcp/kaylee](../mcp/kaylee).
+Linux machine, and optionally read and file your mail. It is written in Rust, in [mcp/kaylee](../mcp/kaylee).
 
 These pages are a general guide for one owner and one machine, called "the host" here. Through T3, Kaylee can also start
 agents on [other machines](other-machines.md) that you approve. The guide does not record how any particular installation

@@ -1,5 +1,5 @@
 //! Limits on what callers can have done in any hour, so that a caller who goes wrong cannot start agents
-//! without end. The settings are in `config::Limits`.
+//! or change mail without end. The settings are in `config::Limits`.
 
 use std::{
     collections::VecDeque,
@@ -29,29 +29,45 @@ impl Limit {
         self.take_at(Instant::now())
     }
 
+    /// Counts `count` more at once, or none if there is no room for all of them.
+    pub(crate) fn take_many(&self, count: usize) -> Result<()> {
+        self.take_many_at(count, Instant::now())
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         self.check_at(Instant::now())
     }
 
     /// Counts one more, if there is room for it.
     pub(crate) fn take_at(&self, now: Instant) -> Result<()> {
-        self.room_at(now)?.push_back(now);
+        self.take_many_at(1, now)
+    }
+
+    pub(crate) fn take_many_at(&self, count: usize, now: Instant) -> Result<()> {
+        self.room_at(now, count)?.extend(std::iter::repeat_n(now, count));
         Ok(())
     }
 
     /// Whether there is room for one more, without counting it.
     pub(crate) fn check_at(&self, now: Instant) -> Result<()> {
-        self.room_at(now).map(drop)
+        self.room_at(now, 1).map(drop)
     }
 
-    /// What the last hour counted, still locked, if there is room for one more.
-    fn room_at(&self, now: Instant) -> Result<MutexGuard<'_, VecDeque<Instant>>> {
+    /// What the last hour counted, still locked, if there is room for `count` more.
+    fn room_at(&self, now: Instant, count: usize) -> Result<MutexGuard<'_, VecDeque<Instant>>> {
         let mut used = self.used.lock().expect("nothing panics while holding this");
         used.retain(|&at| now.duration_since(at) < HOUR);
-        if used.len() < self.per_hour {
+        let left = self.per_hour.saturating_sub(used.len());
+        if count <= left {
             return Ok(used);
         }
         let Limit { per_hour, what, setting, .. } = self;
+        if left > 0 {
+            return refuse(format!(
+                "Kaylee's limit of {per_hour} {what} per hour ({setting}) has room for only {left} more now, \
+                 not {count}; do fewer at a time"
+            ));
+        }
         refuse(match used.front() {
             Some(&oldest) => {
                 let minutes = (HOUR - now.duration_since(oldest)).as_nanos().div_ceil(60_000_000_000);
@@ -102,6 +118,22 @@ mod tests {
         // Now there is room for one, and then the second one is the oldest.
         limit.take_at(after(3600)).ok().unwrap();
         assert_eq!(refused(3600), used_up("10 minutes"));
+    }
+
+    #[test]
+    fn many_at_once_are_counted_all_or_none() {
+        let limit = Limit::new(5, "mail changes", "KAYLEE_MAIL_CHANGES_PER_HOUR");
+        let now = Instant::now();
+        limit.take_many_at(3, now).ok().unwrap();
+        let Err(Refusal(why)) = limit.take_many_at(3, now) else { panic!("room for 3 more") };
+        assert_eq!(
+            why,
+            "Kaylee's limit of 5 mail changes per hour (KAYLEE_MAIL_CHANGES_PER_HOUR) has room for only 2 more now, \
+             not 3; do fewer at a time"
+        );
+        // Nothing of the refused ones was counted.
+        limit.take_many_at(2, now).ok().unwrap();
+        assert!(limit.take_at(now).is_err());
     }
 
     #[test]
