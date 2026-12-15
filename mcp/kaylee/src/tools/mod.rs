@@ -265,3 +265,19 @@ pub fn all_tools() -> Vec<String> {
     names.sort();
     names
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::mail::Changed;
+
+    #[tokio::test]
+    async fn the_log_counts_changed_mail_without_naming_it() {
+        let changed = Changed { changed: 2, unchanged: 1, not_found: vec!["99.7:INBOX".into()], note: None };
+        super::answer_counted("kaylee_mail_archive", async { Ok(changed) }, |changed: &Changed| changed.changed)
+            .await
+            .unwrap();
+        let log = crate::tests::LOG.lock().unwrap();
+        let line = log.iter().find(|line| line.starts_with("kaylee_mail_archive ok")).unwrap();
+        assert!(line.starts_with("kaylee_mail_archive ok 2 changed ") && !line.contains("99."), "{line}");
+    }
+}

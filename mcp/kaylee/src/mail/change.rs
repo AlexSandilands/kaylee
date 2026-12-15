@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::{
     Id, Mail, RENUMBERED,
     imap::{self, Kind, Mark},
-    in_time,
+    in_time_or,
 };
 use crate::{Result, refuse};
 
@@ -61,13 +61,15 @@ impl Mail {
         let (mailbox, validity) = (first.mailbox.clone(), first.validity);
         let uids: Vec<u32> = parsed.iter().map(|id| id.uid).collect();
 
-        in_time(async {
+        let late = "Proton's mail app took too long to answer, so the change may or may not have been made; list the \
+                    mailbox again before you try once more";
+        let work = async {
             let mut view = imap::open_for_changes(&self.config, &mailbox).await?;
             let changed = self.apply(&mut view, validity, &uids, change, take).await;
             view.done().await;
             changed
-        })
-        .await
+        };
+        in_time_or(work, late).await
     }
 
     async fn apply(

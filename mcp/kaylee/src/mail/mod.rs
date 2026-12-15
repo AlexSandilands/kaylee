@@ -364,8 +364,11 @@ fn with_letter(raw: Raw) -> (Raw, Letter) {
 }
 
 async fn in_time<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-    let late = || Refusal("Proton's mail app took too long to answer; try a narrower date range".into());
-    tokio::time::timeout(TIMEOUT, work).await.map_err(|_| late())?
+    in_time_or(work, "Proton's mail app took too long to answer; try a narrower date range").await
+}
+
+async fn in_time_or<T>(work: impl Future<Output = Result<T>>, late: &str) -> Result<T> {
+    tokio::time::timeout(TIMEOUT, work).await.map_err(|_| Refusal(late.into()))?
 }
 
 fn limit(given: Option<usize>) -> Result<usize> {

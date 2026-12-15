@@ -34,7 +34,8 @@ const MAILBOXES: &str = "\
 * LIST (\\Marked) \"/\" \"Folders/Gr&APw-n\"\r\n\
 * LIST (\\Marked \\Trash) \"/\" \"Folders/Bin\"\r\n\
 * LIST (\\Noselect \\Unmarked) \"/\" \"Labels\"\r\n\
-* LIST (\\Marked) \"/\" \"Labels/Work\"\r\n";
+* LIST (\\Marked) \"/\" \"Labels/Work\"\r\n\
+* LIST (\\Marked) \"/\" \"Labels/Stuck\"\r\n";
 
 /// Number, day of arrival, flags, message.
 const MESSAGES: [(u32, &str, &str, &str); 3] = [
@@ -111,10 +112,16 @@ async fn until_starttls(mut stream: TcpStream) -> Option<TcpStream> {
 async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, log: &Mutex<Vec<String>>, capabilities: &str) {
     let mut stream = BufReader::new(stream);
     let mut line = String::new();
+    let mut selected = String::new();
     while stream.read_line(&mut line).await.is_ok_and(|read| read > 0) {
         let (tag, command) = line.trim_end().split_once(' ').unwrap();
         log.lock().unwrap().push(command.into());
         let (mut data, mut status) = (String::new(), "OK done");
+        if let Some(name) = command.strip_prefix("SELECT ") {
+            selected = name.into();
+        }
+        // In Labels/Stuck, the app refuses to star, and fails half way through taking the label off.
+        let stuck = selected.contains("Stuck");
         if command.starts_with("LIST") {
             data = MAILBOXES.into();
         } else if command == "CAPABILITY" {
@@ -148,8 +155,13 @@ async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, log: &Mutex<Vec<Str
                 let size = message.len() + if *uid == 3 { 1_000_000 } else { 0 };
                 data += &format!("{head} RFC822.SIZE {size} FLAGS ({flags}) {name} {{{}}}\r\n{text})\r\n", text.len());
             }
+        } else if stuck && command.starts_with("UID STORE") && command.contains("Flagged") {
+            status = "NO not now";
         } else if let Some(set) = command.strip_prefix("UID EXPUNGE ") {
-            data = set.split(',').map(|uid| format!("* {uid} EXPUNGE\r\n")).collect();
+            match stuck {
+                true => status = "NO try again",
+                false => data = set.split(',').map(|uid| format!("* {uid} EXPUNGE\r\n")).collect(),
+            }
         }
         let text = format!("{data}{tag} {status}\r\n");
         if stream.write_all(text.as_bytes()).await.is_err() || stream.flush().await.is_err() {
@@ -167,7 +179,7 @@ fn text(needle: &str) -> Search {
 async fn reading_changes_nothing() {
     let app = App::start().await;
     let mailboxes = app.mail.list_mailboxes().await.unwrap().mailboxes;
-    assert_eq!(mailboxes.len(), 11);
+    assert_eq!(mailboxes.len(), 12);
     assert!(mailboxes.contains(&"Folders/Grün".into()) && !mailboxes.contains(&"Labels".into()));
     let page = app.mail.list("INBOX", Search::default(), 0).await.unwrap();
     app.mail.search(text("boat")).await.unwrap();
@@ -343,6 +355,14 @@ async fn labels_are_added_by_copying_and_taken_off_only_inside_the_label() {
             "{from}"
         );
     }
+
+    // A refusal from the app is not taken for a change.
+    assert!(app.change(&[1], "Labels/Stuck", Change::Star(true)).await.is_err());
+    assert_eq!(changes(&app), ["UID STORE 1 +FLAGS.SILENT (\\Flagged)"]);
+    // When the expunge fails, the delete mark comes off again.
+    assert!(app.change(&[2], "Labels/Stuck", Change::RemoveLabel).await.is_err());
+    let undone = ["UID STORE 2 +FLAGS.SILENT (\\Deleted)", "UID EXPUNGE 2", "UID STORE 2 -FLAGS.SILENT (\\Deleted)"];
+    assert_eq!(changes(&app), undone);
 }
 
 #[tokio::test]

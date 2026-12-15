@@ -51,8 +51,8 @@
   | `KAYLEE_MAIL_CHANGES_PER_HOUR` | 200 | Messages changed by the [mail change tools](mail.md#changing-mail); each call takes at most 50 |
 
   Messages have a limit because one can set a finished thread to work again. Calls that Kaylee itself refuses do not
-  count; ones that T3 or Aboard refuses or does not answer do. The count is in memory, so a restart of the server clears
-  it.
+  count; ones that T3, Aboard or Proton's mail app refuses or does not answer do. The count is in memory, so a restart
+  of the server clears it.
 - **Log.** Tool names, outcomes and times, and for the mail change tools how many messages changed. Never prompts,
   replies, mail, message ids, addresses or tokens.
 

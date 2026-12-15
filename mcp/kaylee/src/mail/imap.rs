@@ -343,16 +343,13 @@ impl Changing {
 
     /// Inside a label, expunging a message takes only the label off: it stays in its folder, and does not go to
     /// Trash. That was checked against Proton's app. Only the given messages are expunged, never others that
-    /// another client marked for deletion.
+    /// another client marked for deletion. If the call is cut off between the two steps, the delete mark stays on
+    /// the label's copy only, so a later expunge there, by any client, also only takes the label off.
     pub async fn remove_label(&mut self, uids: &[u32]) -> Result<()> {
         self.may_remove_label()?;
         self.store(uids, "+FLAGS.SILENT (\\Deleted)").await?;
-        let expunged = match self.session.uid_expunge(uid_set(uids)).await {
-            Ok(answers) => answers.try_collect::<Vec<_>>().await.map(drop),
-            Err(error) => Err(error),
-        };
-        if let Err(error) = expunged {
-            // Take the mark off again, so that no other client expunges these later.
+        if let Err(error) = self.session.run_command_and_check_ok(format!("UID EXPUNGE {}", uid_set(uids))).await {
+            // Take the mark off again, so that the label stays as it was.
             let _ = self.store(uids, "-FLAGS.SILENT (\\Deleted)").await;
             return Err(lost(error));
         }
@@ -367,9 +364,10 @@ impl Changing {
         self.mailboxes.iter().any(|listed| listed.name == name && wanted(listed.kind))
     }
 
+    /// The library's own `uid_store` and `uid_expunge` end quietly when the app answers NO, so these commands
+    /// are sent as they are, and only the app's OK counts as done.
     async fn store(&mut self, uids: &[u32], change: &str) -> Result<()> {
-        let answers = self.session.uid_store(uid_set(uids), change).await.map_err(lost)?;
-        answers.try_collect::<Vec<_>>().await.map(drop).map_err(lost)
+        self.session.run_command_and_check_ok(format!("UID STORE {} {change}", uid_set(uids))).await.map_err(lost)
     }
 }
 
