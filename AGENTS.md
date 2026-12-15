@@ -64,6 +64,7 @@ Read the page for the area before changing it, and update it in the same pull re
 | Changing… | Read |
 | - | - |
 | Code layout, module boundaries, tests | [docs/architecture.md](docs/architecture.md) |
+| What the MCP server is, how it fits together | [docs/mcp.md](docs/mcp.md) |
 | A tool, its limits, switching tools off | [docs/tools.md](docs/tools.md) |
 | Sign-in, the HTTP side, Funnel, risks | [docs/security.md](docs/security.md) |
 | Approved projects, the root script | [docs/projects.md](docs/projects.md) |

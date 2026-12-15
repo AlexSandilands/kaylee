@@ -30,7 +30,7 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/p
 docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/install-arch-test.sh
 ```
 
-The fourth builds the package in a clean container and installs it there.
+The `in-container.sh` line builds the package in a clean container and installs it there.
 
 ## CI
 
