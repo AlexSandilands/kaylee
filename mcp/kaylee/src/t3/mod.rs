@@ -8,8 +8,10 @@
 //! `client` is the only way to T3, and names the only T3 tools Kaylee calls. `areas` decides which of T3's projects
 //! Kaylee may look into, and `open` which single threads. `start` and `threads` are what the tools do, `machines`
 //! is about the other machines, and `login`, `models` and `questions` handle the sign-in and what callers choose.
+//! `cleanup` is for `kaylee cleanup` on the host only, and no tool reaches it.
 
 mod areas;
+mod cleanup;
 mod client;
 mod login;
 mod machines;
@@ -21,13 +23,17 @@ mod start;
 pub mod tests;
 mod threads;
 
-use std::{path::PathBuf, sync::LazyLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use regex::Regex;
 use serde_json::Value;
 
 use self::client::{CHANGED, Client, Site};
 pub use self::{
+    cleanup::shown,
     login::{Login, file as sign_in_file},
     machines::{show_links, show_machine},
     models::{Models, Wanted},
@@ -71,6 +77,12 @@ impl T3 {
         }
     }
 
+    /// For `kaylee cleanup`, which needs only T3 on this machine, so not the server's other settings. It starts no
+    /// threads, so it has no model.
+    pub fn on_host(t3_url: &str, home: &Path, projects: Projects) -> Self {
+        T3 { client: Client::new(t3_url, home), model: String::new(), projects, scratch: home.join(".t3/scratch") }
+    }
+
     /// For the caller to pass on, once the sign-in has little time left.
     pub fn warning(&self) -> Option<String> {
         self.client.sign_in().ok()?.warning()
@@ -111,6 +123,33 @@ fn check_length(what: &str, text: &str) -> Result<()> {
 /// Whether a thread with this status has work to do.
 fn works(status: &str) -> bool {
     ["queued", "preparing", "starting", "running", "waiting"].contains(&status)
+}
+
+/// Whether a thread, as T3 lists or reads it, still works or waits for an answer.
+fn busy(thread: &Value) -> bool {
+    works(&text(&thread["status"]))
+        || !thread["activeRunId"].is_null()
+        || thread["waitingForInput"] == true
+        || thread["pendingRequestCount"].as_u64().is_some_and(|count| count > 0)
+}
+
+/// Every thread of one of T3's projects, subagents too, as T3 lists them. Refused if there are too many to be sure.
+async fn every_thread(site: &Site<'_>, project_id: &str) -> Result<Vec<Value>> {
+    let mut threads = Vec::new();
+    let mut cursor = Value::Null;
+    for _ in 0..MAX_PAGES {
+        let mut ask = serde_json::json!({ "projectId": project_id, "limit": MAX_PAGE, "includeSubagents": true });
+        if !cursor.is_null() {
+            ask["cursor"] = cursor;
+        }
+        let listed = site.read(client::Tool::List, ask).await?;
+        threads.extend(array(&listed["threads"])?.iter().cloned());
+        cursor = listed["nextCursor"].clone();
+        if cursor.is_null() {
+            return Ok(threads);
+        }
+    }
+    refuse("T3 has too many threads in one project to be sure which worktrees they use")
 }
 
 fn array(value: &Value) -> Result<&Vec<Value>> {

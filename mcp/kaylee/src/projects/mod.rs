@@ -14,6 +14,8 @@ use std::{
 
 use crate::{Result, refuse};
 
+pub mod git;
+
 const LIST: &str = "/etc/kaylee/projects";
 const REQUESTS: &str = "/var/lib/kaylee/requests";
 const MAX_REQUESTS: usize = 20;

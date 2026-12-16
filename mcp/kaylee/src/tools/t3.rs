@@ -8,7 +8,10 @@ use rmcp::{
 use serde::Deserialize;
 
 use super::{Answer, Kaylee, answer};
-use crate::t3::{Answer as QuestionAnswer, Place, Wanted};
+use crate::{
+    refuse,
+    t3::{Answer as QuestionAnswer, Place, Wanted},
+};
 
 #[derive(Deserialize, JsonSchema)]
 pub struct NewThread {
@@ -22,9 +25,15 @@ pub struct NewThread {
     prompt: String,
     #[serde(flatten)]
     wanted: Wanted,
-    /// Work on a new branch in a new worktree, which is the default. Pass false only if the owner wants the
-    /// work done in the project's own folder: the agent then edits their files there without asking
+    /// Leave it out for most work: the agent starts in the project's own folder, and moves into a new branch and
+    /// worktree before it changes code. false for planning, triage, questions or getting a task moving: it stays in
+    /// the project's own folder, with the owner's uncommitted work, and can edit files there. true for code changes
+    /// from the start: a new branch and worktree, in the project's default permission mode
     worktree: Option<bool>,
+    /// thread_id of an earlier thread of the same project and machine, to work in its worktree and branch, such
+    /// as for a follow-up on its changes. Only a thread that Kaylee started in a worktree, and that no longer
+    /// works or waits for an answer, nor has a follow-up that works there. Not with worktree=false
+    continue_in: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -95,9 +104,10 @@ pub struct ModelsOf {
 // Starting an agent counts as destructive, since an agent with a shell can do anything.
 #[tool_router(router = t3_tools, vis = "pub(super)")]
 impl Kaylee {
-    /// Start a coding agent on the host, or on the given machine, in a new branch and worktree of one project.
-    /// Returns its id at once, without waiting for the work. The agent has a shell. The result says which provider,
-    /// model, effort and permission mode it runs with.
+    /// Start a coding agent on the host, or on the given machine, in one approved project. By default it starts in
+    /// the project's own folder and moves into a new branch and worktree before it changes code; see worktree and
+    /// continue_in. Returns its id at once, without waiting for the work. The agent has a shell. The result says
+    /// where it works, and which provider, model, effort and permission mode it runs with.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -108,7 +118,13 @@ impl Kaylee {
         let start = self.t3(async {
             let work = self.work()?;
             let project = &new.project_name;
-            let place = if new.worktree.unwrap_or(true) { Place::Worktree(project) } else { Place::Checkout(project) };
+            let place = match (new.worktree, new.continue_in.as_deref()) {
+                (Some(false), Some(_)) => return refuse("continue_in works in a worktree, so not with worktree=false"),
+                (_, Some(thread)) => Place::Continue { project, thread },
+                (Some(true), None) => Place::Worktree(project),
+                (Some(false), None) => Place::Checkout(project),
+                (None, None) => Place::Either(project),
+            };
             let machine = new.machine.as_deref();
             work.t3.start(machine, place, &new.title, &new.prompt, &new.wanted, || work.starts.take()).await
         });

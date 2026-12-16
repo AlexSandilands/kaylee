@@ -21,7 +21,7 @@ use std::{os::unix::fs::MetadataExt, process::ExitCode};
 
 pub use crate::error::{Refusal, Result, refuse};
 use crate::{
-    cli::{check, run, show_projects, sign_in_to_t3, with_settings, with_settings_for_mail},
+    cli::{check, clean_up, run, show_projects, sign_in_to_t3, with_settings, with_settings_for_mail},
     mail::Mail,
 };
 
@@ -31,6 +31,7 @@ usage: kaylee serve     serve Claude over HTTP on 127.0.0.1
        kaylee check     try everything the server needs, changing nothing
        kaylee projects  show approved and requested projects, and the machines T3 is linked to
        kaylee t3-login  sign in to T3 for another month
+       kaylee cleanup   remove Kaylee's worktrees that no thread uses and that hold nothing new, after a yes
        kaylee version   the installed version
        sudo /usr/bin/kaylee approve NAME [FOLDER]
                         let remote callers start agents in a project
@@ -73,6 +74,7 @@ fn main() -> ExitCode {
         ["mail"] => with_settings_for_mail(|config| run(tools::serve_mail(Mail::new(config)))),
         ["check"] => with_settings(|config| run(check(config))),
         ["t3-login"] => sign_in_to_t3(),
+        ["cleanup"] => clean_up(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

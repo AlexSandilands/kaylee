@@ -22,21 +22,41 @@ async fn kaylee_alone_decides_the_permission_mode() {
     };
     let claude = json!({ "instanceId": "claudeAgent", "model": "claude-opus-5-5" });
 
-    // A worktree: T3 is not asked for a mode, so the project's default holds.
-    for more in [json!({}), json!({ "worktree": true }), json!({ "worktree": null })] {
+    // A worktree: T3 is not asked for a mode, so the project's default holds. Without origin/main, from main.
+    let (started, call, message) = start("kaylee_t3_start_thread", json!({ "worktree": true })).await;
+    let branch = started["branch"].as_str().unwrap();
+    assert!(branch.starts_with("kaylee/look-at-this-"), "{branch}");
+    assert_eq!(
+        call,
+        json!({
+            "projectId": "p-kaylee", "title": "Look: at this", "modelSelection": claude, "message": null,
+            "clientRequestId": null,
+            "workspaceStrategy": { "type": "worktree", "baseRef": "main", "startFromOrigin": false, "branch": branch },
+        })
+    );
+    assert_eq!([&started["permission_mode"], &started["project"]], ["full-access", "kaylee"]);
+    assert_eq!(started["works_in"], "a new worktree and branch");
+    assert!(started.get("note").is_none());
+    assert!(!message.contains("checkout") && !message.contains("t3_worktree_handoff"));
+
+    // Left out: the project's own folder in Auto, told to move into a worktree of Kaylee's before it changes code.
+    let handoff = Regex::new(
+        r#"t3_worktree_handoff with branch "kaylee/look-at-this-[0-9a-f]{6}", baseRef "main" and startFromOrigin false"#,
+    )
+    .unwrap();
+    for more in [json!({}), json!({ "worktree": null })] {
         let (started, call, message) = start("kaylee_t3_start_thread", more).await;
-        let branch = started["branch"].as_str().unwrap();
-        assert!(branch.starts_with("kaylee/look-at-this-"), "{branch}");
         assert_eq!(
             call,
             json!({
                 "projectId": "p-kaylee", "title": "Look: at this", "modelSelection": claude, "message": null,
-                "clientRequestId": null,
-                "workspaceStrategy": { "type": "worktree", "baseRef": "main", "branch": branch },
+                "clientRequestId": null, "workspaceStrategy": { "type": "root" }, "runtimeMode": "auto",
             })
         );
-        assert_eq!([&started["permission_mode"], &started["project"]], ["full-access", "kaylee"]);
-        assert!(!message.contains("checkout"));
+        assert_eq!([&started["permission_mode"], &started["branch"]], [&json!("auto"), &Value::Null]);
+        assert_eq!(started["works_in"], "the project's own folder, until it moves into a new worktree");
+        assert!(message.contains("owner's own checkout"), "{message}");
+        assert!(handoff.is_match(&message), "{message}");
     }
 
     let (started, call, message) = start("kaylee_t3_start_thread", json!({ "worktree": false })).await;
@@ -48,7 +68,8 @@ async fn kaylee_alone_decides_the_permission_mode() {
         })
     );
     assert_eq!([&started["permission_mode"], &started["branch"]], [&json!("auto"), &Value::Null]);
-    assert!(message.contains("owner's own checkout"));
+    assert_eq!(started["works_in"], "the project's own folder");
+    assert!(message.contains("owner's own checkout") && !message.contains("t3_worktree_handoff"));
 
     let (started, call, message) = start("kaylee_t3_start_scratch_thread", json!({ "worktree": true })).await;
     assert_eq!(
@@ -68,6 +89,106 @@ async fn kaylee_alone_decides_the_permission_mode() {
             tool["inputSchema"]["properties"].as_object().into_iter().flat_map(|all| all.keys()).collect();
         assert!(!inputs.iter().any(|name| name.to_lowercase().ends_with("mode")), "{}: {inputs:?}", tool["name"]);
     }
+}
+
+#[tokio::test]
+async fn a_new_worktree_starts_from_origin_main_if_the_project_has_it() {
+    let kaylee = Kaylee::start(&[]).await;
+    let folder = kaylee.temp.path().canonicalize().unwrap().join("code/kaylee");
+    real_project(&folder);
+    let base = async || {
+        let start = json!({ "project_name": "kaylee", "title": "t", "prompt": "p", "worktree": true });
+        kaylee.call("kaylee_t3_start_thread", start).await.unwrap();
+        let strategy = kaylee.t3.calls_to("t3_thread_launch").pop().unwrap()["workspaceStrategy"].clone();
+        [strategy["baseRef"].clone(), strategy["startFromOrigin"].clone()]
+    };
+    assert_eq!(base().await, [json!("main"), json!(false)]);
+    // A remote that was never fetched has no main to start from.
+    git(&folder, &["remote", "add", "origin", "https://example.com/kaylee.git"]);
+    assert_eq!(base().await, [json!("main"), json!(false)]);
+    git(&folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    assert_eq!(base().await, [json!("origin/main"), json!(true)]);
+}
+
+#[tokio::test]
+async fn continue_in_works_in_the_worktree_of_an_earlier_thread_of_the_same_project() {
+    let kaylee = Kaylee::start(&[("KAYLEE_STARTS_PER_HOUR", "50")]).await;
+    let (t3, home) = (&kaylee.t3, kaylee.temp.path().canonicalize().unwrap());
+    approve_machine(&kaylee.projects, "bridge", BRIDGE, true, "yes");
+    let worktree = "/home/owner/.t3/worktrees/kaylee/kaylee-fix-it-0a1b2c";
+    t3.add("worked", "p-kaylee", json!({ "worktreePath": worktree, "branch": "kaylee/fix-it-0a1b2c" }));
+    t3.add("in-aboard", "p-aboard", json!({ "worktreePath": "/w/aboard", "branch": "kaylee/a" }));
+    t3.add("in-folder", "p-kaylee", json!({ "worktreePath": home.join("code/kaylee/"), "branch": "main" }));
+    t3.add("odd-path", "p-kaylee", json!({ "worktreePath": "/w/odd\u{1b}[2K" }));
+    t3.add("owners", "p-kaylee", json!({ "worktreePath": "/w/t3-mine", "branch": "t3/mine" }));
+    // Two agents never work in one tree at once.
+    for (id, busy) in [
+        ("running", json!({ "status": "running", "activeRunId": "run-2" })),
+        ("asking", json!({ "pendingRequestCount": 1 })),
+    ] {
+        let mut thread = json!({ "worktreePath": format!("/w/{id}"), "branch": format!("kaylee/{id}") });
+        thread.as_object_mut().unwrap().extend(busy.as_object().unwrap().clone());
+        t3.add(id, "p-kaylee", thread);
+    }
+    let start = async |more: Value| {
+        let mut arguments = json!({ "project_name": "kaylee", "title": "Go on", "prompt": "p" });
+        arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        kaylee.call("kaylee_t3_start_thread", arguments).await
+    };
+
+    // The path and branch come from T3, and the mode is the project's own, as in a new worktree.
+    for more in [json!({ "continue_in": "worked" }), json!({ "continue_in": "worked", "worktree": true })] {
+        let started = start(more).await.unwrap();
+        assert_eq!([&started["branch"], &started["permission_mode"]], ["kaylee/fix-it-0a1b2c", "full-access"]);
+        assert_eq!(started["works_in"], "the worktree of the thread in continue_in");
+        let call = t3.calls_to("t3_thread_launch").pop().unwrap();
+        assert_eq!(call["workspaceStrategy"], json!({ "type": "existing_worktree", "worktreePath": worktree }));
+        assert_eq!([&call["projectId"], &call["runtimeMode"]], [&json!("p-kaylee"), &Value::Null]);
+        let message = call["message"].as_str().unwrap();
+        assert!(!message.contains("checkout"));
+        assert!(message.contains("worktree of an earlier thread") && message.contains("Keep them"), "{message}");
+    }
+
+    // Nor while a thread that went on there earlier still works.
+    t3.add("follow-up", "p-kaylee", json!({ "worktreePath": format!("{worktree}/"), "status": "running" }));
+    let said = start(json!({ "continue_in": "worked" })).await.unwrap_err();
+    assert!(said.contains("follow-up still works in that worktree"), "{said}");
+    t3.add("follow-up", "p-kaylee", json!({ "status": "completed", "activeRunId": null }));
+    start(json!({ "continue_in": "worked" })).await.unwrap();
+
+    let launched = t3.calls_to("t3_thread_launch").len();
+    for (more, why) in [
+        (json!({ "continue_in": "worked", "worktree": false }), "not with worktree=false"),
+        (json!({ "continue_in": "thread-1" }), "has no worktree of its own"),
+        (json!({ "continue_in": "in-folder" }), "has no worktree of its own"),
+        (json!({ "continue_in": "odd-path" }), "has no worktree of its own"),
+        (json!({ "continue_in": "owners" }), "only in a worktree that Kaylee made, on a kaylee/ branch"),
+        (json!({ "continue_in": "running" }), "still works or waits for an answer"),
+        (json!({ "continue_in": "asking" }), "still works or waits for an answer"),
+        (json!({ "continue_in": "in-aboard" }), "must be a thread of the same project, on the same machine"),
+        (json!({ "continue_in": "bridge/thread-1" }), "must be a thread of the same project, on the same machine"),
+        (json!({ "continue_in": "other-project" }), "no such thread"),
+        (json!({ "continue_in": "../x" }), "that is not a thread id"),
+    ] {
+        let said = start(more.clone()).await.unwrap_err();
+        assert!(said.contains(why), "{more}: {said}");
+    }
+    // On the other machine, its id names it. Without the machine in it, the id is one of the host.
+    let mut there = json!({ "machine": "bridge", "project_name": "garden", "continue_in": "bridge/thread-1" });
+    assert!(start(there.clone()).await.unwrap_err().contains("has no worktree of its own"));
+    there["continue_in"] = "thread-1".into();
+    assert!(
+        start(there.clone()).await.unwrap_err().contains("must be a thread of the same project, on the same machine")
+    );
+    assert_eq!(t3.calls_to("t3_thread_launch").len(), launched);
+    assert!(t3.there().calls_to("t3_thread_launch").is_empty());
+
+    let path = "/home/box/.t3/worktrees/garden/kaylee-x";
+    t3.there().add("worked", "b-garden", json!({ "worktreePath": path, "branch": "kaylee/x" }));
+    there["continue_in"] = "bridge/worked".into();
+    assert_eq!(start(there).await.unwrap()["branch"], "kaylee/x");
+    let call = t3.there().calls_to("t3_thread_launch").pop().unwrap();
+    assert_eq!(call["workspaceStrategy"], json!({ "type": "existing_worktree", "worktreePath": path }));
 }
 
 #[tokio::test]
@@ -124,7 +245,13 @@ async fn provider_model_and_effort_must_exist() {
     // One that T3 does not list.
     let started = start(project, json!({ "model": "claude-old-1" })).await.unwrap();
     assert_eq!([&started["model"], &started["effort"]], [&json!("claude-old-1"), &Value::Null]);
-    assert_eq!(start(project, slow).await.unwrap()["effort"], "low");
+    // Without Auto, a start that leaves the place out gets a worktree, and says why.
+    let started = start(project, slow).await.unwrap();
+    assert_eq!(started["effort"], "low");
+    assert!(started["branch"].as_str().unwrap().starts_with("kaylee/t-"));
+    assert!(started["note"].as_str().unwrap().starts_with("careful has no Auto permission mode"), "{started}");
+    let call = kaylee.t3.calls_to("t3_thread_launch").pop().unwrap();
+    assert_eq!([&call["workspaceStrategy"]["type"], &call["runtimeMode"]], [&json!("worktree"), &Value::Null]);
 
     let models = kaylee.call("kaylee_t3_list_models", json!({})).await.unwrap();
     assert_eq!([&models["default_provider"], &models["default_model"]], ["claudeAgent", "claude-opus-5-5"]);

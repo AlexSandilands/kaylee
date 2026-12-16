@@ -1,6 +1,7 @@
 //! The T3 tools, with a fake T3 that keeps threads, questions and sign-ins as the real one does. The fake is here,
-//! and the tests are in `sign_in`, `threads` and `machines`.
+//! and the tests are in `sign_in`, `threads`, `machines` and `cleanup`.
 
+mod cleanup;
 mod machines;
 mod sign_in;
 mod threads;
@@ -22,6 +23,7 @@ use axum::{
     routing::post,
 };
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use regex::Regex;
 use reqwest::{StatusCode, Url};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -45,7 +47,7 @@ use super::{
 };
 use crate::{
     Refusal, config,
-    tests::fixtures::{approve_machine, switch_tool},
+    tests::fixtures::{approve, approve_machine, switch_tool},
     tests::{Kaylee, LOG, listen},
 };
 
@@ -546,6 +548,30 @@ fn capabilities(search: Option<&str>) -> Value {
     let mut careful = provider("careful", true, json!([{ "id": "slow", "options": effort("variant") }]));
     careful["runtimeModes"] = json!(["approval-required"]);
     json!({ "providers": [claude, gemini, codex, careful, provider("cursor", false, json!([{ "id": "c" }]))] })
+}
+
+/// Git in `folder`, without the settings of whoever runs the tests. Its output.
+pub fn git(folder: &Path, args: &[&str]) -> String {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    String::from_utf8(done.stdout).unwrap()
+}
+
+/// Makes an approved folder of the test a real Git project, with one commit on main.
+pub fn real_project(folder: &Path) {
+    fs::remove_dir_all(folder.join(".git")).unwrap();
+    git(folder, &["init", "-q", "-b", "main"]);
+    fs::write(folder.join("README"), "Hello\n").unwrap();
+    git(folder, &["add", "README"]);
+    git(folder, &["commit", "-q", "-m", "First"]);
 }
 
 /// The thread ids in a list or in matches.

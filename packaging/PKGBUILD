@@ -13,6 +13,7 @@ license=(MIT)
 depends=(bash ca-certificates coreutils diffutils gcc-libs glibc grep procps-ng python sed systemd tmux)
 makedepends=(cargo)
 optdepends=(
+  "git: kaylee cleanup, and new worktrees from origin/main"
   "pass: the keyring for mail"
   "protonmail-bridge-core: mail"
   "tailscale: reaching the MCP server from Claude"

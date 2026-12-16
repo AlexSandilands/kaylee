@@ -29,8 +29,11 @@ async fn every_t3_tool_works_on_another_machine_and_only_there() {
     let start = json!({ "machine": "bridge", "project_name": "Garden", "title": "t", "prompt": "p" });
     let mut checkout = start.clone();
     checkout["worktree"] = false.into();
+    let mut worktree = start.clone();
+    worktree["worktree"] = true.into();
     for (tool, arguments, project, mode) in [
-        ("kaylee_t3_start_thread", &start, json!("garden"), "full-access"),
+        ("kaylee_t3_start_thread", &worktree, json!("garden"), "full-access"),
+        ("kaylee_t3_start_thread", &start, json!("garden"), "auto"),
         ("kaylee_t3_start_thread", &checkout, json!("garden"), "auto"),
         ("kaylee_t3_start_scratch_thread", &start, Value::Null, "auto"),
     ] {
@@ -60,8 +63,9 @@ async fn every_t3_tool_works_on_another_machine_and_only_there() {
     let thread = call("kaylee_t3_get_thread", one).await;
     assert!(thread["last_reply"].as_str().unwrap().starts_with("xyyy"), "{thread}");
 
-    // Every single call named the other machine, so nothing happened on the host.
-    for (tool, arguments) in t3.calls() {
+    // Every single call named the other machine, so nothing happened on the host. Only the list of links, which
+    // a start reads for the link's access, is the host's own.
+    for (tool, arguments) in t3.calls().into_iter().filter(|(tool, _)| tool != "t3_environment_links") {
         assert_eq!(arguments["environmentId"], BRIDGE, "{tool}");
     }
     assert!(t3.lock().done.is_empty());
@@ -354,4 +358,39 @@ async fn the_owner_sees_the_links_and_how_they_are() {
     let before = t3.calls().len();
     assert!(server.check_machines().await.is_empty() && server.machines().await.unwrap().is_empty());
     assert_eq!(t3.calls().len(), before);
+}
+
+#[tokio::test]
+async fn another_machine_starts_from_origin_and_without_auto_in_a_worktree() {
+    let kaylee = Kaylee::start(&[("KAYLEE_STARTS_PER_HOUR", "50")]).await;
+    let (t3, there) = (&kaylee.t3, kaylee.t3.there());
+    approve_machine(&kaylee.projects, "bridge", BRIDGE, true, "yes");
+    let start = json!({ "machine": "bridge", "project_name": "garden", "title": "Fix it", "prompt": "p" });
+
+    // Kaylee cannot look there, so a new worktree always starts from origin/main.
+    let mut worktree = start.clone();
+    worktree["worktree"] = true.into();
+    let started = kaylee.call("kaylee_t3_start_thread", worktree).await.unwrap();
+    let sent = there.calls_to("t3_thread_launch").pop().unwrap();
+    let strategy =
+        json!({ "type": "worktree", "baseRef": "origin/main", "startFromOrigin": true, "branch": started["branch"] });
+    assert_eq!(sent["workspaceStrategy"], strategy);
+    let started = kaylee.call("kaylee_t3_start_thread", start.clone()).await.unwrap();
+    assert!(started.get("note").is_none());
+    let sent = there.calls_to("t3_thread_launch").pop().unwrap();
+    assert!(sent["message"].as_str().unwrap().contains(r#"baseRef "origin/main" and startFromOrigin true"#));
+
+    // A link below Auto: a new worktree instead of the folder there, which T3 would refuse.
+    for access in ["auto-accept-edits", "approval-required", "something new"] {
+        t3.lock().links.as_mut().unwrap()[0]["access"] = access.into();
+        let started = kaylee.call("kaylee_t3_start_thread", start.clone()).await.unwrap();
+        let note = started["note"].as_str().unwrap();
+        assert!(note.starts_with("the link to bridge does not allow Auto"), "{note}");
+        assert!(started["branch"].as_str().unwrap().starts_with("kaylee/fix-it-"));
+        let sent = there.calls_to("t3_thread_launch").pop().unwrap();
+        assert_eq!([&sent["workspaceStrategy"]["type"], &sent["runtimeMode"]], [&json!("worktree"), &Value::Null]);
+    }
+    t3.lock().links.as_mut().unwrap()[0]["access"] = "full-access".into();
+    let started = kaylee.call("kaylee_t3_start_thread", start).await.unwrap();
+    assert_eq!([&started["permission_mode"], &started["branch"]], [&json!("auto"), &Value::Null]);
 }

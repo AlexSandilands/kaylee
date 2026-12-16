@@ -12,7 +12,7 @@ Rust, and a short Python script that is all that runs as root.
   └─ as you:  everything else, passed on to
        ├─ /usr/lib/kaylee/*.sh (deploy/bin)         setup, status, restart, remove, Remote Control, mail
        └─ /usr/lib/kaylee/kaylee-server (mcp/kaylee/src)
-            serve, mail, check, projects, t3-login, version
+            serve, mail, check, projects, t3-login, cleanup, version
 ```
 
 ## The repo
@@ -34,13 +34,13 @@ Rust, and a short Python script that is all that runs as root.
 
 | File in `mcp/kaylee/src` | Job |
 | - | - |
-| `main.rs`, `cli.rs`, `error.rs` | The commands of the server: `serve`, `mail`, `check`, `projects`, `t3-login`, `version`; the refusal that every tool can answer with |
+| `main.rs`, `cli.rs`, `error.rs` | The commands of the server: `serve`, `mail`, `check`, `projects`, `t3-login`, `cleanup`, `version`; the refusal that every tool can answer with |
 | `config.rs` | Settings, see [example.env](../mcp/kaylee/example.env) |
 | `http.rs`, `auth.rs` | The public side: origin and token checks, limits, sign-in metadata |
 | `tools/`, `limit.rs` | Every tool Claude can see, one file per area, and the log; the hourly limits |
-| `projects/` | The approved projects and machines, and requests |
+| `projects/` | The approved projects and machines, and requests; `git.rs` runs Git in an approved folder |
 | `switches.rs` | The tools that are switched off |
-| `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
+| `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines, `cleanup.rs` finds the worktrees that `kaylee cleanup` removes; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
 | `aboard.rs` | Aboard |
 | `mail/` | `mod.rs` lists, searches and reads; `change.rs` marks, labels and moves; `imap.rs` talks to the app; `text.rs` and `html.rs` clean messages |
 | `tests/`, `t3/tests/`, `mail/tests.rs` | The server over HTTP, the T3 tools with a fake T3, and mail against a fake app |
@@ -58,6 +58,8 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 - **Only `t3/open.rs` finds a single thread**, and only one that `t3/areas.rs` lets Kaylee see.
 - **Only `projects/` reads the approved lists**, and `switches.rs` the switched-off tools beside them, at fixed paths.
   No setting or environment variable moves them.
+- **Only `kaylee cleanup` removes files, worktrees or branches**, through `t3/cleanup.rs` and `projects/git.rs`, on the host, after a yes in a
+  terminal. No tool reaches it. Git runs with `--git-dir` and `--work-tree` set to an approved folder, or in a worktree that Git listed for one.
 - **Only the root script writes them.** The server never writes in `/etc/kaylee`, and refuses to run as root.
 - **Only `mail/imap.rs` talks to the mail app**, and opens mailboxes read-only, except in `Changing`. That checks
   where each message may go, and has no command that deletes mail or puts it in Trash, Spam, Drafts or Sent.
