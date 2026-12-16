@@ -1,7 +1,10 @@
-//! The commands of the server other than `serve` and `mail`: `check`, `projects` and `t3-login`, and what every
-//! command needs to load its settings and run.
+//! The commands of the server other than `serve` and `mail`: `check`, `projects`, `t3-login` and `cleanup`, and what
+//! every command needs to load its settings and run.
 
-use std::path::Path;
+use std::{
+    io::{IsTerminal, Write},
+    path::Path,
+};
 
 use crate::{
     Refusal, Result,
@@ -12,7 +15,7 @@ use crate::{
     projects::Projects,
     refuse,
     switches::Switches,
-    t3::{Login, T3, show_links, show_machine, sign_in_file},
+    t3::{Login, T3, show_links, show_machine, shown, sign_in_file},
 };
 
 /// systemd does not restart the server after this one: see `kaylee-mcp.service`.
@@ -144,4 +147,50 @@ pub async fn check(config: Config) -> Result<()> {
         None => report("mail", Ok("not set up".into())),
     }
     if failed { refuse("some checks failed") } else { Ok(()) }
+}
+
+/// `kaylee cleanup`: removes Kaylee's worktrees that nothing needs any more, in the approved projects on this machine.
+/// It lists them first and removes them only after a yes typed in a terminal. There is no way around that question.
+pub async fn clean_up(config: Config) -> Result<()> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return refuse("kaylee cleanup asks before it removes anything, so it only runs in a terminal");
+    }
+    let t3 = T3::new(&config, Projects::system());
+    t3.check_sign_in()?;
+    let sweep = t3.sweep().await?;
+    for line in &sweep.kept {
+        println!("keep    {line}");
+    }
+    if sweep.leftovers.is_empty() {
+        println!("Nothing to remove.");
+        return Ok(());
+    }
+    for leftover in &sweep.leftovers {
+        let worktree = &leftover.worktree;
+        println!("remove  {}  {}  (branch {})", leftover.project, shown(&worktree.path), worktree.branch);
+    }
+    print!(
+        "\nRemove these {} worktrees and their branches? No thread in T3 uses them, and they hold nothing that main \
+         lacks. [y/N] ",
+        sweep.leftovers.len()
+    );
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+        println!("Nothing was removed.");
+        return Ok(());
+    }
+    let mut failed = false;
+    for (leftover, outcome) in t3.remove(sweep.leftovers).await? {
+        let path = shown(&leftover.worktree.path);
+        match outcome {
+            Ok(()) => println!("removed {path}"),
+            Err(why) => {
+                failed = true;
+                println!("kept    {path}: {why}");
+            }
+        }
+    }
+    if failed { refuse("some worktrees were kept") } else { Ok(()) }
 }

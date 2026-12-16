@@ -2,7 +2,7 @@
 
 | Tool | Does |
 | - | - |
-| `kaylee_t3_start_thread` | Starts an agent in an approved project, in a new worktree and a new branch from `main`, or with `worktree=false` in the project's own folder; returns an id |
+| `kaylee_t3_start_thread` | Starts an agent in an approved project: in the project's own folder, moving into a new worktree and branch before it changes code; with `worktree=true` in a new one from the start, with `continue_in` in an earlier thread's, or with `worktree=false` only in the project's folder ([T3](t3.md#what-a-thread-may-do)); returns an id |
 | `kaylee_t3_start_scratch_thread` | Starts an agent for a general job outside any project, such as checking a system setting |
 | `kaylee_t3_send_message` | Answers the question a thread waits on, or sends a follow-up if there is none |
 | `kaylee_t3_stop_thread` | Stops what a thread is doing, like the Stop button in T3 |

@@ -45,7 +45,8 @@ pub struct Models {
 struct ProviderModels {
     provider: String,
     name: Option<String>,
-    /// Without it, only kaylee_t3_start_thread with a worktree can use this provider.
+    /// Without it, kaylee_t3_start_thread starts in a new worktree, and worktree=false and threads outside a project
+    /// are refused.
     has_auto_mode: bool,
     models: Vec<ModelEfforts>,
     /// More models that T3 does not list. They work too, by their exact id.
@@ -119,15 +120,23 @@ impl ModelOption {
 }
 
 impl Chosen {
+    pub fn has_auto(&self) -> bool {
+        self.provider.has_auto()
+    }
+
+    pub fn provider(&self) -> &str {
+        &self.provider.provider_instance_id
+    }
+
     /// T3 would refuse it too, but without saying what to do instead.
     pub fn need_auto(&self) -> Result<()> {
-        if self.provider.has_auto() {
+        if self.has_auto() {
             return Ok(());
         }
         refuse(format!(
             "{} has no Auto permission mode, which a thread without its own worktree needs. Use another provider, or \
-             kaylee_t3_start_thread with a worktree",
-            self.provider.provider_instance_id
+             for a project kaylee_t3_start_thread without worktree=false: it then starts in a new worktree",
+            self.provider()
         ))
     }
 }

@@ -19,7 +19,7 @@ Two steps, and both are yours. No tool of Kaylee links a machine or approves one
    | - | - |
    | Full access | Start threads in the mode that the project has there. Message, stop and settle **every** thread in the projects there |
    | Auto | Start threads, at most in Auto. Change only threads that came through this link |
-   | Auto-accept edits, or Supervised | The same, at most in that mode. Starts with `worktree=false` and outside a project are refused, as they need Auto |
+   | Auto-accept edits, or Supervised | The same, at most in that mode. Starts with `worktree=false` and outside a project are refused, as they need Auto, and a start that leaves out `worktree` goes to a new worktree |
    | Read only | Only list, search and read threads. She cannot start, message, stop or settle any |
 
    Reading is not limited: with any access, she can read all threads in the projects there. Below Full access, T3 also skips the
@@ -50,8 +50,9 @@ stop agents that are running there. Removing the link in T3 stops Kaylee too, an
 - **Ask for it by name:** "start a thread on bridge". `kaylee_projects_list` shows the approved machines, whether they answer, and
   their projects.
 - **Projects there** go by the last part of their folder, not by their title in T3. If two have the same name, neither can be used until
-  you rename a folder or take one out of T3. A project in a folder called `scratch` is left out. For a worktree, a project needs a
-  branch called `main`, as on the host.
+  you rename a folder or take one out of T3. A project in a folder called `scratch` is left out. A new worktree there always starts
+  from `origin/main`, as Kaylee cannot look into the project. If she cannot read the link's access, a start that leaves out
+  `worktree` goes to a new worktree. `kaylee cleanup` does not reach the machine.
 - **Thread ids** start with the machine's name, as in `bridge/…`, so that messages and stops go to the right one. If you
   approve the machine under another name, ids from before no longer work.
 - **If it does not work,** the answer says why: the machine does not answer, is not linked, its link has expired, the link does not

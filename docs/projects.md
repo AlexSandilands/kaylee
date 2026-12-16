@@ -1,8 +1,8 @@
 # Projects
 
 The approved list is `/etc/kaylee/projects`, one `name /folder` per line, and belongs to root. `kaylee_t3_start_thread`
-needs a project that T3 has too, with the same folder. For a worktree it must have a branch called `main`; there is no
-setting for another name.
+needs a project that T3 has too, with the same folder. A new worktree starts from `origin/main` if the project has it, and
+otherwise from `main`; there is no setting for another name.
 
 1. `kaylee_projects_request` takes the name of a Git project in `~/Projects` and saves a request in
    `/var/lib/kaylee/requests`. That is all a remote caller can do.
@@ -22,3 +22,19 @@ root stays small enough to read. It comes with the signed package, which GitHub 
 [what you trust](releases.md#what-you-trust). The server refuses to run as root, and so does everything else in Kaylee.
 
 **This protects the list, and nothing more.** See the first risk in [Security and risks](security.md#risks).
+
+## Leftover worktrees
+
+T3 keeps a thread's worktree, and its branch, after the thread is deleted. `kaylee cleanup` on the host lists Kaylee's worktrees in
+the approved projects, says which it would remove and why it keeps the others, and asks. After a yes it removes each worktree with
+`git worktree remove`, never forced, and then its branch. It removes one only if all of these hold:
+
+- Its branch starts with `kaylee/`, and Git has not locked it. Worktrees of T3's own `t3/…` branches are left alone.
+- No thread in T3 works in it, settled threads too. A thread that has just started has no commits yet, so this is the check that
+  keeps it.
+- Its branch has no commits that `main` or `origin/main` lack.
+- Nothing in it is changed or untracked.
+
+It asks T3 about every thread of the project. If T3 does not answer, or the sign-in has ended, it removes nothing. It checks
+again after the yes, and keeps what changed since the list. It needs a terminal, and has no option that skips the question. It
+is not a tool, so no caller can run it, and it does not reach [other machines](other-machines.md).

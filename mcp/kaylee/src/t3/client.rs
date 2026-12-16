@@ -234,6 +234,14 @@ impl Site<'_> {
         }
     }
 
+    /// Whether a thread can be started in Auto here. On another machine the link's access decides, and a link
+    /// that cannot be checked counts as no.
+    pub async fn allows_auto(&self) -> bool {
+        let Some(machine) = &self.machine else { return true };
+        let Ok(links) = self.client.links().await else { return false };
+        links.iter().any(|link| link.id == machine.id && ["auto", "full-access"].contains(&link.access.as_str()))
+    }
+
     pub async fn read(&self, tool: Tool, arguments: Value) -> Result<Value> {
         match self.ask(tool, arguments, READ).await {
             Ok(answer) => Ok(answer),
