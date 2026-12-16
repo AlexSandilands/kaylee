@@ -171,7 +171,7 @@ pub async fn clean_up(config: Config) -> Result<()> {
     }
     print!(
         "\nRemove these {} worktrees and their branches? No thread in T3 uses them, and they hold nothing that main \
-         lacks. [y/N] ",
+         lacks, apart from files Git ignores, such as build output or a local .env, which go too. [y/N] ",
         sweep.leftovers.len()
     );
     let _ = std::io::stdout().flush();

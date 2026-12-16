@@ -120,6 +120,16 @@ async fn continue_in_works_in_the_worktree_of_an_earlier_thread_of_the_same_proj
     t3.add("in-aboard", "p-aboard", json!({ "worktreePath": "/w/aboard", "branch": "kaylee/a" }));
     t3.add("in-folder", "p-kaylee", json!({ "worktreePath": home.join("code/kaylee/"), "branch": "main" }));
     t3.add("odd-path", "p-kaylee", json!({ "worktreePath": "/w/odd\u{1b}[2K" }));
+    t3.add("owners", "p-kaylee", json!({ "worktreePath": "/w/t3-mine", "branch": "t3/mine" }));
+    // Two agents never work in one tree at once.
+    for (id, busy) in [
+        ("running", json!({ "status": "running", "activeRunId": "run-2" })),
+        ("asking", json!({ "pendingRequestCount": 1 })),
+    ] {
+        let mut thread = json!({ "worktreePath": worktree, "branch": "kaylee/fix-it-0a1b2c" });
+        thread.as_object_mut().unwrap().extend(busy.as_object().unwrap().clone());
+        t3.add(id, "p-kaylee", thread);
+    }
     let start = async |more: Value| {
         let mut arguments = json!({ "project_name": "kaylee", "title": "Go on", "prompt": "p" });
         arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -134,7 +144,9 @@ async fn continue_in_works_in_the_worktree_of_an_earlier_thread_of_the_same_proj
         let call = t3.calls_to("t3_thread_launch").pop().unwrap();
         assert_eq!(call["workspaceStrategy"], json!({ "type": "existing_worktree", "worktreePath": worktree }));
         assert_eq!([&call["projectId"], &call["runtimeMode"]], [&json!("p-kaylee"), &Value::Null]);
-        assert!(!call["message"].as_str().unwrap().contains("checkout"));
+        let message = call["message"].as_str().unwrap();
+        assert!(!message.contains("checkout"));
+        assert!(message.contains("worktree of an earlier thread") && message.contains("Keep them"), "{message}");
     }
 
     let launched = t3.calls_to("t3_thread_launch").len();
@@ -143,6 +155,9 @@ async fn continue_in_works_in_the_worktree_of_an_earlier_thread_of_the_same_proj
         (json!({ "continue_in": "thread-1" }), "has no worktree of its own"),
         (json!({ "continue_in": "in-folder" }), "has no worktree of its own"),
         (json!({ "continue_in": "odd-path" }), "has no worktree of its own"),
+        (json!({ "continue_in": "owners" }), "only in a worktree that Kaylee made, on a kaylee/ branch"),
+        (json!({ "continue_in": "running" }), "still works or waits for an answer"),
+        (json!({ "continue_in": "asking" }), "still works or waits for an answer"),
         (json!({ "continue_in": "in-aboard" }), "must be a thread of the same project, on the same machine"),
         (json!({ "continue_in": "bridge/thread-1" }), "must be a thread of the same project, on the same machine"),
         (json!({ "continue_in": "other-project" }), "no such thread"),

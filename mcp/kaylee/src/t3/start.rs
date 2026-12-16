@@ -11,7 +11,7 @@ use super::{
     check_length,
     client::{Site, Tool},
     models::{self, Chosen},
-    text,
+    text, works,
 };
 use crate::{
     Result,
@@ -27,6 +27,10 @@ const CHECKOUT: &str = "\
 You are in the owner's own checkout of the project, not in a copy. It can hold work that is not \
 committed, and other programs may be using it. Keep all of that: do not discard, stash or commit changes \
 that are not yours, and do not switch branches, unless the request below asks for it.\n\n";
+const CONTINUED: &str = "\
+You are in the worktree of an earlier thread, on its branch. It can hold changes that thread did not \
+commit. Keep them: do not discard, stash or reset them, and do not switch branches, unless the request \
+below asks for it.\n\n";
 const SCRATCH: &str = "\
 This thread belongs to no project. It is for a general job on the owner's own machine, which runs \
 services they rely on, and its folder is only a place for notes. Look before you change anything. Do not \
@@ -167,7 +171,7 @@ impl T3 {
                 let launch = json!({
                     "projectId": area.id,
                     "workspaceStrategy": { "type": "existing_worktree", "worktreePath": path },
-                    "message": format!("{PREAMBLE}{prompt}"),
+                    "message": format!("{PREAMBLE}{CONTINUED}{prompt}"),
                 });
                 ("the worktree of the thread in continue_in", launch)
             }
@@ -216,7 +220,8 @@ impl T3 {
     }
 
     /// The worktree and branch of an earlier thread, as T3 has them. Only one of the same project on the same
-    /// machine, which Kaylee may see, and never the project's own folder.
+    /// machine, which Kaylee may see, never the project's own folder, and only one of Kaylee's own branches. A
+    /// thread that still works is refused, so that two agents never edit one tree at once.
     async fn worktree_of(&self, site: &Site<'_>, area: &Area, thread: &str) -> Result<(String, Option<String>)> {
         let open = self.open(thread).await?;
         let machine_id = |site: &Site<'_>| site.machine.as_ref().map(|machine| machine.id.clone());
@@ -233,14 +238,32 @@ impl T3 {
                     || (site.machine.is_none() && Path::new(path).canonicalize().ok() == Some(project.folder.clone()))
             })
         };
-        match path {
-            Some(path) if !path.is_empty() && !path.contains(char::is_control) && !own_folder(path) => {
-                Ok((path.into(), thread["branch"].as_str().map(Into::into)))
+        let path = match path {
+            Some(path) if !path.is_empty() && !path.contains(char::is_control) && !own_folder(path) => path,
+            _ => {
+                return refuse(
+                    "the thread in continue_in has no worktree of its own. Leave continue_in out to start in a new one",
+                );
             }
-            _ => refuse(
-                "the thread in continue_in has no worktree of its own. Leave continue_in out to start in a new one",
-            ),
+        };
+        // The owner's own worktrees, such as T3's t3/ ones, can hold work in progress that is not Kaylee's.
+        let branch = match thread["branch"].as_str() {
+            Some(branch) if branch.starts_with(git::BRANCHES) => branch,
+            _ => {
+                return refuse(format!(
+                    "continue_in works only in a worktree that Kaylee made, on a {} branch",
+                    git::BRANCHES
+                ));
+            }
+        };
+        let pending = thread["pendingRequestCount"].as_u64().unwrap_or_default();
+        if !thread["activeRunId"].is_null() || works(&text(&thread["status"])) || pending > 0 {
+            return refuse(
+                "the thread in continue_in still works or waits for an answer. Wait until it is done, or send it \
+                 a message with kaylee_t3_send_message",
+            );
         }
+        Ok((path.into(), Some(branch.into())))
     }
 }
 

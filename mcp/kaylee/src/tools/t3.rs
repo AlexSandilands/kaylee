@@ -31,7 +31,8 @@ pub struct NewThread {
     /// from the start: a new branch and worktree, in the project's default permission mode
     worktree: Option<bool>,
     /// thread_id of an earlier thread of the same project and machine, to work in its worktree and branch, such
-    /// as for a follow-up on its changes. Not with worktree=false
+    /// as for a follow-up on its changes. Only a thread that Kaylee started in a worktree, and that no longer
+    /// works or waits for an answer. Not with worktree=false
     continue_in: Option<String>,
 }
 

@@ -33,7 +33,8 @@ the approved projects, says which it would remove and why it keeps the others, a
 - No thread in T3 works in it, settled threads too. A thread that has just started has no commits yet, so this is the check that
   keeps it.
 - Its branch has no commits that `main` or `origin/main` lack.
-- Nothing in it is changed or untracked.
+- Nothing in it is changed or untracked. Files that Git ignores, such as build output or a local `.env`, do not count, and go
+  with it.
 
 It asks T3 about every thread of the project. If T3 does not answer, or the sign-in has ended, it removes nothing. It checks
 again after the yes, and keeps what changed since the list. It needs a terminal, and has no option that skips the question. It

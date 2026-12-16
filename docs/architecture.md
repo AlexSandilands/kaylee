@@ -58,7 +58,7 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 - **Only `t3/open.rs` finds a single thread**, and only one that `t3/areas.rs` lets Kaylee see.
 - **Only `projects/` reads the approved lists**, and `switches.rs` the switched-off tools beside them, at fixed paths.
   No setting or environment variable moves them.
-- **Only `kaylee cleanup` removes anything**, through `t3/cleanup.rs` and `projects/git.rs`, on the host, after a yes in a
+- **Only `kaylee cleanup` removes files, worktrees or branches**, through `t3/cleanup.rs` and `projects/git.rs`, on the host, after a yes in a
   terminal. No tool reaches it. Git runs with `--git-dir` and `--work-tree` set to an approved folder, or in a worktree that Git listed for one.
 - **Only the root script writes them.** The server never writes in `/etc/kaylee`, and refuses to run as root.
 - **Only `mail/imap.rs` talks to the mail app**, and opens mailboxes read-only, except in `Changing`. That checks
