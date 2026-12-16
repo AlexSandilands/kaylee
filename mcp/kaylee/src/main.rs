@@ -74,7 +74,7 @@ fn main() -> ExitCode {
         ["mail"] => with_settings_for_mail(|config| run(tools::serve_mail(Mail::new(config)))),
         ["check"] => with_settings(|config| run(check(config))),
         ["t3-login"] => sign_in_to_t3(),
-        ["cleanup"] => with_settings(|config| run(clean_up(config))),
+        ["cleanup"] => clean_up(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

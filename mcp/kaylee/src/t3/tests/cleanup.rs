@@ -19,12 +19,7 @@ async fn cleanup_removes_only_what_no_thread_uses_and_holds_nothing_new() {
     let kaylee = Kaylee::start(&[]).await;
     let (t3, home) = (&kaylee.t3, kaylee.temp.path().canonicalize().unwrap());
     real_project(&home.join("code/kaylee"));
-    let server = T3 {
-        client: Client::new(&t3.url, &t3.home),
-        model: String::new(),
-        projects: kaylee.projects.clone(),
-        scratch: PathBuf::new(),
-    };
+    let server = T3::on_host(&t3.url, &t3.home, kaylee.projects.clone());
 
     // A thread works in one, and a settled one in another. Both stay, though they hold nothing new.
     let live = worktree(&home, "kaylee/live", "live");
@@ -93,12 +88,7 @@ async fn cleanup_removes_nothing_when_t3_cannot_tell() {
     let kaylee = Kaylee::start(&[]).await;
     let (t3, home) = (&kaylee.t3, kaylee.temp.path().canonicalize().unwrap());
     real_project(&home.join("code/kaylee"));
-    let server = T3 {
-        client: Client::new(&t3.url, &t3.home),
-        model: String::new(),
-        projects: kaylee.projects.clone(),
-        scratch: PathBuf::new(),
-    };
+    let server = T3::on_host(&t3.url, &t3.home, kaylee.projects.clone());
     let gone = worktree(&home, "kaylee/gone", "gone");
     // An approved project that T3 has no project for, as when its folder moved: its worktrees stay.
     let lost = home.join("code/lost");

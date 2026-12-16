@@ -151,11 +151,19 @@ pub async fn check(config: Config) -> Result<()> {
 
 /// `kaylee cleanup`: removes Kaylee's worktrees that nothing needs any more, in the approved projects on this machine.
 /// It lists them first and removes them only after a yes typed in a terminal. There is no way around that question.
-pub async fn clean_up(config: Config) -> Result<()> {
+/// Like `kaylee t3-login`, it needs only T3's address and HOME, as the server's settings are not in a terminal.
+pub fn clean_up() -> Done {
+    let url = config::t3_url(setting).map_err(|why| (BAD_SETTINGS, why))?;
+    let Some(home) = setting("HOME").filter(|home| !home.is_empty()) else {
+        return Err((BAD_SETTINGS, Refusal("HOME is not set".into())));
+    };
+    run(clean_up_with(T3::on_host(&url, Path::new(&home), Projects::system())))
+}
+
+async fn clean_up_with(t3: T3) -> Result<()> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return refuse("kaylee cleanup asks before it removes anything, so it only runs in a terminal");
     }
-    let t3 = T3::new(&config, Projects::system());
     t3.check_sign_in()?;
     let sweep = t3.sweep().await?;
     for line in &sweep.kept {

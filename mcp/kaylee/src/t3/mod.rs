@@ -23,7 +23,10 @@ mod start;
 pub mod tests;
 mod threads;
 
-use std::{path::PathBuf, sync::LazyLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use regex::Regex;
 use serde_json::Value;
@@ -72,6 +75,12 @@ impl T3 {
             projects,
             scratch: config.home.join(".t3/scratch"),
         }
+    }
+
+    /// For `kaylee cleanup`, which needs only T3 on this machine, so not the server's other settings. It starts no
+    /// threads, so it has no model.
+    pub fn on_host(t3_url: &str, home: &Path, projects: Projects) -> Self {
+        T3 { client: Client::new(t3_url, home), model: String::new(), projects, scratch: home.join(".t3/scratch") }
     }
 
     /// For the caller to pass on, once the sign-in has little time left.

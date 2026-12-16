@@ -40,3 +40,6 @@ It asks T3 about every thread of the project. If T3 does not answer, or the sign
 no project with the approved folder, as after the folder moved, that project's worktrees all stay. It checks
 again after the yes, and keeps what changed since the list. It needs a terminal, and has no option that skips the question. It
 is not a tool, so no caller can run it, and it does not reach [other machines](other-machines.md).
+
+Like `kaylee t3-login`, it needs no settings, unless you changed `KAYLEE_T3_URL`. Then run
+`(set -a; . ~/.config/kaylee/kaylee.env; kaylee cleanup)`.
