@@ -11,9 +11,9 @@ use std::{
 };
 
 use futures_util::future::try_join_all;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::{MAX_PAGE, MAX_PAGES, T3, array, client::Tool};
+use super::{T3, client::Tool, every_thread};
 use crate::{
     Result,
     projects::git::{self, Worktree},
@@ -54,10 +54,20 @@ impl T3 {
             if worktrees.is_empty() {
                 continue;
             }
-            // T3 can have more than one project for the folder.
+            // T3 can have more than one project for the folder. Without one, Kaylee cannot tell which threads
+            // work where, as when the folder moved, so all of them stay.
             let mut used = HashSet::new();
+            let mut known = false;
             for area in areas.iter().filter(|area| area.project.as_ref() == Some(&project)) {
                 used.extend(self.worktrees_in_use(&area.id).await?);
+                known = true;
+            }
+            if !known {
+                sweep.kept.push(format!(
+                    "{}: T3 has no project with its folder, so it is not known which threads use its worktrees",
+                    project.name
+                ));
+                continue;
             }
             for worktree in worktrees {
                 let why = if used.contains(&real(&worktree.path)) {
@@ -96,25 +106,8 @@ impl T3 {
     /// The folders that T3's threads of one project work in. Only a read of each thread says, so every one is read.
     async fn worktrees_in_use(&self, project_id: &str) -> Result<HashSet<PathBuf>> {
         let site = self.client.on(None);
-        let mut ids = Vec::new();
-        let mut cursor = Value::Null;
-        for page in 0.. {
-            if page == MAX_PAGES {
-                return refuse("T3 has too many threads in one project to be sure which worktrees they use");
-            }
-            let mut ask = json!({ "projectId": project_id, "limit": MAX_PAGE, "includeSubagents": true });
-            if !cursor.is_null() {
-                ask["cursor"] = cursor;
-            }
-            let listed = site.read(Tool::List, ask).await?;
-            ids.extend(
-                array(&listed["threads"])?.iter().filter_map(|thread| thread["threadId"].as_str()).map(String::from),
-            );
-            cursor = listed["nextCursor"].clone();
-            if cursor.is_null() {
-                break;
-            }
-        }
+        let threads = every_thread(&site, project_id).await?;
+        let ids: Vec<_> = threads.iter().filter_map(|thread| thread["threadId"].as_str()).collect();
         let mut used = HashSet::new();
         for some in ids.chunks(AT_ONCE) {
             // Not `find`: on the host it takes any refusal for a deleted thread, which would free a worktree in use.

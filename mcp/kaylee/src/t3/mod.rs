@@ -116,6 +116,33 @@ fn works(status: &str) -> bool {
     ["queued", "preparing", "starting", "running", "waiting"].contains(&status)
 }
 
+/// Whether a thread, as T3 lists or reads it, still works or waits for an answer.
+fn busy(thread: &Value) -> bool {
+    works(&text(&thread["status"]))
+        || !thread["activeRunId"].is_null()
+        || thread["waitingForInput"] == true
+        || thread["pendingRequestCount"].as_u64().is_some_and(|count| count > 0)
+}
+
+/// Every thread of one of T3's projects, subagents too, as T3 lists them. Refused if there are too many to be sure.
+async fn every_thread(site: &Site<'_>, project_id: &str) -> Result<Vec<Value>> {
+    let mut threads = Vec::new();
+    let mut cursor = Value::Null;
+    for _ in 0..MAX_PAGES {
+        let mut ask = serde_json::json!({ "projectId": project_id, "limit": MAX_PAGE, "includeSubagents": true });
+        if !cursor.is_null() {
+            ask["cursor"] = cursor;
+        }
+        let listed = site.read(client::Tool::List, ask).await?;
+        threads.extend(array(&listed["threads"])?.iter().cloned());
+        cursor = listed["nextCursor"].clone();
+        if cursor.is_null() {
+            return Ok(threads);
+        }
+    }
+    refuse("T3 has too many threads in one project to be sure which worktrees they use")
+}
+
 fn array(value: &Value) -> Result<&Vec<Value>> {
     value.as_array().ok_or_else(|| Refusal(CHANGED.into()))
 }

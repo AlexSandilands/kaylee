@@ -8,10 +8,11 @@ use serde_json::{Value, json};
 use super::{
     NOT_SLUG, T3, Wanted,
     areas::{Area, no_scratch},
-    check_length,
+    busy, check_length,
     client::{Site, Tool},
+    every_thread,
     models::{self, Chosen},
-    text, works,
+    text,
 };
 use crate::{
     Result,
@@ -256,12 +257,25 @@ impl T3 {
                 ));
             }
         };
-        let pending = thread["pendingRequestCount"].as_u64().unwrap_or_default();
-        if !thread["activeRunId"].is_null() || works(&text(&thread["status"])) || pending > 0 {
+        if busy(thread) {
             return refuse(
                 "the thread in continue_in still works or waits for an answer. Wait until it is done, or send it \
                  a message with kaylee_t3_send_message",
             );
+        }
+        // A thread that went on there earlier can still work in it. The list does not say where a thread works,
+        // so each busy one is read.
+        for other in every_thread(site, &area.id).await?.iter().filter(|other| busy(other)) {
+            let Some(id) = other["threadId"].as_str().filter(|id| *id != open.id) else { continue };
+            let ask = json!({ "threadId": id, "view": "messages", "limit": 1, "maxCharsPerItem": 1 });
+            let there = site.read(Tool::Read, ask).await?;
+            let works_in = there["thread"]["worktreePath"].as_str().map(|other| other.trim_end_matches(['/', '\\']));
+            if works_in == Some(path) {
+                return refuse(format!(
+                    "{} still works in that worktree. Wait until it is done, or continue in that thread instead",
+                    site.thread_id(id)
+                ));
+            }
         }
         Ok((path.into(), Some(branch.into())))
     }

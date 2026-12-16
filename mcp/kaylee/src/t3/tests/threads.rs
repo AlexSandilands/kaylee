@@ -126,7 +126,7 @@ async fn continue_in_works_in_the_worktree_of_an_earlier_thread_of_the_same_proj
         ("running", json!({ "status": "running", "activeRunId": "run-2" })),
         ("asking", json!({ "pendingRequestCount": 1 })),
     ] {
-        let mut thread = json!({ "worktreePath": worktree, "branch": "kaylee/fix-it-0a1b2c" });
+        let mut thread = json!({ "worktreePath": format!("/w/{id}"), "branch": format!("kaylee/{id}") });
         thread.as_object_mut().unwrap().extend(busy.as_object().unwrap().clone());
         t3.add(id, "p-kaylee", thread);
     }
@@ -148,6 +148,13 @@ async fn continue_in_works_in_the_worktree_of_an_earlier_thread_of_the_same_proj
         assert!(!message.contains("checkout"));
         assert!(message.contains("worktree of an earlier thread") && message.contains("Keep them"), "{message}");
     }
+
+    // Nor while a thread that went on there earlier still works.
+    t3.add("follow-up", "p-kaylee", json!({ "worktreePath": format!("{worktree}/"), "status": "running" }));
+    let said = start(json!({ "continue_in": "worked" })).await.unwrap_err();
+    assert!(said.contains("follow-up still works in that worktree"), "{said}");
+    t3.add("follow-up", "p-kaylee", json!({ "status": "completed", "activeRunId": null }));
+    start(json!({ "continue_in": "worked" })).await.unwrap();
 
     let launched = t3.calls_to("t3_thread_launch").len();
     for (more, why) in [

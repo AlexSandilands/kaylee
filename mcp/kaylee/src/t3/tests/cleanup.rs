@@ -100,8 +100,19 @@ async fn cleanup_removes_nothing_when_t3_cannot_tell() {
         scratch: PathBuf::new(),
     };
     let gone = worktree(&home, "kaylee/gone", "gone");
+    // An approved project that T3 has no project for, as when its folder moved: its worktrees stay.
+    let lost = home.join("code/lost");
+    fs::create_dir_all(lost.join(".git")).unwrap();
+    real_project(&lost);
+    assert_eq!(approve(&kaylee.projects, "lost", Some(&lost), "yes"), "");
+    git(&lost, &["worktree", "add", "-q", "-b", "kaylee/lost", home.join("wt/lost").to_str().unwrap(), "main"]);
     let sweep = server.sweep().await.unwrap();
     assert_eq!(sweep.leftovers.len(), 1);
+    assert!(
+        sweep.kept.iter().any(|line| line.starts_with("lost: T3 has no project with its folder")),
+        "{:?}",
+        sweep.kept
+    );
 
     for tool in ["t3_thread_list", "t3_thread_read"] {
         t3.lock().no = Some((tool, "orchestration_error", "Down."));

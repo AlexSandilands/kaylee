@@ -36,6 +36,7 @@ the approved projects, says which it would remove and why it keeps the others, a
 - Nothing in it is changed or untracked. Files that Git ignores, such as build output or a local `.env`, do not count, and go
   with it.
 
-It asks T3 about every thread of the project. If T3 does not answer, or the sign-in has ended, it removes nothing. It checks
+It asks T3 about every thread of the project. If T3 does not answer, or the sign-in has ended, it removes nothing. If T3 has
+no project with the approved folder, as after the folder moved, that project's worktrees all stay. It checks
 again after the yes, and keeps what changed since the list. It needs a terminal, and has no option that skips the question. It
 is not a tool, so no caller can run it, and it does not reach [other machines](other-machines.md).

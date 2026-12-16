@@ -47,7 +47,7 @@ use super::{
 };
 use crate::{
     Refusal, config,
-    tests::fixtures::{approve_machine, switch_tool},
+    tests::fixtures::{approve, approve_machine, switch_tool},
     tests::{Kaylee, LOG, listen},
 };
 
