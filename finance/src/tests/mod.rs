@@ -1,6 +1,7 @@
 //! The sync against a fake Redbark, with made-up data only: what is fetched and kept, what is never fetched, retries
 //! and faults, duplicates, and that the key never leaks.
 
+mod dashboard;
 mod fake;
 mod fixtures;
 mod leak;

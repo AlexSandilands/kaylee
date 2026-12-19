@@ -6,7 +6,8 @@ can move money or change anything at the bank.
 
 It is its own program, `kaylee-finance`, in `finance/` in the repo, and runs as its own system user. The MCP server
 never holds the Redbark key and never talks to Redbark. Its [finance tools](#kaylees-finance-tools) only ask a
-read service on the host a fixed set of questions.
+read service on the host a fixed set of questions. The same service draws a [dashboard](#the-dashboard) for the owner,
+on the tailnet only.
 
 ## Read only, in layers
 
@@ -18,7 +19,7 @@ read service on the host a fixed set of questions.
    `/v2/connections`, `/v2/accounts`, `/v2/balances` and `/v2/transactions`, each with its own query parameters. It
    follows no redirects, and checks Redbark's page links the same way. A test reads the file to keep it so.
 4. **The answers only read.** The read service opens the database read only and with `query_only`, so SQLite itself
-   refuses a write, and has no network at all.
+   refuses a write. Its only network is loopback, where it draws the dashboard: it can reach no other address.
 
 ## The key
 
@@ -40,8 +41,8 @@ key by `systemd-creds`, and systemd gives it to the sync's unit alone, in memory
 
 ## Settings: `/etc/kaylee/finance.toml`
 
-Which accounts to sync, when the key expires, whom the backups are encrypted to, and which user the read service
-answers. It holds no secrets. It must
+Which accounts to sync, when the key expires, whom the backups are encrypted to, which user the read service
+answers, and which Tailscale login sees the dashboard. It holds no secrets. It must
 belong to root and be writable by root only, or it is not used; change it with `sudoedit`. The path is fixed.
 `kaylee setup finance` copies the example from `/usr/share/kaylee/finance.toml` (`finance/example.toml` in the repo),
 which has the owner's five accounts.
@@ -55,6 +56,10 @@ recipients = ["age1..."]     # age public keys; see Backups
 
 [serve]
 owner_uid = 1000             # the user the MCP server runs as (`id -u`); never 0
+
+[dashboard]                  # both, or neither and the dashboard is off; see The dashboard
+host = "host.tailnet-name.ts.net"  # this host's name on the tailnet
+login = "you@example.com"    # your Tailscale login
 
 # Only these are synced. Every other account is left out, and nothing about it is fetched or stored.
 [[account]]
@@ -143,8 +148,9 @@ Times are New Zealand time. The timers catch up on a run missed while the host w
 **Only `kaylee-finance-sync@.service` gets the key** (`LoadCredentialEncrypted=redbark-api-key`). All units are hardened:
 the service user, no capabilities, a read-only system with only `/var/lib/kaylee-finance` writable, no home folders,
 private `/tmp` and devices, a system call filter, no memory that is both writable and executable, and a umask of 0077.
-The sync may use the network; the backup and the read service have none at all. `systemd-analyze security` scores
-them 1.1, 0.3 and 0.4; the package's test fails above 2.0. The read service alone keeps the real user ids
+The sync may use the network; the backup has none at all, and the read service only loopback (`IPAddressAllow=localhost`
+after `IPAddressDeny=any`), for the dashboard. `systemd-analyze security` scores them 1.1, 0.3 and 1.1; the package's
+test fails above 2.0. The read service alone keeps the real user ids
 (`PrivateUsers` is off), as it must see which user is asking.
 
 ### Setting it up
@@ -298,6 +304,50 @@ for `health`.
 private, though: leave them out of scheduled tasks that can also send or publish anything, as with mail
 ([security](security.md#mail-and-agents-share-one-connector)).
 
+## The dashboard
+
+The read service also draws three pages, for the owner to look at in a browser on their own devices:
+
+- **Overview**: cash less card balances, each card's due date and whether the account that pays it has enough, each
+  account's balance with its last 90 days, money in and out for 12 months, spending by category this month beside the
+  three before, and the subscriptions.
+- **Transactions**: a search by dates, account, words, amount and direction, pending ones too, 100 a page.
+- **Health**: the same as `kaylee_finance_health`.
+
+It asks the same fixed questions as the tools, in the same process, so it reads what they read and nothing else.
+"Hide amounts" blurs every amount, for showing the screen to someone; the browser remembers it.
+
+**Turn it on** with both settings in `finance.toml`'s `[dashboard]`, then put it on the tailnet:
+
+```sh
+sudo tailscale serve --bg --https=8790 http://127.0.0.1:8790
+```
+
+It is then at `https://host.tailnet-name.ts.net:8790/`. Never `tailscale funnel` this port: that would put it on the
+internet, and `kaylee status` says so. Without both settings it refuses every request. They are read for each
+request, so no restart is needed. To turn it off, `sudo tailscale serve --https=8790 off`.
+
+**Who sees it.** It listens on `127.0.0.1:8790` only, and answers a request only when:
+
+- it came through `tailscale serve`, not Funnel (no `Tailscale-Funnel-Request`), from one tailnet address
+  (`X-Forwarded-For` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, and only one);
+- it was sent to `host`, with or without the port;
+- Tailscale says it is from `login` (`Tailscale-User-Login`). Tailscale sets this header itself for a person signed in
+  on the tailnet, and never for a tagged device, so a shared server cannot open it.
+
+Anyone else gets the same bare 403, which tells them nothing; the log says why it refused. Only GET and HEAD are answered: nothing in it
+changes anything, even in the database.
+
+**What it does not stop.** Tailscale sets these headers, but a program on the host could connect to `127.0.0.1:8790`
+and send them itself. Anything running on the host as the owner can already ask the read service, so that adds
+nothing for agents; it is why the host is trusted, as for the rest of Kaylee ([security](security.md)).
+
+**The pages** are drawn on the host, with no fonts, images or scripts from anywhere else. One small script of its own
+does the tooltips and "Hide amounts"; it fetches nothing. Every answer has a strict Content Security Policy
+(`default-src 'none'`, scripts, styles and images from itself only, no frames), `no-store`, `no-referrer`, `nosniff`
+and `X-Frame-Options: DENY`. Bank text is escaped wherever it is shown. The log has the path, the status and the time
+taken, never a query, which is what was searched.
+
 ## Not checked against the real Redbark
 
 Everything here was built and tested against a fake Redbark, shaped by Redbark's documentation of version
@@ -310,6 +360,7 @@ Everything here was built and tested against a fake Redbark, shaped by Redbark's
 - How long Redbark's page links last. One it no longer accepts (`page_invalid`) starts the list again, once.
 
 Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that only the
-sync's unit has the key, the units' scores, and that the read service answers the owner and hangs up on anyone else; and the program's tests passed inside the same system call filter
+sync's unit has the key, the units' scores, that the read service answers the owner and hangs up on anyone else, and that the dashboard is shut until it is set
+up and then answers only the owner's login; and the program's tests passed inside the same system call filter
 as its units. A real sync with a real key under systemd, the credential, the timers and a restore drill are the
 owner's to try.

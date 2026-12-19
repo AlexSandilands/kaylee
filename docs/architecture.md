@@ -22,7 +22,7 @@ Rust, and a short Python script that is all that runs as root.
 | `mcp/kaylee/kaylee` | The `kaylee` command, in Python. The only code that runs as root |
 | `mcp/kaylee/src/` | The MCP server, below |
 | `mcp/kaylee/example.env` | Every setting of the server, with what it does. Installed as `/usr/share/kaylee/kaylee.env` |
-| `finance/` | `kaylee-finance`, its own crate: the Redbark client, the database and the sync; `query/` and `serve.rs`, the read service. [finance.md](finance.md) |
+| `finance/` | `kaylee-finance`, its own crate: the Redbark client, the database and the sync; `query/` and `serve.rs`, the read service; `dashboard/`, its pages. [finance.md](finance.md) |
 | `deploy/bin/` | The scripts in `/usr/lib/kaylee`: `rc-run.sh` keeps Claude running, `rc-reap.sh` stops one that was left over, `rc-panelog.sh` keeps the pane's log; `setup.sh`, `service.sh` and `finance.sh` are the `kaylee` commands; `unlock-mail.sh` and `claude-mail.sh` are for mail. `common.sh` is shared by setup, service, finance and unlock-mail |
 | `deploy/systemd/`, `deploy/share/` | The units, and the files that setup copies |
 | `deploy/finance/` | Kaylee Finance's system user and folders, for `sysusers.d` and `tmpfiles.d` |
@@ -73,6 +73,10 @@ Each rule keeps a security property in one place, where a reviewer can see it.
   kinds in `KINDS`. Each kind's parameters are a struct that refuses unknown fields; values are bound, never spliced
   into SQL. `finance/src/serve.rs` answers on the socket only the user that `owner_uid` names, and the MCP server's
   `finance.rs` is its only caller there. A test checks that every parameter a tool sends is a field the service takes.
+- **`finance/src/dashboard/` draws pages from `query/` answers only**, in the read service's process, never from SQL of
+  its own. Its `guard` checks every request before a page is drawn: the Tailscale headers, the host and the login in
+  `[dashboard]`. Every bit of bank text goes through `html::esc`; the snapshot tests in `finance/src/tests/dashboard.rs`
+  keep a hostile description from ever coming out as markup (`UPDATE_SNAPSHOTS=1` rewrites them after a change).
 - **Refusals are sentences for the caller**: `crate::refuse` and `crate::Result` from `error.rs`. They say what happened
   and who can change it. Do not pass on raw errors from T3, Aboard or IMAP without saying what they mean.
 - **Settings come from `config.rs`** only. A new one goes there, in `example.env`, and on the page that uses it.

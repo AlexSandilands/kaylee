@@ -1,5 +1,6 @@
 //! `/etc/kaylee/finance.toml`: which accounts to sync, when the Redbark key expires, whom the backups are encrypted
-//! to, the cards' due dates, and which user the read service answers. It holds no secrets. `finance/example.toml` is the example the package installs.
+//! to, the cards' due dates, which user the read service answers, and who may see the dashboard. It holds no secrets.
+//! `finance/example.toml` is the example the package installs.
 //!
 //! The file belongs to root and is changed with `sudoedit`, so nothing running as the owner's user can widen what is
 //! fetched. A file that someone else could have written is refused, as the approved project list is. The path is
@@ -23,6 +24,8 @@ pub struct Settings {
     pub backup: BackupSettings,
     #[serde(default)]
     pub serve: ServeSettings,
+    #[serde(default)]
+    pub dashboard: DashboardSettings,
     /// The accounts to sync. Every other account is left out, and its balances and transactions are never fetched.
     #[serde(default, rename = "account")]
     pub accounts: Vec<AccountSetting>,
@@ -50,6 +53,37 @@ pub struct ServeSettings {
     /// The only user whose programs may ask the read service questions over its socket: the owner, who runs Kaylee's
     /// MCP server. `id -u` shows it. Without it the service does not start.
     pub owner_uid: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardSettings {
+    /// The host's name on the tailnet, as Tailscale serves the dashboard: `host.tailnet-name.ts.net`.
+    pub host: Option<String>,
+    /// The owner's Tailscale login, which Tailscale sends with each request from the owner's devices. Only that login
+    /// sees the dashboard.
+    pub login: Option<String>,
+}
+
+impl DashboardSettings {
+    /// Both, or the dashboard is off.
+    pub fn allowed(&self) -> Option<(&str, &str)> {
+        Some((self.host.as_deref()?, self.login.as_deref()?))
+    }
+}
+
+/// A name that Tailscale gives a machine: `host.tailnet-name.ts.net`, in lowercase.
+pub fn is_tailnet_name(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    host.len() <= 253
+        && host.ends_with(".ts.net")
+        && labels.len() >= 4
+        && labels.iter().all(|label| {
+            (1..=63).contains(&label.len())
+                && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
 }
 
 /// An age X25519 public key: `age1` and 58 characters of bech32. Plugin keys are refused, as their plugins would have
@@ -159,6 +193,20 @@ impl Settings {
         if settings.serve.owner_uid == Some(0) {
             return Err("owner_uid may not be 0: the read service never answers root".into());
         }
+        let dashboard = &settings.dashboard;
+        if dashboard.host.is_some() != dashboard.login.is_some() {
+            return Err("[dashboard] needs both host and login, or neither".into());
+        }
+        if dashboard.host.as_deref().is_some_and(|host| !is_tailnet_name(host)) {
+            return Err("[dashboard] host must be the host's name on the tailnet, like host.tailnet-name.ts.net".into());
+        }
+        if dashboard
+            .login
+            .as_deref()
+            .is_some_and(|login| login.is_empty() || login.len() > 200 || !login.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err("[dashboard] login must be a Tailscale login, like you@github or you@example.com".into());
+        }
         Ok(settings)
     }
 
@@ -174,9 +222,13 @@ impl Settings {
             Some(uid) => format!("The read service answers user {uid}."),
             None => "The read service is off: [serve] owner_uid is not set.".into(),
         };
+        let dashboard = match self.dashboard.allowed() {
+            Some(_) => " The dashboard is on, for one Tailscale login.",
+            None => " The dashboard is off: [dashboard] is not set.",
+        };
         format!(
             "{} accounts to sync ({}). The Redbark key expires: {expiry}. Backups are encrypted to {} age key(s). \
-             {answers}",
+             {answers}{dashboard}",
             self.accounts.len(),
             counted.join(", "),
             self.backup.recipients.len()
@@ -229,6 +281,20 @@ role = "card"
             ("[[account]]\nname = \"A\"\nrole = \"card\"\nstatement_day = 0\n", "1 to 31"),
             ("[[account]]\nname = \"A\"\nrole = \"card\"\npays_from = \"B\"\n", "pays_from must be"),
             ("[[account]]\nname = \"A\"\nrole = \"card\"\npays_from = \"A\"\n", "pays_from must be"),
+            ("[dashboard]\nhost = \"host.tail1.ts.net\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n", "both host"),
+            (
+                "[dashboard]\nhost = \"example.com\"\nlogin = \"a@b\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "on the tailnet",
+            ),
+            (
+                "[dashboard]\nhost = \"Host.tail1.ts.net\"\nlogin = \"a@b\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "on the tailnet",
+            ),
+            (
+                "[dashboard]\nhost = \"host.tail1.ts.net\"\nlogin = \"a b\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "a Tailscale login",
+            ),
+            ("[dashboard]\nport = 80\n", "unknown field"),
         ];
         for (text, why) in refused {
             let said = Settings::parse(text).unwrap_err();
@@ -244,7 +310,8 @@ role = "card"
         assert_eq!(
             settings.summary(),
             "5 accounts to sync (1 card, 1 everyday, 3 savings). The Redbark key expires: not written down. \
-             Backups are encrypted to 0 age key(s). The read service is off: [serve] owner_uid is not set."
+             Backups are encrypted to 0 age key(s). The read service is off: [serve] owner_uid is not set. \
+             The dashboard is off: [dashboard] is not set."
         );
         assert!(!settings.summary().contains("Joint"));
     }

@@ -142,6 +142,17 @@ s.sendall(b"{\"query\": \"accounts\"}\n"); s.shutdown(socket.SHUT_WR)
 print(s.makefile().read(), end="")'
 [[ "$(as_tester python3 -c "$ask")" == *"the first sync has not run"* ]] || fail "the owner's user got no answer"
 [ -z "$(runuser -u nobody -- python3 -c "$ask")" ] || fail "another user got an answer"
+# The dashboard: shut while [dashboard] is not set, then open to the owner's Tailscale login only. The settings are
+# read on every request, so adding them needs no restart. Before the first sync it has nothing to draw.
+for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8790/ && break; sleep 0.1; done
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/)" = 403 ] || fail "the dashboard answered without [dashboard]"
+sed -i -e 's/^#host = .*/host = "box.tail-test.ts.net"/' -e 's/^#login = .*/login = "owner@example.com"/' \
+    /etc/kaylee/finance.toml
+dashboard() { curl -s -w '\n%{http_code}' -H 'Host: box.tail-test.ts.net' -H 'X-Forwarded-For: 100.101.102.103' "$@" \
+    http://127.0.0.1:8790/; }
+[[ "$(dashboard -H 'Tailscale-User-Login: someone@example.com')" == *403 ]] || fail "the dashboard let in another login"
+[[ "$(dashboard -H 'Tailscale-User-Login: owner@example.com')" == *"No data"*503 ]] ||
+    fail "the dashboard did not answer the owner: $(dashboard -H 'Tailscale-User-Login: owner@example.com')"
 kill "$serve"
 grep -q "hung up on user" /tmp/serve.log || fail "the read service did not log the stranger: $(cat /tmp/serve.log)"
 rm /etc/kaylee/finance.toml

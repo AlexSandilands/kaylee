@@ -18,6 +18,13 @@ recipients = []
 # server. `id -u` shows the number. The service does not start until it is set.
 #owner_uid = 1000
 
+[dashboard]
+# The dashboard, on port 8790 of this machine's tailnet address, answers only the login below, through Tailscale.
+# host: this machine's name on the tailnet (`tailscale status --json | jq -r .Self.DNSName`, without the last dot).
+# login: your Tailscale login, as the admin console shows it. Without both, the dashboard is off.
+#host = "host.tailnet-name.ts.net"
+#login = "you@example.com"
+
 # Only these accounts are synced. Every other one is left out, and nothing about it is fetched or stored.
 # name: the account's name or nickname in Redbark, exactly. role: everyday, savings, card or brokerage.
 # id = "acct_..." only if two accounts have the same name.

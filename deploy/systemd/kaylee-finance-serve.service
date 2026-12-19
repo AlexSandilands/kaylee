@@ -1,6 +1,7 @@
 # Kaylee Finance's read service: answers fixed questions about the bank data over /run/kaylee-finance/query.sock,
-# for Kaylee's MCP server and its kaylee_finance_* tools. It answers only the user named by owner_uid in
-# /etc/kaylee/finance.toml, opens the database read only, holds no key and has no network.
+# for Kaylee's MCP server and its kaylee_finance_* tools, and draws the dashboard on 127.0.0.1:8790 for
+# `tailscale serve`. It answers only the user named by owner_uid in /etc/kaylee/finance.toml, and the dashboard only
+# the Tailscale login in [dashboard]. It opens the database read only, holds no key and reaches nothing but loopback.
 [Unit]
 Description=Kaylee Finance: the read service for Kaylee's finance tools
 Documentation=file:///usr/share/doc/kaylee/docs/finance.md
@@ -38,8 +39,10 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
-PrivateNetwork=yes
+# The dashboard listens on loopback, where tailscaled hands it the owner's requests. Nothing else gets through:
+# no other address, in or out, so even a flaw in it could not send the bank data anywhere.
 IPAddressDeny=any
+IPAddressAllow=localhost
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -55,7 +58,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RemoveIPC=yes
 DevicePolicy=closed
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources

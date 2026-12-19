@@ -1,0 +1,254 @@
+/* Kaylee Finance's dashboard. Light and dark each have their own steps of the same palette, checked for colour
+   blindness against their own surface. Status is never colour alone: each has a sign and words. */
+
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --ink: #191919;
+  --ink-2: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --ring: rgba(11, 11, 11, 0.10);
+  --wash: rgba(11, 11, 11, 0.04);
+  --series-in: #257de0;
+  --series-out: #f47230;
+  --good: #0aac23;
+  --good-ink: #006c10;
+  --warning: #fbb315;
+  --critical: #dc3c3d;
+  --link: #1b64be;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --ring: rgba(255, 255, 255, 0.10);
+    --wash: rgba(255, 255, 255, 0.06);
+    --series-in: #338ced;
+    --series-out: #e76624;
+    --good: #0aac23;
+    --good-ink: #53c556;
+    --warning: #fbb315;
+    --critical: #dc3c3d;
+    --link: #84b9f3;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+a { color: var(--link); }
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--ring);
+}
+
+.bar nav { display: flex; gap: 4px; }
+.bar nav a {
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.bar nav a[aria-current="page"] { color: var(--ink); background: var(--wash); font-weight: 600; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; color: var(--ink-2); font-size: 13px; }
+
+button {
+  font: inherit;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--axis);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+button[aria-pressed="true"] { background: var(--wash); }
+
+main { max-width: 1080px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+main > h1 { margin: 24px 0 0; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--ring);
+  border-radius: 12px;
+  padding: 16px 20px 20px;
+  min-width: 0;
+}
+.card h2 { margin: 0 0 12px; font-size: 17px; }
+h3 { margin: 0 0 8px; font-size: 15px; }
+
+.note, .muted { color: var(--ink-2); font-size: 13px; }
+.note { margin: 0 0 12px; }
+.notice { margin: 0; }
+
+.hero .label, .tile .label { color: var(--ink-2); font-size: 13px; }
+.hero .figure { font-size: 48px; font-weight: 600; line-height: 1.1; margin: 4px 0 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.tile { border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
+.tile .value { font-size: 22px; font-weight: 600; }
+.tile .sub { color: var(--ink-2); font-size: 13px; }
+.in { color: var(--good-ink); }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.item { border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 8px 0 0; }
+dt { color: var(--ink-2); }
+dd { margin: 0; }
+.signs { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 0 0 4px; }
+.notes { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 13px; }
+
+.accounts { list-style: none; margin: 0; padding: 0; }
+.accounts li {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) minmax(100px, 2fr) minmax(110px, auto);
+  gap: 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--grid);
+}
+.accounts li:first-child { border-top: 0; }
+.who { display: grid; }
+.who .name { font-weight: 600; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.spark-none { color: var(--ink-2); font-size: 13px; }
+
+.status { display: inline-flex; gap: 4px; align-items: baseline; }
+.status .sign {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.status.good .sign { background: var(--good); }
+.status.warning .sign { background: var(--warning); color: #0b0b0b; }
+.status.critical .sign { background: var(--critical); }
+.badge { font-size: 12px; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--axis); color: var(--ink-2); }
+.problems { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+
+/* Charts */
+.chart { margin: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--ink-2); font-size: 13px; margin-bottom: 8px; }
+.legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.key { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.key.in, .key.now { background: var(--series-in); }
+.key.out { background: var(--series-out); }
+.key.ref { width: 14px; height: 0; border-radius: 0; border-top: 1.5px dashed var(--ink-2); }
+
+svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg .label { text-anchor: middle; }
+svg .grid { stroke: var(--grid); stroke-width: 1; }
+svg .axis { stroke: var(--axis); stroke-width: 1; }
+svg .bar.in, svg .bar.now { fill: var(--series-in); }
+svg .bar.out { fill: var(--series-out); }
+svg .hit { fill: transparent; outline: none; }
+svg .hit:hover, svg .hit:focus-visible { fill: var(--wash); }
+svg .ref { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.spark .line { fill: none; stroke: var(--series-in); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.spark .wash { fill: var(--series-in); opacity: 0.1; }
+.spark .dot { fill: var(--series-in); stroke: var(--surface); stroke-width: 2; }
+.spark { display: block; overflow: visible; outline: none; }
+
+.hbars { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.hbars li {
+  display: grid;
+  grid-template-columns: minmax(90px, 160px) 1fr minmax(80px, auto);
+  gap: 12px;
+  align-items: center;
+  padding: 2px 4px;
+  border-radius: 6px;
+  outline: none;
+}
+.hbars li:hover, .hbars li:focus-visible { background: var(--wash); }
+.hbars .name { overflow-wrap: anywhere; }
+.hbars .value { text-align: right; font-variant-numeric: tabular-nums; }
+.track { display: block; overflow: visible; }
+
+details { margin-top: 12px; }
+summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--grid); vertical-align: top; }
+thead th { color: var(--ink-2); font-weight: 500; border-top: 0; }
+th.num, td.num { text-align: right; }
+td.date { white-space: nowrap; }
+/* A list of transactions gives its room to the payee, not the date or the amount. */
+table.rows td.date, table.rows td.num { width: 1%; white-space: nowrap; }
+tbody th { font-weight: 600; }
+tbody th .muted { font-weight: 400; }
+.total { margin: 12px 0 0; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+.filters label { display: grid; gap: 2px; color: var(--ink-2); font-size: 13px; }
+.filters label.check { display: flex; gap: 6px; align-items: center; color: var(--ink); }
+input, select {
+  font: inherit;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--axis);
+  background: var(--surface);
+  color: var(--ink);
+}
+.more { display: inline-block; margin-top: 8px; }
+
+.tip {
+  position: fixed;
+  z-index: 3;
+  max-width: 260px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--ring);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  font-size: 13px;
+  pointer-events: none;
+  display: grid;
+}
+.tip[hidden] { display: none; }
+.tip span { color: var(--ink-2); }
+
+/* The privacy switch: amounts and charts are blurred until it is off again. */
+.private .amt, .private .chart svg, .private .hero .figure, .private table .amt { filter: blur(8px); }
+.private .hbars .value { filter: blur(8px); }
+
+@media (max-width: 640px) {
+  main { padding: 10px; gap: 10px; }
+  .card { padding: 14px; }
+  .hero .figure { font-size: 40px; }
+  .accounts li { grid-template-columns: 1fr auto; }
+  .accounts .spark-box { grid-column: 1 / -1; grid-row: 2; }
+  .hbars li { grid-template-columns: 1fr auto; }
+  .hbars .track { grid-column: 1 / -1; grid-row: 2; }
+}
+
+@media (forced-colors: active) {
+  svg .bar.in, svg .bar.now, .key.in, .key.now { fill: Highlight; background: Highlight; }
+  svg .bar.out, .key.out { fill: CanvasText; background: CanvasText; }
+}
