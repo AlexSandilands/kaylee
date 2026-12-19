@@ -36,6 +36,7 @@ fn only_root_can_change_something_with_the_script() {
         (&["remove"], "/usr/lib/kaylee/service.sh ['service.sh', 'remove']"),
         (&["unlock-mail"], "/usr/lib/kaylee/unlock-mail.sh ['unlock-mail.sh']"),
         (&["claude-mail", "Any news?"], "/usr/lib/kaylee/claude-mail.sh ['claude-mail.sh', 'Any news?']"),
+        (&["finance", "check"], "/usr/lib/kaylee/finance.sh ['finance.sh', 'check']"),
     ] {
         assert!(command_line(&projects, 0, args).contains("only `approve`, `approve-machine` and `tool`"), "{args:?}");
         assert_eq!(command_line(&projects, 1000, args), format!("runs {runs}\n"));

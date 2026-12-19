@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # service.sh status | restart | remove [rc [INSTANCE] | mcp] — what those `kaylee` commands run. Without a part
-# they cover everything that is set up; `restart` then leaves alone what `remove` stopped.
+# they cover everything that is set up; `restart` then leaves alone what `remove` stopped. `status finance` shows
+# Kaylee Finance alone; its units are root's, so `restart` and `remove` leave them to systemctl.
 #
 # `status` changes nothing, and exits 1 when something is wrong. Nothing here needs root.
 set -euo pipefail
@@ -10,7 +11,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 usage() {
     cat >&2 <<EOF
-usage: kaylee status  [rc [INSTANCE] | mcp]
+usage: kaylee status  [rc [INSTANCE] | mcp | finance]
        kaylee restart [rc [INSTANCE] | mcp]
        kaylee remove  [rc [INSTANCE] | mcp]
 EOF
@@ -160,20 +161,115 @@ mail_status() {
     fi
 }
 
+# Kaylee Finance's units are system units of its own user. Their state and times can be read without root; the
+# database cannot, and is not read here.
+FINANCE_PORT=8790
+
+ago() {
+    local seconds=$(($(date +%s) - $1))
+    if ((seconds < 5400)); then echo "$((seconds / 60)) minutes ago"; else echo "$((seconds / 3600)) hours ago"; fi
+}
+
+# why_exit <status>: what kaylee-finance's exit statuses mean.
+why_exit() {
+    case "$1" in
+        77) echo "Redbark refused the key" ;;
+        78) echo "the settings, the key's file or the folders need a fix" ;;
+        *) echo "exit status $1" ;;
+    esac
+}
+
+# run_status <unit> <label> <hours>: one line about its last run. A problem if that failed, or if the last one is
+# older than <hours>, as the timer should have run it by then.
+run_status() {
+    local unit="$1" label="$2" hours="$3" at result code
+    read -r at result code <<<"$(last_run "$unit")"
+    if [[ -z "$at" ]]; then
+        printf '   %-9s has not run yet\n' "$label:"
+        return
+    fi
+    if [[ "$result" == success ]]; then
+        printf '   %-9s %s, ok\n' "$label:" "$(ago "$at")"
+    else
+        printf '   %-9s %s, FAILED\n' "$label:" "$(ago "$at")"
+        problems+=("the last $label failed: $(why_exit "$code"). To see why: journalctl -u $unit -n 20")
+    fi
+    if (($(date +%s) - at > hours * 3600)); then
+        problems+=("the last $label was $(ago "$at"); one should have run since. Is its timer on?")
+    fi
+}
+
+key_expiry_status() {
+    local day left
+    day="$(sed -n 's/^[[:space:]]*key_expires_on[[:space:]]*=[[:space:]]*"\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)".*/\1/p' \
+        "$FINANCE_SETTINGS" 2>/dev/null | head -n 1)"
+    if [[ -z "$day" ]]; then
+        echo "   key:      its expiry is not in $FINANCE_SETTINGS"
+        notes+=("write the Redbark key's expiry into $FINANCE_SETTINGS (key_expires_on), so that Kaylee can warn before it ends")
+        return
+    fi
+    left=$((($(date -d "$day" +%s) - $(date +%s)) / 86400))
+    echo "   key:      expires $day, in $left days"
+    if ((left < 0)); then
+        problems+=("the Redbark key expired on $day. Make a new one; \`kaylee setup finance\` shows how to install it")
+    elif ((left <= 30)); then
+        notes+=("the Redbark key expires on $day. Rotate it in Redbark, then install the new one as \`kaylee setup finance\` shows")
+    fi
+}
+
+# Tailscale Funnel would put the dashboard on the internet. It belongs on the tailnet only.
+funnel_status() {
+    command -v tailscale >/dev/null || return 0
+    if tailscale serve status --json 2>/dev/null | /usr/bin/python3 -Ic '
+import json, sys
+funnel = json.load(sys.stdin).get("AllowFunnel") or {}
+sys.exit(0 if any(name.endswith(":" + sys.argv[1]) and on for name, on in funnel.items()) else 1)' "$FINANCE_PORT" 2>/dev/null; then
+        problems+=("Tailscale Funnel puts port $FINANCE_PORT, the bank dashboard, on the internet. Take it off: sudo /usr/bin/tailscale funnel --https=$FINANCE_PORT off")
+    fi
+}
+
+finance_status() {
+    local timer
+    echo "== Kaylee Finance"
+    if ! finance_is_set_up; then
+        not_in_use finance
+        return
+    fi
+    for timer in "${FINANCE_TIMERS[@]}"; do
+        system_is_enabled "$timer" || problems+=("$timer is off, so that part does not run. To turn it on: kaylee setup finance")
+    done
+    # The regular sync runs every 2 hours by day, so 12 hours means several were missed. The others are nightly.
+    run_status kaylee-finance-sync@regular.service sync 12
+    run_status kaylee-finance-sync@reread.service reread 36
+    run_status kaylee-finance-backup.service backup 36
+    key_expiry_status
+    funnel_status
+    echo "   log:      journalctl -u 'kaylee-finance-*'"
+    echo
+}
+
 show_status() {
     local unit units linger
     echo "Kaylee $VERSION is installed."
     linger="$(linger_state)"
-    units="$(chosen_units "$@")"
-    if [[ -z "$units" ]]; then
-        echo "Nothing is set up yet: kaylee setup rc, kaylee setup mcp"
-        return
+    if [[ "${1:-}" == finance ]]; then
+        echo
+        finance_status
+    else
+        units="$(chosen_units "$@")"
+        if [[ -z "$units" ]] && { [[ -n "${1:-}" ]] || ! finance_is_set_up; }; then
+            echo "Nothing is set up yet: kaylee setup rc, kaylee setup mcp, kaylee setup finance"
+            return
+        fi
+        if [[ -n "$units" && "$linger" != yes ]]; then
+            notes+=("services stop when you log out (linger is $linger). To change that: sudo /usr/bin/loginctl enable-linger $ME")
+        fi
+        echo
+        for unit in $units; do
+            if [[ "$unit" == kaylee-mcp.service ]]; then mcp_status; else rc_status "$unit"; fi
+        done
+        if [[ -z "${1:-}" ]] && finance_is_set_up; then finance_status; fi
     fi
-    [[ "$linger" == yes ]] || notes+=("services stop when you log out (linger is $linger). To change that: sudo /usr/bin/loginctl enable-linger $ME")
-    echo
-    for unit in $units; do
-        if [[ "$unit" == kaylee-mcp.service ]]; then mcp_status; else rc_status "$unit"; fi
-    done
     if ((${#notes[@]})); then printf 'note: %s\n' "${notes[@]}"; fi
     if ((${#problems[@]})); then
         printf 'PROBLEM: %s\n' "${problems[@]}"
@@ -244,6 +340,11 @@ To set it up again: kaylee setup. To remove the rest, run what applies:
     sudo /usr/bin/tailscale funnel --https=443 off     # takes the server's public address offline
     sudo /usr/bin/pacman -Rns kaylee
     sudo /usr/bin/rm -r /etc/kaylee /var/lib/kaylee    # approved projects and machines, and requests
+
+Kaylee Finance is not stopped by this. To stop it, and then to delete the bank data and its backups too:
+
+    sudo /usr/bin/systemctl disable --now ${FINANCE_TIMERS[*]}
+    sudo /usr/bin/rm -r /var/lib/kaylee-finance $FINANCE_KEY
 EOF
     return "$failed"
 }
@@ -259,6 +360,7 @@ case "${1:-}" in
         if [[ -n "${2:-}" ]]; then check_instance "$2"; fi
         ;;
     mcp) (($# == 1)) || usage ;;
+    finance) [[ $# == 1 && "$command" == status ]] || usage ;;
     *) usage ;;
 esac
 case "$command" in

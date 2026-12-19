@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared by setup.sh, service.sh and unlock-mail.sh. Not a command by itself.
+# Shared by setup.sh, service.sh, finance.sh and unlock-mail.sh. Not a command by itself.
 # shellcheck disable=SC2034 # what is unused here is used there
 
 LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,6 +14,14 @@ USER_UNITS="$HOME/.config/systemd/user"
 RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # Fixed in the server. Only the tests change it here.
 STATE="${KAYLEE_TEST_STATE:-/var/lib/kaylee}"
+# Fixed in the server and in kaylee-finance. Only the tests change it here.
+ETC="${KAYLEE_TEST_ETC:-/etc/kaylee}"
+FINANCE_SETTINGS="$ETC/finance.toml"
+# Kaylee Finance's timers, and where its Redbark key is, encrypted. Both belong to root.
+FINANCE_TIMERS=(kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer)
+FINANCE_KEY=/etc/credstore.encrypted/redbark-api-key
+# The backup unit runs exactly this one. Only the tests change it here.
+AGE="${KAYLEE_TEST_AGE:-/usr/bin/age}"
 ME="$(id -un)"
 # The keyring of Proton's mail app.
 MAIL="$HOME/.local/share/kaylee-mail"
@@ -69,6 +77,23 @@ mail_is_set_up() { grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV" 2>/dev/null; 
 linger_state() { loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo unknown; }
 
 is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
+# The same for system units, which belong to root: Kaylee Finance's. Reading their state needs no root.
+system_is_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
+finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }
+
+# last_run <unit>: "<unix time> <result> <exit status>" of its last run, or nothing if it has not run.
+last_run() {
+    local key value at="" result="" code=""
+    while IFS='=' read -r key value; do
+        case "$key" in
+            ExecMainExitTimestamp) at="${value#@}" ;;
+            Result) result="$value" ;;
+            ExecMainStatus) code="$value" ;;
+        esac
+    done < <(systemctl show --timestamp=unix -p ExecMainExitTimestamp -p Result -p ExecMainStatus "$1" 2>/dev/null)
+    if [[ "$at" =~ ^[0-9]+$ ]]; then echo "$at $result $code"; fi
+}
+
 is_enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }
 
 # running_version <unit>: what the service recorded at its start, or nothing.

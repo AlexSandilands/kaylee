@@ -26,6 +26,7 @@ SCRIPTS = {
     "remove": "service.sh",
     "unlock-mail": "unlock-mail.sh",
     "claude-mail": "claude-mail.sh",
+    "finance": "finance.sh",
 }
 USAGE = """usage: sudo /usr/bin/kaylee approve NAME [FOLDER]
        sudo /usr/bin/kaylee approve-machine NAME T3-ID [scratch]

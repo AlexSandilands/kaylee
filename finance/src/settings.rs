@@ -1,4 +1,5 @@
-//! `/etc/kaylee/finance.toml`: which accounts to sync, and when the Redbark key expires. It holds no secrets.
+//! `/etc/kaylee/finance.toml`: which accounts to sync, when the Redbark key expires, and whom the backups are
+//! encrypted to. It holds no secrets. `finance/example.toml` is the example the package installs.
 //!
 //! The file belongs to root and is changed with `sudoedit`, so nothing running as the owner's user can widen what is
 //! fetched. A file that someone else could have written is refused, as the approved project list is. The path is
@@ -18,6 +19,8 @@ pub const PATH: &str = "/etc/kaylee/finance.toml";
 pub struct Settings {
     #[serde(default)]
     pub redbark: RedbarkSettings,
+    #[serde(default)]
+    pub backup: BackupSettings,
     /// The accounts to sync. Every other account is left out, and its balances and transactions are never fetched.
     #[serde(default, rename = "account")]
     pub accounts: Vec<AccountSetting>,
@@ -29,6 +32,21 @@ pub struct RedbarkSettings {
     /// When the key expires, as Redbark showed it when the key was made. Redbark gives no way to read it back with
     /// read-only scopes, so it is written down here, and the runs warn 30 days before. `"YYYY-MM-DD"`.
     key_expires_on: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSettings {
+    /// The age public keys (`age1…`) the nightly backups are encrypted to. The private keys never come near the host.
+    #[serde(default)]
+    pub recipients: Vec<String>,
+}
+
+/// An age X25519 public key: `age1` and 58 characters of bech32. Plugin keys are refused, as their plugins would have
+/// to run in the backup unit.
+pub fn is_age_recipient(text: &str) -> bool {
+    const BECH32: &str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    text.len() == 62 && text.starts_with("age1") && text[4..].chars().all(|c| BECH32.contains(c))
 }
 
 impl RedbarkSettings {
@@ -88,6 +106,9 @@ impl Settings {
         if settings.redbark.key_expires_on.is_some() && settings.redbark.key_expires_on().is_none() {
             return Err("key_expires_on is not a date like \"2027-12-19\"".into());
         }
+        if let Some(number) = settings.backup.recipients.iter().position(|key| !is_age_recipient(key)) {
+            return Err(format!("recipient number {} is not an age public key (age1…, 62 characters)", number + 1));
+        }
         if settings.accounts.is_empty() {
             return Err("it names no [[account]], so there is nothing to sync".into());
         }
@@ -100,6 +121,22 @@ impl Settings {
             }
         }
         Ok(settings)
+    }
+
+    /// What `kaylee-finance settings` prints: counts and roles, never an account's name, so it is safe in a log.
+    pub fn summary(&self) -> String {
+        let mut roles = std::collections::BTreeMap::<&str, usize>::new();
+        for account in &self.accounts {
+            *roles.entry(account.role.as_str()).or_default() += 1;
+        }
+        let counted: Vec<String> = roles.iter().map(|(role, count)| format!("{count} {role}")).collect();
+        let expiry = self.redbark.key_expires_on().map_or("not written down".into(), |date| date.to_string());
+        format!(
+            "{} accounts to sync ({}). The Redbark key expires: {expiry}. Backups are encrypted to {} age key(s).",
+            self.accounts.len(),
+            counted.join(", "),
+            self.backup.recipients.len()
+        )
     }
 }
 
@@ -140,10 +177,36 @@ role = "card"
             ("[[account]]\nname = \"A\"\nrole = \"card\"\nlimit = 5\n", "unknown field"),
             ("[[account]]\nname = \" \"\nrole = \"card\"\n", "has no name"),
             ("[[account]]\nname = \"A\"\nid = \"../x\"\nrole = \"card\"\n", "not acct_"),
+            ("[backup]\nrecipients = [\"age1yubikey1qwerty\"]\n", "not an age public key"),
+            ("[backup]\nrecipient = \"x\"\n", "unknown field"),
         ];
         for (text, why) in refused {
             let said = Settings::parse(text).unwrap_err();
             assert!(said.contains(why), "{text:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn the_example_is_valid_and_names_the_five_accounts() {
+        let settings = Settings::parse(include_str!("../example.toml")).unwrap();
+        assert_eq!(settings.accounts.len(), 5);
+        assert!(settings.backup.recipients.is_empty());
+        assert_eq!(
+            settings.summary(),
+            "5 accounts to sync (1 card, 1 everyday, 3 savings). The Redbark key expires: not written down. \
+             Backups are encrypted to 0 age key(s)."
+        );
+        assert!(!settings.summary().contains("Joint"));
+    }
+
+    #[test]
+    fn age_recipients() {
+        let key = format!("age1{}", "q".repeat(58));
+        assert!(is_age_recipient(&key));
+        let settings = Settings::parse(&format!("[backup]\nrecipients = [\"{key}\"]\n{EXAMPLE}")).unwrap();
+        assert_eq!(settings.backup.recipients, std::slice::from_ref(&key));
+        for wrong in [&key[..61], &format!("{key}q"), &key.replace("age1q", "age1b"), &key.to_uppercase()] {
+            assert!(!is_age_recipient(wrong), "{wrong}");
         }
     }
 

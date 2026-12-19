@@ -4,6 +4,7 @@
 //! and the client can only send GET to a short list of paths (`src/redbark/client.rs`). It runs as its own system
 //! user, and only its sync unit has the Redbark key. `docs/finance.md` in the repo explains the design.
 
+mod backup;
 mod db;
 mod error;
 mod log;
@@ -40,6 +41,12 @@ usage: kaylee-finance check        one request to Redbark: the key works, and ho
                                    read older months, back to as far as Redbark goes
        kaylee-finance sync [...] --dry-run
                                    the same, on a copy in memory: the database is not changed
+       kaylee-finance run regular|reread|backfill|check
+                                   what the unit kaylee-finance-sync@INSTANCE runs: sync, sync --reread, ...
+       kaylee-finance backup       an encrypted copy of the database, to the age keys in finance.toml
+       kaylee-finance restore      put back a plain database read from stdin, once it checks out:
+                                   age -d -i IDENTITY FILE | kaylee-finance restore
+       kaylee-finance settings     check /etc/kaylee/finance.toml, and say what it asks for (no names)
        kaylee-finance version";
 
 /// Where the database is when systemd does not say (`StateDirectory=kaylee-finance`).
@@ -65,6 +72,17 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["check"] => check(),
+        // The instance of kaylee-finance-sync@.service, the one unit that gets the key.
+        ["run", instance] => match instance {
+            "regular" => sync(RunKind::Regular, false),
+            "reread" => sync(RunKind::Reread, false),
+            "backfill" => sync(RunKind::Backfill, false),
+            "check" => check(),
+            _ => return usage(),
+        },
+        ["backup"] => backup(),
+        ["restore"] => restore(),
+        ["settings"] => Settings::load(Path::new(settings::PATH), 0).map(|settings| println!("{}", settings.summary())),
         ["sync", ref flags @ ..] => match sync_kind(flags) {
             Some((kind, dry)) => sync(kind, dry),
             None => return usage(),
@@ -171,6 +189,40 @@ fn sync(kind: RunKind, dry: bool) -> Result<()> {
             "partial",
             "some accounts are unavailable in Redbark and were skipped",
         ));
+    }
+    Ok(())
+}
+
+/// `backup`: tonight's encrypted copy, in `backups/` beside the database. No key, no network.
+fn backup() -> Result<()> {
+    let settings = Settings::load(Path::new(settings::PATH), 0)?;
+    let state = state();
+    let zone = jiff::tz::TimeZone::get(sync::HOME_ZONE).unwrap_or(jiff::tz::TimeZone::UTC);
+    backup::Backup {
+        database: &state.join("finance.db"),
+        folder: &state.join("backups"),
+        recipients: &settings.backup.recipients,
+        age: Path::new(backup::AGE),
+        today: jiff::Timestamp::now().to_zoned_datetime(zone).date(),
+        log: Log::to_stderr(),
+    }
+    .run()
+    .map(drop)
+}
+
+/// `restore`: the owner pipes a decrypted backup in. Holds the sync's lock, so no sync writes meanwhile.
+fn restore() -> Result<()> {
+    let state = state();
+    let _lock = lock(&state)?;
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
+    let restored = backup::restore(&mut std::io::stdin().lock(), &state.join("finance.db"), &stamp)?;
+    println!(
+        "Restored: version {}, {} posted transactions, {} sync runs.",
+        restored.version, restored.transactions, restored.runs
+    );
+    match restored.aside {
+        Some(aside) => println!("The database that was in use is now {}", aside.display()),
+        None => println!("There was no database before."),
     }
     Ok(())
 }

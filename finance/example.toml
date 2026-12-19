@@ -1,0 +1,38 @@
+# Settings for Kaylee Finance. `kaylee setup finance` copies this to /etc/kaylee/finance.toml, which belongs to root.
+# Change it with: sudoedit /etc/kaylee/finance.toml. Updates never change that file. It holds no secrets.
+# The next sync picks up a change by itself.
+
+[redbark]
+# When the Redbark key expires, as Redbark showed it when you made the key. Redbark gives no way to read it back
+# with read-only scopes, so it goes here, and `kaylee status` and every sync warn 30 days before.
+#key_expires_on = "2027-12-19"
+
+[backup]
+# Nightly backups are encrypted to these age public keys. Make the key pair on another device with age-keygen, and
+# keep the private key in your password manager, never on this machine. Without one, nothing is backed up.
+recipients = []
+#recipients = ["age1..."]
+
+# Only these accounts are synced. Every other one is left out, and nothing about it is fetched or stored.
+# name: the account's name or nickname in Redbark, exactly. role: everyday, savings, card or brokerage.
+# id = "acct_..." only if two accounts have the same name.
+
+[[account]]
+name = "Joint Savings"
+role = "savings"
+
+[[account]]
+name = "Joint Streamline"
+role = "everyday"
+
+[[account]]
+name = "The Coin Bag"
+role = "savings"
+
+[[account]]
+name = "The Vault"
+role = "savings"
+
+[[account]]
+name = "Visa Platinum Rewards"
+role = "card"

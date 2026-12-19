@@ -54,12 +54,13 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/i
 - Only GitHub's `release` environment has that key, and only jobs on `main` and on `v*` tags can use it. `publish` refuses any other key.
 - The package runs nothing as root when it is installed, updated or removed. `packaging/test-package.sh` checks in every
   build that it has no install script, and exactly the files that are listed there.
-- Compiling runs code of the server's dependencies. It cannot reach the other files of the package, such as the one that
-  runs as root: `packaging/in-container.sh` takes only the compiled server from it, and `packaging/test-package.sh`
+- Compiling runs code of the dependencies. It cannot reach the other files of the package, such as the one that runs as
+  root: `packaging/in-container.sh` takes only the two compiled programs from it, and `packaging/test-package.sh`
   compares the rest with the repo.
 
-**What remains, first: the server itself.** A bad dependency would be in the compiled server, which runs as you, never as
-root. `Cargo.lock` pins every dependency, so it changes only with a commit.
+**What remains, first: the programs themselves.** A bad dependency would be in the compiled server, which runs as you,
+or in `kaylee-finance`, which runs as its own user with the bank data and the Redbark key; never as root. Each
+`Cargo.lock` pins every dependency, so it changes only with a commit.
 
 **And whoever can publish a release, push to `main` or push a `v*` tag with the owner's GitHub login can change what root
 runs on every machine with Kaylee.** An agent with that login can too. Protecting `main` alone would not change that: a tag

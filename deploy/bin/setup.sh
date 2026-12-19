@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# setup.sh setup rc [INSTANCE] | mcp | mail — what `kaylee setup` runs. Each part stands alone, so a machine can
+# setup.sh setup rc [INSTANCE] | mcp | mail | finance — what `kaylee setup` runs. Each part stands alone, so a machine can
 # have Remote Control only.
 #
 # Safe to run again: it does what is missing and leaves the rest as it is. It never overwrites settings. Commands
@@ -17,6 +17,7 @@ usage() {
 usage: kaylee setup rc [INSTANCE]   Remote Control: Claude Code sessions you start from Claude (default: kaylee)
        kaylee setup mcp             Kaylee's MCP server: lets Claude start and check threads and tasks
        kaylee setup mail            mail for that server, from Proton Mail Bridge
+       kaylee setup finance         Kaylee Finance: reads your bank accounts from Redbark, read only
 EOF
     exit 2
 }
@@ -408,6 +409,109 @@ setup_mail() {
     echo "After each reboot: kaylee unlock-mail"
 }
 
+# --- Kaylee Finance ---------------------------------------------------------------------------------------------
+
+FINANCE_DOCS=/usr/share/doc/kaylee/docs/finance.md
+
+# The user and its folders come from the package's sysusers.d and tmpfiles.d files, which pacman applies. This is
+# for a machine where that has not happened yet.
+make_finance_user() {
+    if getent passwd kaylee-finance >/dev/null; then
+        echo "ok     the kaylee-finance user"
+        return
+    fi
+    as_root "Kaylee Finance runs as a user of its own, so that nothing running as you can read the bank data or the key." \
+        /usr/bin/systemd-sysusers kaylee-finance.conf || fail "Kaylee Finance cannot run without it"
+    as_root "Its folder, which only that user can enter." /usr/bin/systemd-tmpfiles --create kaylee-finance.conf ||
+        fail "Kaylee Finance cannot run without it"
+}
+
+install_finance_settings() {
+    if [[ -e "$FINANCE_SETTINGS" || -L "$FINANCE_SETTINGS" ]]; then
+        echo "kept   $FINANCE_SETTINGS"
+    else
+        as_root "The settings say which accounts are synced. They belong to root, so nothing running as you can widen that." \
+            /usr/bin/install -D -m 644 "$SHARE/finance.toml" "$FINANCE_SETTINGS" ||
+            fail "Kaylee Finance needs them. Run this again, or copy $SHARE/finance.toml there yourself"
+        echo "Check the accounts in it, and add your age public key for the backups:"
+        echo "    sudoedit $FINANCE_SETTINGS"
+    fi
+    "$LIB/kaylee-finance" settings ||
+        fail "correct the settings, then run this again:" "    sudoedit $FINANCE_SETTINGS"
+}
+
+offer_age() {
+    if [[ -x "$AGE" ]]; then
+        echo "ok     age, which encrypts the backups"
+        return
+    fi
+    as_root "The nightly backups are encrypted with age, which is missing." /usr/bin/pacman -S --needed age ||
+        echo "note   without age, the nightly backup fails"
+}
+
+# The key never passes through this script. The owner types it into systemd-ask-password, and systemd-creds
+# encrypts it with this machine's own key.
+show_key_command() {
+    cat <<EOF
+
+The Redbark key. In Redbark, make one with the scopes data:read, account:read and connections:read only,
+expiring in 12 months, with no IP pin. Write its expiry into $FINANCE_SETTINGS as key_expires_on.
+Then install it with this, in a terminal here. It asks for the key without showing it, and stores it
+encrypted, for the sync alone. This script never sees it:
+
+    systemd-ask-password -n "Redbark key:" | sudo systemd-creds encrypt --name=redbark-api-key - $FINANCE_KEY
+
+The same command replaces a key that was rotated. Skip it if the key is installed already.
+EOF
+    confirm "Is the key installed?" || fail "install the key, then run this again"
+}
+
+check_finance_key() {
+    local at result
+    read -r at result _ <<<"$(last_run kaylee-finance-sync@check.service)"
+    if [[ -n "$at" && "$result" == success ]]; then
+        echo "ok     the Redbark key passed its check. After a new key: kaylee finance check"
+        return
+    fi
+    show_key_command
+    as_root "One request to Redbark checks the key: that it works, and can only read." \
+        /usr/bin/systemctl start kaylee-finance-sync@check.service ||
+        fail "the check failed, or did not run. To see why:" "    journalctl -u kaylee-finance-sync@check.service -n 20" \
+            "Correct that, then run this again."
+    echo "ok     the key works, and can only read"
+}
+
+enable_finance_timers() {
+    local timer missing=()
+    for timer in "${FINANCE_TIMERS[@]}"; do
+        system_is_enabled "$timer" || missing+=("$timer")
+    done
+    if ((${#missing[@]} == 0)); then
+        echo "ok     the timers: a sync every 2 hours from 06:00, the reread at 03:00, the backup at 03:30"
+        return 0
+    fi
+    as_root "The timers: a sync every 2 hours from 06:00 to midnight, the last 90 days again at 03:00, and a backup at 03:30." \
+        /usr/bin/systemctl enable --now "${missing[@]}"
+}
+
+setup_finance() {
+    step "Kaylee Finance"
+    [[ -x "$LIB/kaylee-finance" ]] || fail "$LIB/kaylee-finance is missing; this package has no Kaylee Finance"
+    make_finance_user
+    install_finance_settings
+    offer_age
+    check_finance_key
+    if enable_finance_timers; then
+        echo
+        echo "The first sync reads 90 days. To read the older history too, once (it takes a while):"
+        echo "    sudo /usr/bin/systemctl start --no-block kaylee-finance-sync@backfill.service"
+    else
+        echo "Nothing syncs until the timers are on. Run this again for them."
+    fi
+    echo
+    echo "To check it later: kaylee status. More in $FINANCE_DOCS"
+}
+
 # ----------------------------------------------------------------------------------------------------------------
 
 [[ "${1:-}" == setup ]] || usage
@@ -418,5 +522,6 @@ case "$part" in
     rc) (($# <= 1)) || usage; setup_rc "$@" ;;
     mcp) (($# == 0)) || usage; setup_mcp ;;
     mail) (($# == 0)) || usage; setup_mail ;;
+    finance) (($# == 0)) || usage; setup_finance ;;
     *) usage ;;
 esac

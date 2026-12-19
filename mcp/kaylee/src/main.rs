@@ -40,15 +40,17 @@ usage: kaylee serve     serve Claude over HTTP on 127.0.0.1
        sudo /usr/bin/kaylee tool off|on TOOL
                         switch a tool off for every client, or on again
 
-       kaylee setup rc [INSTANCE] | mcp | mail
-                        set up Remote Control, this server, or its mail tools
+       kaylee setup rc [INSTANCE] | mcp | mail | finance
+                        set up Remote Control, this server, its mail tools, or Kaylee Finance
        kaylee status    what is set up, whether it runs, and in which version
        kaylee restart [rc [INSTANCE] | mcp]
        kaylee remove [rc [INSTANCE] | mcp]
        kaylee unlock-mail
                         unlock the mail keyring, after each reboot
        kaylee claude-mail [QUESTION]
-                        Claude Code with the mail tools and nothing else";
+                        Claude Code with the mail tools and nothing else
+       kaylee finance check | sync | backfill | backup | restore FILE
+                        the root commands for Kaylee Finance, to run with sudo";
 
 /// The release this was built from, or "dev". `packaging/PKGBUILD` sets it.
 pub const VERSION: &str = match option_env!("KAYLEE_VERSION") {

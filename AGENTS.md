@@ -38,8 +38,9 @@ in Rust that starts T3 threads and Aboard tasks and reads and files mail. Docs f
 
 - `mcp/kaylee/`: the MCP server (`src/`), the root script `kaylee`, and `example.env` with every setting.
 - `finance/`: `kaylee-finance`, which reads bank data from Redbark into a local database. Its own crate.
-- `deploy/bin/`: the scripts behind `kaylee setup`, `status`, `restart`, `remove` and Remote Control; `deploy/systemd/`
-  and `deploy/share/` the units and the files setup copies; `deploy/test/` their tests.
+- `deploy/bin/`: the scripts behind `kaylee setup`, `status`, `restart`, `remove`, `finance` and Remote Control;
+  `deploy/systemd/` and `deploy/share/` the units and the files setup copies; `deploy/finance/` Kaylee Finance's user
+  and folders; `deploy/test/` their tests.
 - `packaging/`: the Arch package and `install-arch.sh`. `.github/`: CI, releases, rulesets.
 
 Where new code goes, and the module boundaries: [docs/architecture.md](docs/architecture.md).

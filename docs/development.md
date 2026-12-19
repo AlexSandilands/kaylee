@@ -31,7 +31,10 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/p
 docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/install-arch-test.sh
 ```
 
-The `in-container.sh` line builds the package in a clean container and installs it there.
+The `in-container.sh` line builds the package in a clean container and installs it there. It also checks Kaylee
+Finance's user, folders and units, and fails if `systemd-analyze security` scores a unit above 2.0. The backup round
+trip in `finance/` needs `age`; without it, that one test says it skipped (CI has it). With `age` elsewhere:
+`KAYLEE_TEST_AGE_DIR=<folder with age and age-keygen> cargo test`.
 
 ## CI
 
@@ -40,7 +43,7 @@ The `in-container.sh` line builds the package in a clean container and installs 
 | Job | Runs |
 | - | - |
 | `server` | `cargo fmt`, `clippy` and the tests of `mcp/kaylee` |
-| `finance` | The same for `finance/` |
+| `finance` | The same for `finance/`, with `age` installed for the backup round trip |
 | `secrets` | Fails on anything in the repo that looks like a Redbark key |
 | `scripts` | shellcheck, and `deploy/test/test_setup.py` |
 | `package` | Builds the Arch package, runs the pacman repo through a few releases, and runs the installer |

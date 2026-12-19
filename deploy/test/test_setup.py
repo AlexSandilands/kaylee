@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of `kaylee setup`, `status`, `restart`, `remove` and the Remote Control supervisor, with fakes for
-everything outside.
+"""Tests of `kaylee setup`, `status`, `restart`, `remove`, `finance` and the Remote Control supervisor, with fakes
+for everything outside.
 
     python3 deploy/test/test_setup.py
 
@@ -39,7 +39,7 @@ case "$name $*" in
     "sudo /usr/bin/install "*) exec "$@" ;;
     "sudo /usr/bin/loginctl enable-linger "*) echo yes >"$FAKE/linger" ;;
     "sudo /usr/bin/tailscale funnel "*) echo '{"AllowFunnel": {}, "Proxy": "http://127.0.0.1:8765"}' >"$FAKE/serve" ;;
-    "sudo /usr/bin/pacman "*) ln -sf claude "$HOME/.local/bin/protonmail-bridge-core"; ln -sf claude "$HOME/.local/bin/pass" ;;
+    "sudo /usr/bin/pacman "*) for name in protonmail-bridge-core pass age; do ln -sf claude "$HOME/.local/bin/$name"; done ;;
     "gpg "*" -o "*) while [[ $1 != -o ]]; do shift; done; echo locked >"$2" ;;
     "gpg --list-secret-keys"*) [[ -e $FAKE/key ]] ;;
     "gpg --quick-generate-key"*) touch "$FAKE/key" ;;
@@ -55,6 +55,20 @@ case "$name $*" in
     "kaylee-server projects")
         [[ -e $FAKE/no-projects ]] || echo "approved   garden  /home/me/garden"
         echo "machine    box  id-1, all projects  (sudo /usr/bin/kaylee approve-machine box id-1 scratch)" ;;
+    # Kaylee Finance: its user, its settings, and its system units, whose state is kept as files in $FAKE.
+    "getent passwd kaylee-finance") [[ -e $FAKE/finance-user ]] && echo "kaylee-finance:x:961:961::/var/lib/kaylee-finance:/usr/bin/nologin" ;;
+    "sudo /usr/bin/systemd-sysusers "*) touch "$FAKE/finance-user" ;;
+    "sudo /usr/bin/systemd-tmpfiles "*) ;;
+    "kaylee-finance settings")
+        [[ ! -e $FAKE/settings-wrong ]] || { echo "kaylee-finance: finance.toml: it names no [[account]]" >&2; exit 78; }
+        echo "5 accounts to sync (1 card, 1 everyday, 3 savings)." ;;
+    "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service")
+        [[ ! -e $FAKE/check-fails ]] || exit 1
+        printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=0\n' "$(date +%s)" >"$FAKE/show-kaylee-finance-sync@check.service" ;;
+    "sudo /usr/bin/systemctl enable --now "*) for unit in "${@:4}"; do touch "$FAKE/system-enabled-$unit"; done ;;
+    "systemctl is-enabled --quiet "*) [[ -e $FAKE/system-enabled-${!#} ]] ;;
+    "systemctl show --timestamp=unix "*)
+        cat "$FAKE/show-${!#}" 2>/dev/null || printf 'Result=success\nExecMainExitTimestamp=\nExecMainStatus=0\n' ;;
     "systemctl "*)
         shift # --user
         verb=$1; shift
@@ -111,18 +125,19 @@ class ScriptTest(unittest.TestCase):
         self.fake = self.temp / "fake"
         self.state = self.temp / "var/lib/kaylee"
         self.config = self.home / ".config/kaylee"
+        self.etc = self.temp / "etc/kaylee"
         for folder in (self.bin, self.fake, self.state.parent, self.temp / "run"):
             folder.mkdir(parents=True)
         fake = self.bin / "claude"
         fake.write_text(FAKE)
         fake.chmod(0o755)
-        for name in "t3 systemctl loginctl sudo tailscale gpg tmux pass protonmail-bridge-core".split():
+        for name in "t3 systemctl loginctl sudo tailscale gpg tmux pass protonmail-bridge-core getent".split():
             (self.bin / name).symlink_to("claude")
         self.set("claude-version", "2.1.400")
         self.set("claude-auth", SIGNED_IN)
         self.set("linger", "no")
         self.set("version", VERSION)
-        subprocess.run([REPO / "packaging/install-files.sh", self.temp, VERSION, fake], check=True)
+        subprocess.run([REPO / "packaging/install-files.sh", self.temp, VERSION, fake, fake], check=True)
         self.lib = self.temp / "usr/lib/kaylee"
         self.environment = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
@@ -130,6 +145,8 @@ class ScriptTest(unittest.TestCase):
             "XDG_RUNTIME_DIR": str(self.temp / "run"),
             "FAKE": str(self.fake),
             "KAYLEE_TEST_STATE": str(self.state),
+            "KAYLEE_TEST_ETC": str(self.etc),
+            "KAYLEE_TEST_AGE": str(self.bin / "age"),
             "TERM": "dumb",
         }
 
@@ -156,8 +173,12 @@ class ScriptTest(unittest.TestCase):
 
     def run_script(self, command, answers=(), *, works=True, terminal=True):
         """Runs one command with these answers typed in advance, and no more after them. Returns what it printed."""
-        script = "setup.sh" if command.startswith("setup") else "service.sh"
-        arguments = [self.lib / script, *command.split()]
+        words = command.split()
+        if words[0] == "finance":
+            # The kaylee command passes on only what follows the command's name.
+            arguments = [self.lib / "finance.sh", *words[1:]]
+        else:
+            arguments = [self.lib / ("setup.sh" if words[0] == "setup" else "service.sh"), *words]
         if terminal:
             ours, theirs = pty.openpty()
             os.write(ours, "".join(f"{answer}\n" for answer in answers).encode() + b"\x04" * 20)
@@ -273,7 +294,8 @@ class EverySetup(ScriptTest):
             (self.fake / f"{verb}-fails").unlink()
 
     def test_wrong_arguments(self):
-        wrong = ("setup", "setup all", "setup mcp x", "setup rc a b", "status x", "restart mcp x", "remove rc a b")
+        wrong = ("setup", "setup all", "setup mcp x", "setup rc a b", "status x", "restart mcp x", "remove rc a b",
+                 "setup finance x", "status finance x", "restart finance", "remove finance")
         for command in wrong:
             self.assertIn("usage", self.run_script(command, works=False), command)
 
@@ -557,6 +579,7 @@ class Services(ScriptTest):
         self.assertIn("stopped and disabled claude-rc@kaylee.service", output)
         self.assertIn("stopped and disabled kaylee-mcp.service", output)
         self.assertIn("sudo /usr/bin/pacman -Rns kaylee", output)
+        self.assertIn("sudo /usr/bin/systemctl disable --now kaylee-finance-sync.timer", output)
         self.assertEqual(self.calls("sudo"), [])
         after = self.files()
         self.assertEqual({path: after.get(path) for path in before}, before)
@@ -575,6 +598,132 @@ class Services(ScriptTest):
         # Somebody who names it means it.
         self.run_script("restart mcp")
         self.assertIn("systemctl --user restart kaylee-mcp.service", self.calls())
+
+
+# What `setup finance` asks, in order: the settings (as root), age (as root), whether the key is installed, the
+# check (as root) and the timers (as root). The package's hooks made the user and its folder already.
+FINANCE_ALL = ["y"] * 5
+FINANCE_TIMERS = "kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer"
+
+
+class FinanceSetup(ScriptTest):
+    """`kaylee setup finance`, `kaylee status finance` and `kaylee finance`."""
+
+    def setUp(self):
+        super().setUp()
+        self.set("finance-user", "")
+
+    def ran(self, unit, hours_ago, result="success", code=0):
+        """What systemd would say about the last run of a system unit."""
+        at = int(time.time() - hours_ago * 3600)
+        self.set(f"show-{unit}", f"Result={result}\nExecMainExitTimestamp=@{at}\nExecMainStatus={code}")
+
+    def test_finance_sets_everything_up(self):
+        output = self.run_script("setup finance", FINANCE_ALL)
+        command = (
+            'systemd-ask-password -n "Redbark key:" | sudo systemd-creds encrypt --name=redbark-api-key - '
+            "/etc/credstore.encrypted/redbark-api-key"
+        )
+        self.assertIn(command, output)
+        self.assertEqual(
+            self.calls("sudo"),
+            [
+                f"sudo /usr/bin/install -D -m 644 {self.temp}/usr/share/kaylee/finance.toml {self.etc}/finance.toml",
+                "sudo /usr/bin/pacman -S --needed age",
+                "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service",
+                f"sudo /usr/bin/systemctl enable --now {FINANCE_TIMERS}",
+            ],
+        )
+        self.assertIn("5 accounts to sync", output)
+        self.assertIn("kaylee-finance-sync@backfill.service", output)
+        self.assertEqual((self.etc / "finance.toml").read_text(), (REPO / "finance/example.toml").read_text())
+        # Again: nothing left to ask, and nothing runs as root.
+        self.forget_calls()
+        output = self.run_script("setup finance", ["y"] * 5)
+        self.assertNotIn("[y/N] ", output)
+        self.assertNotIn("systemd-creds", output)
+        self.assertEqual(self.calls("sudo"), [])
+
+    def test_the_settings_are_never_overwritten(self):
+        self.etc.mkdir(parents=True)
+        (self.etc / "finance.toml").write_text("# mine\n")
+        self.run_script("setup finance", ["y"] * 4)
+        self.assertEqual((self.etc / "finance.toml").read_text(), "# mine\n")
+
+    def test_without_a_terminal_nothing_runs_as_root(self):
+        output = self.run_script("setup finance", terminal=False, works=False)
+        self.assertIn("sudo /usr/bin/install -D -m 644", output)
+        self.assertEqual(self.calls("sudo"), [])
+
+    def test_a_machine_without_the_user_gets_it_first(self):
+        (self.fake / "finance-user").unlink()
+        self.run_script("setup finance", ["y"] * 7)
+        made = ["sudo /usr/bin/systemd-sysusers kaylee-finance.conf", "sudo /usr/bin/systemd-tmpfiles --create kaylee-finance.conf"]
+        self.assertEqual(self.calls("sudo")[:2], made)
+
+    def test_wrong_settings_stop_it_before_the_key(self):
+        self.set("settings-wrong", "")
+        output = self.run_script("setup finance", FINANCE_ALL, works=False)
+        self.assertIn(f"sudoedit {self.etc}/finance.toml", output)
+        self.assertNotIn("systemd-creds", output)
+
+    def test_a_failed_check_leaves_the_timers_off(self):
+        self.set("check-fails", "")
+        output = self.run_script("setup finance", FINANCE_ALL, works=False)
+        self.assertIn("journalctl -u kaylee-finance-sync@check.service", output)
+        self.assertEqual([call for call in self.calls("sudo") if "enable" in call], [])
+        # Without a yes to the key, there is no check either.
+        self.forget_calls()
+        self.run_script("setup finance", ["n"], works=False)
+        self.assertEqual(self.calls("sudo"), [])
+
+    def test_status(self):
+        self.assertIn("not in use", self.run_script("status finance"))
+        self.run_script("setup finance", FINANCE_ALL)
+        expires = time.strftime("%Y-%m-%d", time.localtime(time.time() + 400 * 86400))
+        settings = self.etc / "finance.toml"
+        settings.write_text(settings.read_text().replace('#key_expires_on = "2027-12-19"', f'key_expires_on = "{expires}"'))
+        self.ran("kaylee-finance-sync@regular.service", 1)
+        self.ran("kaylee-finance-sync@reread.service", 20)
+        self.ran("kaylee-finance-backup.service", 19)
+        output = self.run_script("status finance")
+        self.assertIn("sync:     60 minutes ago, ok", output)
+        self.assertIn(f"key:      expires {expires}", output)
+        self.assertIn("All well", output)
+        # The same in the whole status, where nothing else is set up.
+        self.assertIn("== Kaylee Finance", self.run_script("status"))
+
+        self.ran("kaylee-finance-sync@regular.service", 1, "exit-code", 77)
+        self.assertIn("the last sync failed: Redbark refused the key", self.run_script("status finance", works=False))
+        self.ran("kaylee-finance-sync@regular.service", 13)
+        self.assertIn("one should have run since", self.run_script("status finance", works=False))
+        self.ran("kaylee-finance-sync@regular.service", 1)
+
+        soon = time.strftime("%Y-%m-%d", time.localtime(time.time() + 10 * 86400))
+        settings.write_text(settings.read_text().replace(expires, soon))
+        self.assertIn(f"note: the Redbark key expires on {soon}", self.run_script("status finance"))
+
+        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:8790": true}}')
+        self.assertIn("puts port 8790, the bank dashboard, on the internet", self.run_script("status finance", works=False))
+        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}}')
+        self.run_script("status finance")
+
+        (self.fake / "system-enabled-kaylee-finance-backup.timer").unlink()
+        self.assertIn("kaylee-finance-backup.timer is off", self.run_script("status finance", works=False))
+
+    def test_the_finance_commands_only_show_what_to_run(self):
+        self.assertIn(
+            "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service", self.run_script("finance check")
+        )
+        backup = "/var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
+        output = self.run_script(f"finance restore {backup}")
+        self.assertIn(f"sudo cat \"$1\" | age -d -i <(systemd-ask-password", output)
+        self.assertIn(f"sudo -u kaylee-finance {self.lib}/kaylee-finance restore' - {backup}", output)
+        self.assertIn(f"sudo /usr/bin/systemctl stop {FINANCE_TIMERS}", output)
+        for wrong in ("finance restore backups/x.age", "finance restore /x/$(id).age", "finance restore", "finance x"):
+            self.run_script(wrong, works=False)
+        self.assertEqual(self.calls("sudo"), [])
+        self.assertEqual(self.calls("systemctl"), [])
 
 
 class Supervisor(unittest.TestCase):

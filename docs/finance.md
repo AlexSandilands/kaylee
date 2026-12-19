@@ -20,7 +20,8 @@ never holds the Redbark key and never talks to Redbark.
 ## The key
 
 The key never goes in a file in plain text, a prompt, a shell history or the repo. It is encrypted with the host's
-key by `systemd-creds`, and systemd gives it to the sync alone, in memory, for that run.
+key by `systemd-creds`, and systemd gives it to the sync's unit alone, in memory, for that run
+([running on the host](#running-on-the-host)).
 
 - **Make it** in Redbark with the scopes `data:read`, `account:read` and `connections:read`, expiring in 12 months,
   with no IP pin. Write the expiry date in `finance.toml` (below): Redbark gives no way to read it back with these
@@ -36,12 +37,17 @@ key by `systemd-creds`, and systemd gives it to the sync alone, in memory, for t
 
 ## Settings: `/etc/kaylee/finance.toml`
 
-Which accounts to sync, and when the key expires. It holds no secrets. It must belong to root and be writable by root
-only, or it is not used; change it with `sudoedit`. The path is fixed.
+Which accounts to sync, when the key expires, and whom the backups are encrypted to. It holds no secrets. It must
+belong to root and be writable by root only, or it is not used; change it with `sudoedit`. The path is fixed.
+`kaylee setup finance` copies the example from `/usr/share/kaylee/finance.toml` (`finance/example.toml` in the repo),
+which has the owner's five accounts.
 
 ```toml
 [redbark]
 key_expires_on = "2027-12-19"
+
+[backup]
+recipients = ["age1..."]     # age public keys; see Backups
 
 # Only these are synced. Every other account is left out, and nothing about it is fetched or stored.
 [[account]]
@@ -107,19 +113,125 @@ account's. It is never converted. Each row keeps Redbark's whole JSON in `raw_js
 transaction, and `PRAGMA user_version` records how far the database is. They only go forward. Before migrating an
 existing database, a full copy is made beside it, `finance.db.before-vN`. A database from a newer release is refused.
 
-## Commands
+## Running on the host
+
+Kaylee Finance runs as its own system user, `kaylee-finance`, without a shell or a home of its own. The package makes
+the user and `/var/lib/kaylee-finance` (0700, its user's only), through pacman's own systemd hooks: the package still
+has no install script. Agents run as the owner, so they can read neither the bank data nor the key.
+
+| Unit | What | When |
+| - | - | - |
+| `kaylee-finance-sync@regular.service` | A regular sync | `kaylee-finance-sync.timer`: every 2 hours from 06:00 to midnight |
+| `kaylee-finance-sync@reread.service` | The last 90 days again | `kaylee-finance-reread.timer`: 03:00 |
+| `kaylee-finance-sync@backfill.service` | Older months | By hand, once |
+| `kaylee-finance-sync@check.service` | One `GET /v2/me` | By `kaylee setup finance`, and by hand after a new key |
+| `kaylee-finance-backup.service` | An encrypted backup | `kaylee-finance-backup.timer`: 03:30 |
+
+Times are New Zealand time. The timers catch up on a run missed while the host was off, a few minutes late at random.
+
+**Only `kaylee-finance-sync@.service` gets the key** (`LoadCredentialEncrypted=redbark-api-key`). All units are hardened:
+the service user, no capabilities, a read-only system with only `/var/lib/kaylee-finance` writable, no home folders,
+private `/tmp` and devices, a system call filter, no memory that is both writable and executable, and a umask of 0077.
+The sync may use the network; the backup has none at all. `systemd-analyze security` scores them 1.1 and 0.3; the
+package's test fails above 2.0.
+
+### Setting it up
 
 ```sh
+kaylee setup finance
+```
+
+It asks before each step that needs root, shows the command, and runs it with sudo only after a yes:
+
+1. Copies the example settings to `/etc/kaylee/finance.toml`, unless there are some, and checks them.
+2. Installs `age` if it is missing, for the backups.
+3. Shows how to install the Redbark key. It never reads the key itself:
+
+   ```sh
+   systemd-ask-password -n "Redbark key:" | sudo systemd-creds encrypt --name=redbark-api-key - /etc/credstore.encrypted/redbark-api-key
+   ```
+
+   `systemd-creds` encrypts it with the host's own key, and the TPM2 if there is one.
+4. Checks the key with one request (`kaylee-finance-sync@check.service`).
+5. Turns on the three timers.
+
+Then it shows how to start the backfill. Run it again at any time: it does what is missing, and asks nothing once all
+is done.
+
+**A new key**, after rotating it in Redbark: run the command of step 3 again, write the new expiry into
+`finance.toml`, and check it with `kaylee finance check`.
+
+### `kaylee finance`
+
+These need root, so each only shows the command to run, with sudo:
+
+```sh
+kaylee finance check                one GET /v2/me with the installed key
+kaylee finance sync                 a sync now
+kaylee finance backfill             older months, once
+kaylee finance backup               a backup now
+kaylee finance restore FILE         the steps to put a backup back
+```
+
+`kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread and
+the backup last ran and whether they worked, and when the key expires. It is a problem if one of them failed, if no
+sync ran for 12 hours or no backup for 36, if a timer is off, if the key has expired, or if Tailscale Funnel serves
+port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
+
+## Backups
+
+Every night at 03:30, `kaylee-finance backup` copies the database into memory with SQLite's backup API, and pipes the
+copy to `age`, which encrypts it to the public keys in `finance.toml`:
+
+```toml
+[backup]
+recipients = ["age1..."]
+```
+
+Make the key pair with `age-keygen` on another device, and keep the private key (`AGE-SECRET-KEY-1…`) in your password
+manager, never on the host. The plain copy never touches the disk, and nothing on the host can read a backup back.
+Without a recipient there is no backup, and the run fails, so `kaylee status` shows it.
+
+The backups are `/var/lib/kaylee-finance/backups/finance-YYYY-MM-DD.db.age`. The newest 14 stay, and the newest of
+each of the last 12 months. A second backup on the same day replaces the first. They stay on the host for now: a copy
+elsewhere is still to come, and will send only these encrypted files. Until then, a lost disk loses what Redbark cannot
+give again; Redbark has about 7 years.
+
+### Restoring
+
+`kaylee finance restore FILE` shows the steps:
+
+1. Stop the timers and the units.
+2. Decrypt the backup and pipe it into `kaylee-finance restore`, which runs as `kaylee-finance`. `age` asks for your
+   identity through `systemd-ask-password`. The restore writes the copy beside the database, and checks it: a SQLite
+   database, `integrity_check` and `foreign_key_check`, and a version this release knows. Only then does it move the
+   database in use aside, as `finance.db.before-restore-<time>` with its WAL files, and put the copy in its place. An
+   older copy is migrated as usual. Nothing is deleted.
+3. Start the timers again.
+
+A test runs the whole round trip through the real `age` in CI, with a key pair it makes and throws away.
+
+## Commands of `kaylee-finance`
+
+The units run these. By hand they would need the key, which only the sync's unit gets, so use `kaylee finance`.
+
+```sh
+kaylee-finance run regular|reread|backfill|check
+                                    what kaylee-finance-sync@INSTANCE runs
 kaylee-finance check                one GET /v2/me: the plan, the key's scopes, the time zone, and the expiry warning
 kaylee-finance sync                 a regular run
 kaylee-finance sync --reread        the last 90 days again
 kaylee-finance sync --backfill      older months
 kaylee-finance sync [...] --dry-run on a copy in memory
+kaylee-finance backup               an encrypted backup
+kaylee-finance restore              a plain database from stdin, checked, then put in place
+kaylee-finance settings             checks finance.toml, and says what it asks for, without names
 kaylee-finance version
 ```
 
-They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key`, which systemd sets up for the sync's unit only, and
-refuse to run as root. The package does not install `kaylee-finance` yet.
+They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key` and the database from `$STATE_DIRECTORY`
+(`/var/lib/kaylee-finance` without it), and refuse to run as root. Exit codes: 78 for the settings or the folders,
+77 when Redbark refuses the key, 75 when another sync holds the lock (the unit counts that as done), 1 for the rest.
 
 ## Not checked against the real Redbark
 
@@ -131,3 +243,8 @@ Everything here was built and tested against a fake Redbark, shaped by Redbark's
 - Whether accounts not ticked in Redbark are listed at all, and what a credit card account looks like.
 - The format of `Retry-After`. Seconds are followed; a date falls back to the backoff.
 - How long Redbark's page links last. One it no longer accepts (`page_invalid`) starts the list again, once.
+
+Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that only the
+sync's unit has the key, and the units' scores; and the program's tests passed inside the same system call filter
+as its units. A real sync with a real key under systemd, the credential, the timers and a restore drill are the
+owner's to try.

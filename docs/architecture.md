@@ -23,8 +23,9 @@ Rust, and a short Python script that is all that runs as root.
 | `mcp/kaylee/src/` | The MCP server, below |
 | `mcp/kaylee/example.env` | Every setting of the server, with what it does. Installed as `/usr/share/kaylee/kaylee.env` |
 | `finance/` | `kaylee-finance`, its own crate: the Redbark client, the database and the sync. [finance.md](finance.md) |
-| `deploy/bin/` | The scripts in `/usr/lib/kaylee`: `rc-run.sh` keeps Claude running, `rc-reap.sh` stops one that was left over, `rc-panelog.sh` keeps the pane's log; `setup.sh` and `service.sh` are the `kaylee` commands; `unlock-mail.sh` and `claude-mail.sh` are for mail. `common.sh` is shared by setup, service and unlock-mail |
+| `deploy/bin/` | The scripts in `/usr/lib/kaylee`: `rc-run.sh` keeps Claude running, `rc-reap.sh` stops one that was left over, `rc-panelog.sh` keeps the pane's log; `setup.sh`, `service.sh` and `finance.sh` are the `kaylee` commands; `unlock-mail.sh` and `claude-mail.sh` are for mail. `common.sh` is shared by setup, service, finance and unlock-mail |
 | `deploy/systemd/`, `deploy/share/` | The units, and the files that setup copies |
+| `deploy/finance/` | Kaylee Finance's system user and folders, for `sysusers.d` and `tmpfiles.d` |
 | `deploy/dev.sh` | Runs a checkout next to the installed Kaylee ([development.md](development.md)) |
 | `deploy/test/test_setup.py` | The scripts, with fakes for `systemctl`, `sudo`, `claude` and the rest |
 | `packaging/` | The Arch package, and `install-arch.sh`. `install-files.sh` is the one list of what goes where |

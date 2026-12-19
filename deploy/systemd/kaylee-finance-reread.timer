@@ -1,0 +1,13 @@
+# Every night: the last 90 days again, to catch what the bank changed or dropped after posting it.
+[Unit]
+Description=Kaylee Finance: read the last 90 days again, nightly
+Documentation=file:///usr/share/doc/kaylee/docs/finance.md
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Pacific/Auckland
+Persistent=true
+RandomizedDelaySec=10min
+Unit=kaylee-finance-sync@reread.service
+
+[Install]
+WantedBy=timers.target
