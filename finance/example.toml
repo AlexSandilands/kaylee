@@ -10,7 +10,7 @@
 [backup]
 # Nightly backups are encrypted to these age public keys. Make the key pair on another device with age-keygen, and
 # keep the private key in your password manager, never on this machine. Without one, nothing is backed up.
-# age-keygen makes a post-quantum key (age1pq1…, one long line) since age 1.3; a classic age1… key works too.
+# age-keygen -pq makes a post-quantum key (age1pq1…, one long line); a classic age1… key works too, but not both kinds.
 recipients = []
 #recipients = ["age1pq1..."]
 

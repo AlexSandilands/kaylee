@@ -433,9 +433,9 @@ mod tests {
         assert!(!target.exists());
     }
 
-    /// With the real age, when it is installed: CI installs it. The private keys are made here and thrown away: the kind
-    /// `age-keygen` makes by default (post-quantum since age 1.3, classic before), and a classic one when that age can
-    /// make both.
+    /// With the real age, when it is installed: CI installs it. The private keys are made here and thrown away: a
+    /// post-quantum one and a classic one when that age can make both (1.3 and newer, with `-pq`), and otherwise the
+    /// classic one it makes.
     #[test]
     fn round_trip_through_the_real_age() {
         let (age, keygen) = (Path::new("/usr/bin/age"), Path::new("/usr/bin/age-keygen"));
@@ -448,9 +448,13 @@ mod tests {
             eprintln!("skipped: age is not installed");
             return;
         }
-        let default = round_trip(&age, &keygen, &[]);
-        if default.starts_with("age1pq1") {
+        let probe = tempfile::tempdir().unwrap();
+        let post_quantum = Command::new(&keygen).arg("-pq").arg("-o").arg(probe.path().join("key")).output().unwrap();
+        if post_quantum.status.success() {
+            assert!(round_trip(&age, &keygen, &["-pq"]).starts_with("age1pq1"));
             assert!(!round_trip(&age, &keygen, &["-pq=false"]).starts_with("age1pq1"));
+        } else {
+            assert!(!round_trip(&age, &keygen, &[]).starts_with("age1pq1"));
         }
     }
 

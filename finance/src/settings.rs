@@ -169,6 +169,14 @@ impl Settings {
                 number + 1
             ));
         }
+        // age refuses to encrypt to both kinds at once, as the file would then be no safer than its classic key. Caught
+        // here, the mistake stops the setup, rather than every nightly backup.
+        let post_quantum = settings.backup.recipients.iter().filter(|key| key.starts_with("age1pq1")).count();
+        if post_quantum != 0 && post_quantum != settings.backup.recipients.len() {
+            return Err("the recipients mix post-quantum (age1pq1…) and classic (age1…) keys, which age refuses: \
+                        use one kind"
+                .into());
+        }
         if settings.accounts.is_empty() {
             return Err("it names no [[account]], so there is nothing to sync".into());
         }
@@ -337,9 +345,11 @@ role = "card"
 
         let post_quantum = format!("age1pq1{}", "q".repeat(1952));
         assert!(is_age_recipient(&post_quantum));
-        let both =
-            Settings::parse(&format!("[backup]\nrecipients = [\"{key}\", \"{post_quantum}\"]\n{EXAMPLE}")).unwrap();
-        assert_eq!(both.backup.recipients, [key.clone(), post_quantum.clone()]);
+        let two =
+            Settings::parse(&format!("[backup]\nrecipients = [\"{post_quantum}\", \"{post_quantum}\"]\n{EXAMPLE}"));
+        assert_eq!(two.unwrap().backup.recipients.len(), 2);
+        let mixed = Settings::parse(&format!("[backup]\nrecipients = [\"{key}\", \"{post_quantum}\"]\n{EXAMPLE}"));
+        assert!(mixed.unwrap_err().contains("mix post-quantum"));
         let plugin = format!("age1pqx1{}", "q".repeat(1951));
         for wrong in
             [&post_quantum[..1958], &format!("{post_quantum}q"), &plugin, &post_quantum.replace("1pq1q", "1pq1b")]
