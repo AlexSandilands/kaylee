@@ -373,9 +373,11 @@ request, so no restart is needed. To turn it off, `sudo tailscale serve --https=
 Anyone else gets the same bare 403, which tells them nothing; the log says why it refused. Only GET and HEAD are answered: nothing in it
 changes anything, even in the database.
 
-**What it does not stop.** Tailscale sets these headers, but a program on the host could connect to `127.0.0.1:8790`
-and send them itself. Anything running on the host as the owner can already ask the read service, so that adds
-nothing for agents; it is why the host is trusted, as for the rest of Kaylee ([security](security.md)).
+**What it does not stop.** Tailscale sets these headers, but a program on the host, running as any user, could
+connect to `127.0.0.1:8790` and send them itself: the host name and login are no secret. For agents and anything else
+running as the owner that adds nothing, as they can already ask the read service. A program running as another account
+on the host, which the read service would refuse, could read the dashboard this way. So the host is trusted, as for
+the rest of Kaylee ([security](security.md)), and so is every account on it.
 
 **The pages** are drawn on the host, with no fonts, images or scripts from anywhere else. One small script of its own
 does the tooltips and "Hide amounts"; it fetches nothing. Every answer has a strict Content Security Policy
