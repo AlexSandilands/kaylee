@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn every_tool_is_named_by_the_rule() {
     // The rule is in AGENTS.md. A new area is added here and there.
-    let rule = regex::Regex::new("^kaylee_(t3|aboard|projects|mail)_[a-z0-9]+(_[a-z0-9]+)*$").unwrap();
+    let rule = regex::Regex::new("^kaylee_(t3|aboard|projects|mail|finance)_[a-z0-9]+(_[a-z0-9]+)*$").unwrap();
     for tool in tools::all_tools() {
         assert!(rule.is_match(&tool), "{tool} is not named kaylee_<area>_<action>");
     }

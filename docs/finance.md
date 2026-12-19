@@ -5,7 +5,8 @@ so that the sums are done at home and only what is asked for leaves it. It is **
 can move money or change anything at the bank.
 
 It is its own program, `kaylee-finance`, in `finance/` in the repo, and runs as its own system user. The MCP server
-never holds the Redbark key and never talks to Redbark.
+never holds the Redbark key and never talks to Redbark. Its [finance tools](#kaylees-finance-tools) only ask a
+read service on the host a fixed set of questions.
 
 ## Read only, in layers
 
@@ -16,6 +17,8 @@ never holds the Redbark key and never talks to Redbark.
 3. **The client can only read.** `finance/src/redbark/client.rs` sends GET and nothing else, to five paths: `/v2/me`,
    `/v2/connections`, `/v2/accounts`, `/v2/balances` and `/v2/transactions`, each with its own query parameters. It
    follows no redirects, and checks Redbark's page links the same way. A test reads the file to keep it so.
+4. **The answers only read.** The read service opens the database read only and with `query_only`, so SQLite itself
+   refuses a write, and has no network at all.
 
 ## The key
 
@@ -37,7 +40,8 @@ key by `systemd-creds`, and systemd gives it to the sync's unit alone, in memory
 
 ## Settings: `/etc/kaylee/finance.toml`
 
-Which accounts to sync, when the key expires, and whom the backups are encrypted to. It holds no secrets. It must
+Which accounts to sync, when the key expires, whom the backups are encrypted to, and which user the read service
+answers. It holds no secrets. It must
 belong to root and be writable by root only, or it is not used; change it with `sudoedit`. The path is fixed.
 `kaylee setup finance` copies the example from `/usr/share/kaylee/finance.toml` (`finance/example.toml` in the repo),
 which has the owner's five accounts.
@@ -49,6 +53,9 @@ key_expires_on = "2027-12-19"
 [backup]
 recipients = ["age1..."]     # age public keys; see Backups
 
+[serve]
+owner_uid = 1000             # the user the MCP server runs as (`id -u`); never 0
+
 # Only these are synced. Every other account is left out, and nothing about it is fetched or stored.
 [[account]]
 name = "Joint Savings"       # its name or nickname in Redbark
@@ -58,6 +65,9 @@ role = "savings"             # everyday, savings, card or brokerage
 name = "Visa Platinum Rewards"
 role = "card"
 # id = "acct_…"              # only if two accounts have the same name
+due_day = 20                 # cards only: the day of the month the bill is due,
+statement_day = 25           # the day the statement closes,
+pays_from = "Joint Streamline"  # and the everyday or savings account that pays it
 ```
 
 Each `[[account]]` must match exactly one account in Redbark, or the run stops and names the entry's number (never the
@@ -126,14 +136,16 @@ has no install script. Agents run as the owner, so they can read neither the ban
 | `kaylee-finance-sync@backfill.service` | Older months | By hand, once |
 | `kaylee-finance-sync@check.service` | One `GET /v2/me` | By `kaylee setup finance`, and by hand after a new key |
 | `kaylee-finance-backup.service` | An encrypted backup | `kaylee-finance-backup.timer`: 03:30 |
+| `kaylee-finance-serve.service` | The [read service](#kaylees-finance-tools) | Always, once `kaylee setup finance` turned it on |
 
 Times are New Zealand time. The timers catch up on a run missed while the host was off, a few minutes late at random.
 
 **Only `kaylee-finance-sync@.service` gets the key** (`LoadCredentialEncrypted=redbark-api-key`). All units are hardened:
 the service user, no capabilities, a read-only system with only `/var/lib/kaylee-finance` writable, no home folders,
 private `/tmp` and devices, a system call filter, no memory that is both writable and executable, and a umask of 0077.
-The sync may use the network; the backup has none at all. `systemd-analyze security` scores them 1.1 and 0.3; the
-package's test fails above 2.0.
+The sync may use the network; the backup and the read service have none at all. `systemd-analyze security` scores
+them 1.1, 0.3 and 0.4; the package's test fails above 2.0. The read service alone keeps the real user ids
+(`PrivateUsers` is off), as it must see which user is asking.
 
 ### Setting it up
 
@@ -154,6 +166,9 @@ It asks before each step that needs root, shows the command, and runs it with su
    `systemd-creds` encrypts it with the host's own key, and the TPM2 if there is one.
 4. Checks the key with one request (`kaylee-finance-sync@check.service`).
 5. Turns on the three timers.
+6. Turns on Kaylee's finance tools, once `[serve] owner_uid` in `finance.toml` is your user: starts the read service,
+   and asks before adding `KAYLEE_FINANCE_SOCKET` to the MCP server's settings. Then `kaylee restart mcp`. Until
+   then it says what is missing, and the tools stay off.
 
 Then it shows how to start the backfill. Run it again at any time: it does what is missing, and asks nothing once all
 is done.
@@ -174,7 +189,7 @@ kaylee finance restore FILE         the steps to put a backup back
 ```
 
 `kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread and
-the backup last ran and whether they worked, and when the key expires. It is a problem if one of them failed, if no
+the backup last ran and whether they worked, when the key expires, and whether the read service runs. It is a problem if one of them failed, if no
 sync ran for 12 hours or no backup for 36, if a timer is off, if the key has expired, or if Tailscale Funnel serves
 port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
 
@@ -226,12 +241,62 @@ kaylee-finance sync [...] --dry-run on a copy in memory
 kaylee-finance backup               an encrypted backup
 kaylee-finance restore              a plain database from stdin, checked, then put in place
 kaylee-finance settings             checks finance.toml, and says what it asks for, without names
+kaylee-finance serve                the read service, on /run/kaylee-finance/query.sock
 kaylee-finance version
 ```
 
 They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key` and the database from `$STATE_DIRECTORY`
 (`/var/lib/kaylee-finance` without it), and refuse to run as root. Exit codes: 78 for the settings or the folders,
 77 when Redbark refuses the key, 75 when another sync holds the lock (the unit counts that as done), 1 for the rest.
+
+## Kaylee's finance tools
+
+Once set up, every signed-in caller of the MCP server has seven tools that read the bank data. None can move money or
+change anything at a bank, and all are marked read only.
+
+| Tool | Answers |
+| - | - |
+| `kaylee_finance_accounts` | The included accounts: id, name, kind, currency and newest balance |
+| `kaylee_finance_balances` | The balance at the end of each day in a range; days with no sync are left out |
+| `kaylee_finance_transactions` | Transactions by date, account, words, amount and direction, newest first, up to 500 a page; pending ones apart |
+| `kaylee_finance_summary` | Money in and out per account, spending by category and payee, beside the range before |
+| `kaylee_finance_subscriptions` | Payments that recur: cadence, typical amount, cost a year, next date, price changes |
+| `kaylee_finance_cards` | Each card's balance and available credit, its next due date, an estimate of the last statement, and the account that pays it |
+| `kaylee_finance_health` | The last good syncs, recent runs, stale accounts, the key's expiry and the newest backup |
+
+- **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
+- **Every answer has `as_of`**, when the newest sync that worked ended, and `stale`, true after 12 hours without one.
+- **Ranges** are New Zealand days, both ends counted, at most 366 days.
+- **Transfers** between included accounts (the same amount out of one and into another, at most 3 days apart) are
+  left out of spending and of subscriptions, and counted apart.
+- **Estimates say so.** Subscriptions are found from the transactions: payments to the same payee at a steady weekly
+  to yearly cadence and a steady amount (four weekly or fortnightly ones, three monthly or quarterly, two yearly). A card's due date comes from `due_day` in `finance.toml`, moved
+  to the next working day past weekends and New Zealand's public holidays (Matariki is known to 2035). Its statement
+  balance is estimated from the balance and the transactions since `statement_day`, as Redbark has no statements.
+- **Text** from the bank, such as descriptions and merchant names, has control and hidden characters taken out and is
+  cut to 200 characters. Claude is told it is data from outsiders.
+
+### The read service
+
+`kaylee-finance serve` (`kaylee-finance-serve.service`) answers on `/run/kaylee-finance/query.sock`:
+
+- **Only the owner.** It asks the kernel which user connected (`SO_PEERCRED`) and hangs up, saying nothing, on anyone
+  but `[serve] owner_uid`. Agents run as the owner too, so they could ask it as well; they can already read what the
+  MCP server could.
+- **Only fixed questions.** One JSON line in, one out: a `query` of `accounts`, `balances`, `transactions`, `summary`,
+  `subscriptions`, `cards` or `health`, and its parameters. Each kind refuses a parameter it does not know. Dates,
+  ranges, account ids, amounts and page sizes are checked, then bound into SQL that is fixed in the code.
+- **Limits.** A question of at most 16 KiB, 5 seconds to send it and 30 to answer, four at a time.
+- **Its log** has the kind, whether it was answered, and how long it took. Never a parameter or an answer.
+- **It reloads `finance.toml`** for every question, so a change to `owner_uid` holds at once.
+
+The MCP server reads `KAYLEE_FINANCE_SOCKET` from its settings and has the tools only when it is set. It passes the
+service's refusals on as they are, and says so when the service is not running or hung up. `kaylee check` asks it
+for `health`.
+
+**In Claude Duet**, these tools only read, so they need no "Always ask" to keep anything from changing. Bank data is
+private, though: leave them out of scheduled tasks that can also send or publish anything, as with mail
+([security](security.md#mail-and-agents-share-one-connector)).
 
 ## Not checked against the real Redbark
 
@@ -245,6 +310,6 @@ Everything here was built and tested against a fake Redbark, shaped by Redbark's
 - How long Redbark's page links last. One it no longer accepts (`page_invalid`) starts the list again, once.
 
 Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that only the
-sync's unit has the key, and the units' scores; and the program's tests passed inside the same system call filter
+sync's unit has the key, the units' scores, and that the read service answers the owner and hangs up on anyone else; and the program's tests passed inside the same system call filter
 as its units. A real sync with a real key under systemd, the credential, the timers and a restore drill are the
 owner's to try.

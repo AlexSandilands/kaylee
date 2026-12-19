@@ -7,6 +7,7 @@ mod auth;
 mod cli;
 mod config;
 mod error;
+mod finance;
 mod http;
 mod limit;
 mod mail;

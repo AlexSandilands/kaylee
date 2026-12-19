@@ -11,6 +11,7 @@ use crate::{
     aboard::Aboard,
     auth::Auth,
     config::{self, Config, MailConfig},
+    finance::Finance,
     mail::Mail,
     projects::Projects,
     refuse,
@@ -145,6 +146,19 @@ pub async fn check(config: Config) -> Result<()> {
             report("mail", names.map(|list| format!("{} mailboxes", list.mailboxes.len())));
         }
         None => report("mail", Ok("not set up".into())),
+    }
+    match config.finance {
+        Some(socket) => {
+            let health = Finance::new(socket).ask(serde_json::json!({ "query": "health" })).await;
+            report(
+                "Kaylee Finance",
+                health.map(|health| match health["problems"].as_array().map(Vec::len).unwrap_or(0) {
+                    0 => "answers, and its data is current".into(),
+                    n => format!("answers, with {n} problems (kaylee status finance)"),
+                }),
+            );
+        }
+        None => report("Kaylee Finance", Ok("not set up".into())),
     }
     if failed { refuse("some checks failed") } else { Ok(()) }
 }

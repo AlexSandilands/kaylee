@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Always-on Claude Code ("Kaylee") for the owner's Linux machines: Remote Control as a systemd service, and an MCP server
-in Rust that starts T3 threads and Aboard tasks and reads and files mail. Docs for users and for changing the code are in
+in Rust that starts T3 threads and Aboard tasks, reads and files mail, and reads bank data. Docs for users and for changing the code are in
 [docs/](docs/README.md); start with [docs/architecture.md](docs/architecture.md).
 
 ## Must
@@ -32,7 +32,9 @@ in Rust that starts T3 threads and Aboard tasks and reads and files mail. Docs f
   Redbark key; tests make theirs at run time.
 - **Finance is read only by design** ([finance](docs/finance.md)). Nothing may move money or change anything at the bank:
   the Redbark client sends GET only, to the paths in its list, and a key with more than read scopes is refused. Only
-  the sync ever holds the Redbark key, and nothing logs an amount, a description, an account name or the key.
+  the sync ever holds the Redbark key, and nothing logs an amount, a description, an account name or the key. The MCP
+  server only asks the read service's fixed questions over its socket, which answers the owner's user alone; if it
+  is set up, signed-in remote callers can read the bank data.
 
 ## Layout
 
@@ -59,8 +61,8 @@ Run what CI runs for what you changed before a commit; the package tests in Dock
 
 ## Conventions
 
-- **Tools are named `kaylee_<area>_<action>`**, lowercase with underscores. The areas are `t3`, `aboard`, `projects` and
-  `mail`; a new one goes here, in [docs/tools.md](docs/tools.md) and in `src/tests/tool_names.rs`. A renamed tool also
+- **Tools are named `kaylee_<area>_<action>`**, lowercase with underscores. The areas are `t3`, `aboard`, `projects`,
+  `mail` and `finance`; a new one goes here, in [docs/tools.md](docs/tools.md) and in `src/tests/tool_names.rs`. A renamed tool also
   goes into `RENAMED` in `src/switches.rs` and `OLD_NAMES` in the root script, so a tool switched off stays off.
 - Comments say why, in short plain sentences. Every file opens with what it is for ([architecture](docs/architecture.md#comments)).
 - `main` takes only pull requests, merged by squash or rebase once CI's `check` job passes. A new CI job goes in the
