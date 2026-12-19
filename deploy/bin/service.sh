@@ -164,6 +164,7 @@ mail_status() {
 # Kaylee Finance's units are system units of its own user. Their state and times can be read without root; the
 # database cannot, and is not read here.
 FINANCE_PORT=8790
+FINANCE_DASHBOARD=/run/kaylee-finance/dashboard.sock
 
 ago() {
     local seconds=$(($(date +%s) - $1))
@@ -237,14 +238,24 @@ key_expiry_status() {
     fi
 }
 
-# Tailscale Funnel would put the dashboard on the internet. It belongs on the tailnet only.
+# Tailscale Funnel would put the dashboard on the internet. It belongs on the tailnet only. Funnel takes other ports
+# than 8790, so every port Funnel is on is looked at for a handler that goes to the dashboard's socket.
 funnel_status() {
     command -v tailscale >/dev/null || return 0
-    if tailscale serve status --json 2>/dev/null | /usr/bin/python3 -Ic '
+    # The port and the path, so that only the dashboard comes off: Kaylee's own server may share the port.
+    local found port path
+    found="$(tailscale serve status --json 2>/dev/null | /usr/bin/python3 -Ic '
 import json, sys
-funnel = json.load(sys.stdin).get("AllowFunnel") or {}
-sys.exit(0 if any(name.endswith(":" + sys.argv[1]) and on for name, on in funnel.items()) else 1)' "$FINANCE_PORT" 2>/dev/null; then
-        problems+=("Tailscale Funnel puts port $FINANCE_PORT, the bank dashboard, on the internet. Take it off: sudo /usr/bin/tailscale funnel --https=$FINANCE_PORT off")
+served = json.load(sys.stdin)
+for name, on in (served.get("AllowFunnel") or {}).items():
+    handlers = ((served.get("Web") or {}).get(name) or {}).get("Handlers") or {}
+    paths = [path for path, h in handlers.items() if sys.argv[2] in str(h.get("Proxy", ""))]
+    if on and (paths or name.endswith(":" + sys.argv[1])):
+        print(name.rpartition(":")[2], (paths or ["/"])[0])
+        break' "$FINANCE_PORT" "$FINANCE_DASHBOARD" 2>/dev/null || true)"
+    if [[ -n "$found" ]]; then
+        read -r port path <<<"$found"
+        problems+=("Tailscale Funnel puts the bank dashboard on the internet, on port $port. Take it off: sudo /usr/bin/tailscale funnel --https=$port --set-path=$path off")
     fi
 }
 

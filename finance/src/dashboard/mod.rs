@@ -1,10 +1,11 @@
-//! The dashboard: pages about the owner's accounts, on 127.0.0.1:8790, which Tailscale serves to the tailnet only.
+//! The dashboard: pages about the owner's accounts, on a socket that only Tailscale may open, served to the tailnet
+//! on port 8790.
 //!
 //! It only reads. It answers GET and HEAD, has no form that changes anything, and draws every figure from the same
 //! fixed questions as Kaylee's tools, over a database opened read only. Every request must come through Tailscale
 //! from the owner's login on the tailnet, never through Funnel, and every page is sent with a strict
-//! Content-Security-Policy and `no-store`. Programs on the host could fake Tailscale's headers, as they could ask the
-//! socket: the guard keeps out the internet and the rest of the tailnet, not the owner's own programs.
+//! Content-Security-Policy and `no-store`. Tailscale's headers are believed because nothing but tailscaled, as root,
+//! can connect: on a port, any user on the host could have sent them.
 
 mod charts;
 mod html;
@@ -13,6 +14,7 @@ pub(crate) mod pages;
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -24,19 +26,27 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
+    serve::Listener,
 };
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::{UnixListener, UnixStream, unix::SocketAddr},
+    sync::Semaphore,
+};
 
 use crate::{
     error::{Failure, Result},
     query::{self, Ctx, Refused},
-    serve::Serve,
+    serve::{self, Serve},
     settings::Settings,
 };
 
-/// Where Tailscale is told to send the dashboard's requests: `tailscale serve --https=8790 http://127.0.0.1:8790`.
-pub const ADDRESS: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, PORT);
+/// Where Tailscale is told to send the dashboard's requests, in the read service's runtime folder:
+/// `tailscale serve --https=8790 unix:/run/kaylee-finance/dashboard.sock`.
+pub const SOCKET: &str = "dashboard.sock";
+/// The port Tailscale serves it on, which the request names in `X-Forwarded-Host`.
 pub const PORT: u16 = 8790;
+/// tailscaled runs as root.
+pub const TAILSCALE_UID: u32 = 0;
 /// Pages drawn at the same time. More wait for their turn.
 const AT_ONCE: usize = 4;
 const TIME_TO_DRAW: Duration = Duration::from_secs(30);
@@ -59,13 +69,44 @@ struct App {
     drawing: Semaphore,
 }
 
-/// Listens on 127.0.0.1:8790. Only Tailscale should be in front of it.
-pub async fn bind() -> Result<TcpListener> {
-    TcpListener::bind(ADDRESS).await.map_err(|_| Failure::setup(format!("cannot listen on 127.0.0.1:{PORT}")))
+/// The dashboard's socket, which only `uid` may use: tailscaled, except in tests.
+pub struct Door {
+    listener: UnixListener,
+    uid: u32,
 }
 
-pub async fn run(serve: Arc<Serve>, listener: TcpListener) -> Result<()> {
-    axum::serve(listener, app(serve)).await.map_err(|_| Failure::setup("the dashboard stopped"))
+/// Listens at `path`. The socket is the service's own user's alone (0600), which keeps every other user out but
+/// root; each connection is checked for `uid` as well, so a looser mode could not let anyone else in.
+pub fn bind(path: &Path, uid: u32) -> Result<Door> {
+    Ok(Door { listener: serve::socket(path, 0o600)?, uid })
+}
+
+impl Listener for Door {
+    type Io = UnixStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (UnixStream, SocketAddr) {
+        loop {
+            match self.listener.accept().await {
+                // Anyone else is hung up on before a byte is read.
+                Ok((stream, address)) => {
+                    if stream.peer_cred().is_ok_and(|cred| cred.uid() == self.uid) {
+                        return (stream, address);
+                    }
+                }
+                // Out of file handles, say. Wait a moment rather than spin.
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+}
+
+pub async fn run(serve: Arc<Serve>, door: Door) -> Result<()> {
+    axum::serve(door, app(serve)).await.map_err(|_| Failure::setup("the dashboard stopped"))
 }
 
 pub fn app(serve: Arc<Serve>) -> Router {
@@ -101,7 +142,8 @@ fn refusal(headers: &HeaderMap, settings: &Settings) -> Option<&'static str> {
     if !from.is_some_and(|address| TAILNET.iter().any(|range| within(address, *range))) {
         return Some("not from the tailnet");
     }
-    let asked = one("host").map(str::to_ascii_lowercase);
+    // Over a socket Tailscale sends `Host: localhost`, and the name the browser asked for here.
+    let asked = one("x-forwarded-host").map(str::to_ascii_lowercase);
     if asked.as_deref() != Some(host) && asked != Some(format!("{host}:{PORT}")) {
         return Some("for another host");
     }

@@ -45,6 +45,11 @@ pub struct Serve {
 
 /// Makes the socket, for every user to connect to: who may ask is checked on each connection instead.
 pub fn bind(path: &Path) -> Result<UnixListener> {
+    socket(path, 0o666)
+}
+
+/// A socket at `path`, replacing one left by an earlier run, with these permissions.
+pub fn socket(path: &Path, mode: u32) -> Result<UnixListener> {
     let shown = path.display();
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {
@@ -54,8 +59,8 @@ pub fn bind(path: &Path) -> Result<UnixListener> {
         Err(_) => {}
     }
     let listener = UnixListener::bind(path).map_err(|_| Failure::setup(format!("cannot listen on {shown}")))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))
-        .map_err(|_| Failure::setup(format!("cannot open {shown} to the owner's user")))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|_| Failure::setup(format!("cannot set who may open {shown}")))?;
     Ok(listener)
 }
 

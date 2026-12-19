@@ -19,7 +19,8 @@ recipients = []
 #owner_uid = 1000
 
 [dashboard]
-# The dashboard, on port 8790 of this machine's tailnet address, answers only the login below, through Tailscale.
+# The dashboard, on port 8790 of this machine's tailnet address, answers only the login below, through Tailscale:
+# sudo tailscale serve --bg --https=8790 unix:/run/kaylee-finance/dashboard.sock
 # host: this machine's name on the tailnet (`tailscale status --json | jq -r .Self.DNSName`, without the last dot).
 # login: your Tailscale login, as the admin console shows it. Without both, the dashboard is off.
 #host = "host.tailnet-name.ts.net"
