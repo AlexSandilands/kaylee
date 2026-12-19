@@ -176,7 +176,13 @@ pub fn transactions(ctx: &Ctx, ask: Transactions) -> Answer {
 fn read_cursor(cursor: &str) -> Option<(String, String)> {
     let (date, id) = cursor.split_once('~')?;
     // The sync keeps ids of 1 to 200 bytes.
-    if !(2..=400).contains(&id.len()) || id.len() % 2 != 0 || date.len() != 10 || date.parse::<Date>().is_err() {
+    // Hex digits only: from_str_radix would also take a sign, as in "+a".
+    if !(2..=400).contains(&id.len())
+        || id.len() % 2 != 0
+        || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || date.len() != 10
+        || date.parse::<Date>().is_err()
+    {
         return None;
     }
     let bytes = (0..id.len())
@@ -200,7 +206,15 @@ mod tests {
             let cursor = format!("2026-12-18~{}", hex(id));
             assert_eq!(read_cursor(&cursor), Some(("2026-12-18".into(), id.to_owned())), "{id}");
         }
-        for wrong in ["2026-12-18~", "2026-12-18~abc", "2026-12-18~zz", "2026-1-18~6162", "6162", "2026-12-18~ff"] {
+        for wrong in [
+            "2026-12-18~",
+            "2026-12-18~abc",
+            "2026-12-18~zz",
+            "2026-1-18~6162",
+            "6162",
+            "2026-12-18~ff",
+            "2026-12-18~+a",
+        ] {
             assert_eq!(read_cursor(wrong), None, "{wrong}");
         }
         assert_eq!(read_cursor(&format!("2026-12-18~{}", "ab".repeat(201))), None);
