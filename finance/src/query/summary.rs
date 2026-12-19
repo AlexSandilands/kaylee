@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Ctx, chosen, included, into_map, range,
+    Answer, Ctx, Refused, chosen, included, into_map, range,
     transactions::{Row, posted},
 };
 use crate::text::money;
@@ -125,15 +125,17 @@ pub fn summary(ctx: &Ctx, ask: Summary) -> Answer {
     let chosen = chosen(ctx.conn, &ask.accounts)?;
     let names: HashSet<&str> = chosen.iter().map(|account| account.id.as_str()).collect();
     let days = (to - from).get_days();
-    let previous_to = from.yesterday().expect("a date after year -9999");
-    let previous_from = previous_to.checked_sub(Span::new().days(days)).expect("in range");
+    // Dates at the ends of the calendar are refused, not a panic.
+    let out = |_| Refused("a date is out of range".into());
+    let previous_to = from.yesterday().map_err(out)?;
+    let previous_from = previous_to.checked_sub(Span::new().days(days)).map_err(out)?;
     // Every included account, and a few days either side, to find both sides of each transfer.
     let margin = Span::new().days(TRANSFER_DAYS);
     let rows = posted(
         ctx.conn,
         &included(ctx.conn)?,
-        previous_from.checked_sub(margin).expect("in range"),
-        to.checked_add(margin).expect("in range"),
+        previous_from.checked_sub(margin).map_err(out)?,
+        to.checked_add(margin).map_err(out)?,
     )?;
     let transfers = transfers(&rows);
     let now = period(&rows, &transfers, &names, from, to);

@@ -135,16 +135,18 @@ Redbark: it has holdings and trades. Redbark gives those only on its **Professio
 
 SQLite, in WAL mode, at `/var/lib/kaylee-finance/finance.db` (or systemd's `$STATE_DIRECTORY`). Money is in whole
 minor units (4250 is 42.50), negative for money out, in the transaction's own currency, which can differ from the
-account's. It is never converted. Each row keeps Redbark's whole JSON in `raw_json`.
+account's. It is never converted. Each row keeps Redbark's whole JSON in `raw_json`. Times are UTC, written
+`2026-12-19T01:30:00Z`, so they sort as text. A balance whose amounts are in more than one currency fails the run.
 
 | Table | What |
 | - | - |
-| `connections` | Redbark's bank connections |
+| `connections` | Redbark's bank connections, only those that hold an account in the settings |
 | `accounts` | The chosen accounts, with their role, and `included` = 0 for one taken out of the settings |
 | `balance_snapshots` | Current and available balance, by account and the time Redbark read it, with its freshness |
 | `transactions` | Posted transactions, with a hash of their content, when they were first and last seen, and `vanished_at` |
 | `pending_transactions` | Pending ones, replaced for each account on every run |
 | `holdings_snapshots` | What each brokerage account held, one snapshot a day, with quantity, prices, value and gain |
+| `holdings_reads` | Each day a brokerage account was read, and how many holdings it had, so one that holds nothing still shows as read |
 | `trades` | A brokerage account's trades, by Redbark's id, with a hash of their content |
 | `sync_runs` | Every run |
 
@@ -299,6 +301,7 @@ change anything at a bank, and all are marked read only.
 | `kaylee_finance_health` | The last good syncs, recent runs, stale accounts, the key's expiry and the newest backup |
 
 - **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
+  An amount filter is read in each transaction's own currency, to its decimals: 500 is 500 yen or 500 dollars.
 - **Every answer has `as_of`**, when the newest regular or reread sync that worked ended, and `stale`, true after 12
   hours without one. For holdings both come from the holdings run instead, stale after 48 hours.
 - **Ranges** are New Zealand days, both ends counted, at most 366 days.

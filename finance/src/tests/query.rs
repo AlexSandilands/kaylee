@@ -169,6 +169,7 @@ async fn every_parameter_is_checked() {
             "without a sign",
         ),
         (json!({ "query": "transactions", "from": "2026-01-01", "to": "2026-01-02", "direction": "up" }), "\"in\""),
+        (json!({ "query": "summary", "from": "9999-12-30", "to": "9999-12-31" }), "out of range"),
         (json!({ "query": "transactions", "from": "2026-01-01", "to": "2026-01-02", "sql": "1" }), "unknown field"),
         (json!({ "query": "accounts", "everything": true }), "unknown field"),
         (json!({ "query": "drop" }), "names its query"),
@@ -343,4 +344,33 @@ async fn health_says_what_needs_the_owner() {
     assert_eq!(later["stale"], true);
     let problems = later["problems"].to_string();
     assert!(problems.contains("no sync has worked for 13 hours"), "{problems}");
+}
+
+#[tokio::test]
+async fn amount_filters_follow_each_currencys_decimals() {
+    let asker = Asker::new().await;
+    for (id, amount, currency) in
+        [("txn_yen", -1_000i64, "jpy"), ("txn_kwd", -10_000, "kwd"), ("txn_nzd", -1_000, "nzd")]
+    {
+        asker
+            .world
+            .conn
+            .execute(
+                "INSERT INTO transactions (id, account_id, date, amount, currency, merchant, raw_json, content_hash,
+                    first_seen, last_seen) VALUES (?1, ?2, '2026-12-17', ?3, ?4, 'Abroad', '{}', 'x', 'now', 'now')",
+                rusqlite::params![id, fixtures::VISA, amount, currency],
+            )
+            .unwrap();
+    }
+    let found = |min: &str, max: &str| {
+        let answer = asker.ask(json!({ "query": "transactions", "from": "2026-12-17", "to": "2026-12-17",
+            "text": "abroad", "min_amount": min, "max_amount": max }));
+        let mut ids = names(&answer["transactions"], "id");
+        ids.sort();
+        ids
+    };
+    // 1,000 yen, 10.000 dinar and 10.00 dollars.
+    assert_eq!(found("500", "2000"), ["txn_yen"]);
+    assert_eq!(found("9.5", "10.5"), ["txn_kwd", "txn_nzd"]);
+    assert_eq!(found("10.001", "50"), Vec::<String>::new());
 }

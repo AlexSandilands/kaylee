@@ -201,14 +201,13 @@ fn cards(ctx: &Ctx, today: Date) -> Drawn {
                     ))
                 ),
             );
-            match (owing, available) {
-                (Some(owing), Some(available)) if payer_currency == currency && owing > available => {
-                    signs.push(status("critical", &format!("{} may be short for this statement", text(payer, "name"))))
+            let name = text(payer, "name");
+            match cover(owing, available, payer_currency == currency) {
+                Some(Cover::Short) => {
+                    signs.push(status("critical", &format!("{name} may be short for this statement")))
                 }
-                (Some(owing), Some(_)) if owing > 0 => {
-                    signs.push(status("good", &format!("Enough in {} for this statement", text(payer, "name"))))
-                }
-                _ => {}
+                Some(Cover::Enough) => signs.push(status("good", &format!("Enough in {name} for this statement"))),
+                None => {}
             }
         }
         let notes: String = list(&card["notes"])
@@ -226,6 +225,23 @@ fn cards(ctx: &Ctx, today: Date) -> Drawn {
     }
     out.push_str("</div>\n");
     Ok(out)
+}
+
+#[derive(Debug, PartialEq)]
+enum Cover {
+    Enough,
+    Short,
+}
+
+/// Whether the paying account holds what the last statement still owes. Only in one currency: amounts in two
+/// cannot be compared, so then nothing is claimed either way.
+fn cover(owing: Option<i64>, available: Option<i64>, same_currency: bool) -> Option<Cover> {
+    match (owing, available) {
+        (Some(owing), Some(available)) if same_currency && owing > 0 => {
+            Some(if owing > available { Cover::Short } else { Cover::Enough })
+        }
+        _ => None,
+    }
 }
 
 fn accounts_list(ctx: &Ctx, accounts: &Map<String, Value>, today: Date) -> Drawn {
@@ -765,4 +781,19 @@ pub fn health(ctx: &Ctx) -> Drawn {
         ctx.now,
         &body,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_is_covered_only_when_both_amounts_are_in_one_currency() {
+        assert_eq!(cover(Some(50_000), Some(80_000), true), Some(Cover::Enough));
+        assert_eq!(cover(Some(50_000), Some(10_000), true), Some(Cover::Short));
+        assert_eq!(cover(Some(50_000), Some(0), false), None);
+        assert_eq!(cover(Some(50_000), Some(80_000), false), None);
+        assert_eq!(cover(Some(0), Some(80_000), true), None);
+        assert_eq!(cover(None, Some(80_000), true), None);
+    }
 }

@@ -176,15 +176,19 @@ pub fn restore(input: &mut dyn Read, database: &Path, stamp: &str) -> Result<Res
         }
         check(&incoming)
     });
-    let (version, transactions, runs) = match checked {
-        Ok(found) => found,
+    // On any failure from here until it is in place, the plain copy goes, so none is left lying beside the database.
+    let placed = checked.and_then(|counts| {
+        let aside = move_aside(database, stamp)?;
+        fs::rename(&incoming, database).map_err(|_| io_failure("cannot put the copy in place"))?;
+        Ok((counts, aside))
+    });
+    let ((version, transactions, runs), aside) = match placed {
+        Ok(placed) => placed,
         Err(why) => {
             let _ = fs::remove_file(&incoming);
             return Err(why);
         }
     };
-    let aside = move_aside(database, stamp)?;
-    fs::rename(&incoming, database).map_err(|_| io_failure("cannot put the copy in place"))?;
     // Brings an older copy up to this release's version, with the usual copy aside first.
     drop(db::open(database)?);
     Ok(Restored { version, transactions, runs, aside })
@@ -413,6 +417,8 @@ mod tests {
         assert!(
             restore(&mut copy.as_slice(), &target, "20261219T0300").unwrap_err().to_string().contains("in the way")
         );
+        // And the plain copy it had written is gone with the refusal.
+        assert!(!folder.path().join("restore.db.part").exists());
     }
 
     #[test]

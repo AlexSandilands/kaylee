@@ -225,11 +225,25 @@ impl Balance {
             Some(text) => Some(text.parse().map_err(|_| Failure::shape("a balance's observed_at is not a time"))?),
             None => None,
         };
+        let current = view.current.map(Money::checked).transpose()?;
+        let available = view.available.map(Money::checked).transpose()?;
+        let currency = view.currency.map(|currency| currency.to_ascii_lowercase());
+        // One currency column is stored for both amounts, so they must agree with it and each other.
+        let mut currencies: Vec<&str> = [current.as_ref(), available.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|money| money.currency.as_str())
+            .chain(currency.as_deref())
+            .collect();
+        currencies.dedup();
+        if currencies.len() > 1 {
+            return Err(Failure::shape("a balance's amounts are in more than one currency"));
+        }
         Ok(Balance {
             account: view.account,
-            current: view.current.map(Money::checked).transpose()?,
-            available: view.available.map(Money::checked).transpose()?,
-            currency: view.currency.map(|currency| currency.to_ascii_lowercase()),
+            current,
+            available,
+            currency,
             observed_at,
             freshness: view.freshness,
             raw: value,

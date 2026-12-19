@@ -125,10 +125,14 @@ pub fn transactions(ctx: &Ctx, ask: Transactions) -> Answer {
         Some(cursor) => Some(read_cursor(cursor).ok_or_else(|| Refused("the cursor is not one this gave".into()))?),
     };
 
-    let filters = "date BETWEEN ?1 AND ?2 AND account_id IN (SELECT value FROM json_each(?3))
+    // The caller's amounts are in thousandths of a unit, so each row's is too, whatever its currency's decimals.
+    let size = text::thousandths_sql("abs(amount)");
+    let filters = format!(
+        "date BETWEEN ?1 AND ?2 AND account_id IN (SELECT value FROM json_each(?3))
         AND (?4 IS NULL OR instr(lower(coalesce(description, '') || ' ' || coalesce(merchant, '')), lower(?4)) > 0)
-        AND (?5 IS NULL OR abs(amount) >= ?5) AND (?6 IS NULL OR abs(amount) <= ?6)
-        AND (?7 IS NULL OR (?7 = 'in' AND amount > 0) OR (?7 = 'out' AND amount < 0))";
+        AND (?5 IS NULL OR {size} >= ?5) AND (?6 IS NULL OR {size} <= ?6)
+        AND (?7 IS NULL OR (?7 = 'in' AND amount > 0) OR (?7 = 'out' AND amount < 0))"
+    );
     let (from_text, to_text, ids) = (from.to_string(), to.to_string(), ids_json(&accounts));
     let (cursor_date, cursor_id) = after.clone().unzip();
     let mut query = ctx.conn.prepare(&format!(

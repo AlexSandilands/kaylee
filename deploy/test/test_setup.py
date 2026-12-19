@@ -738,7 +738,16 @@ class FinanceSetup(ScriptTest):
 
         soon = time.strftime("%Y-%m-%d", time.localtime(time.time() + 10 * 86400))
         settings.write_text(settings.read_text().replace(expires, soon))
-        self.assertIn(f"note: the Redbark key expires on {soon}", self.run_script("status finance"))
+        output = self.run_script("status finance")
+        self.assertIn(f"note: the Redbark key expires on {soon}", output)
+        # Counted in whole days from today, so ten days ahead is ten, not nine.
+        self.assertIn(f"expires {soon}, in 10 days", output)
+        # A date that does not exist is named, and the rest of the status still runs.
+        settings.write_text(settings.read_text().replace(soon, "2027-02-30"))
+        output = self.run_script("status finance", works=False)
+        self.assertIn("2027-02-30, which is not a real date", output)
+        self.assertIn("tools:    the read service is running", output)
+        settings.write_text(settings.read_text().replace("2027-02-30", soon))
 
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:8790": true}}')
         self.assertIn("puts port 8790, the bank dashboard, on the internet", self.run_script("status finance", works=False))

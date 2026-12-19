@@ -68,8 +68,8 @@ fn most(fit: usize, all: usize) -> bool {
     fit * 5 >= all * 4
 }
 
-/// What one group of payments says, if it is recurring.
-fn recurring(rows: &[&Row], today: Date) -> Option<Value> {
+/// What one group of payments says, if it is recurring. `since` is the first day read.
+fn recurring(rows: &[&Row], today: Date, since: Date) -> Option<Value> {
     let gaps: Vec<i32> = rows.windows(2).map(|pair| (pair[1].date - pair[0].date).get_days()).collect();
     let mut sorted = gaps.clone();
     sorted.sort_unstable();
@@ -107,7 +107,10 @@ fn recurring(rows: &[&Row], today: Date) -> Option<Value> {
         }
     }
     let first = rows[0].date;
-    if rows.len() <= cadence.fewest + 1 && (today - first).get_days() <= cadence.gaps.end() * 4 {
+    // A first payment within one cadence of the first day read may only be where the reading starts: older
+    // payments are outside it, so it is not called new. Without that, every yearly one would be new for ever.
+    let cut_off = (first - since).get_days() <= *cadence.gaps.end();
+    if !cut_off && rows.len() <= cadence.fewest + 1 && (today - first).get_days() <= cadence.gaps.end() * 4 {
         changes.push("new");
     }
     Some(json!({
@@ -143,7 +146,7 @@ pub fn subscriptions(ctx: &Ctx, ask: Subscriptions) -> Answer {
             groups.entry((key, row.currency.clone())).or_default().push(row);
         }
     }
-    let mut found: Vec<Value> = groups.values().filter_map(|rows| recurring(rows, today)).collect();
+    let mut found: Vec<Value> = groups.values().filter_map(|rows| recurring(rows, today, from)).collect();
     // Stopped ones only if asked, and only those that stopped within the year.
     found.retain(|item| {
         item["status"] == "active"
@@ -190,7 +193,8 @@ mod tests {
     }
 
     fn check(rows: &[Row], today: &str) -> Option<Value> {
-        recurring(&rows.iter().collect::<Vec<_>>(), today.parse().unwrap())
+        let today: Date = today.parse().unwrap();
+        recurring(&rows.iter().collect::<Vec<_>>(), today, today - Span::new().days(LOOKBACK_DAYS))
     }
 
     #[test]
@@ -226,6 +230,13 @@ mod tests {
     fn yearly_weekly_and_what_is_not_recurring() {
         let yearly = [row("2024-12-10", -12000, "Domain"), row("2025-12-10", -12000, "Domain")];
         assert_eq!(check(&yearly, "2026-01-01").unwrap()["cadence"], "yearly");
+        // Paid for years: the first payment read is where the reading starts, so it is not new.
+        let old = [
+            row("2024-10-01", -12000, "Domain"),
+            row("2025-10-01", -12000, "Domain"),
+            row("2026-10-01", -12000, "Domain"),
+        ];
+        assert_eq!(check(&old, "2026-12-19").unwrap()["changes"], json!([]));
         let weekly: Vec<Row> = (0..6).map(|week| row(&format!("2026-11-{:02}", 1 + week * 5), -500, "x")).collect();
         assert!(check(&weekly, "2026-12-01").is_some());
         // Too few, amounts all over the place, and no steady rhythm.
@@ -263,13 +274,14 @@ mod tests {
     #[test]
     fn weekly_spending_that_varies_is_shopping_but_a_monthly_bill_may_vary() {
         let today = jiff::civil::date(2026, 3, 1);
+        let since = jiff::civil::date(2024, 1, 1);
         let shop = payments(&[15_000, 15_400, 14_800, 15_900, 15_200, 15_600], 7);
-        assert!(recurring(&shop.iter().collect::<Vec<_>>(), today).is_none());
+        assert!(recurring(&shop.iter().collect::<Vec<_>>(), today, since).is_none());
         let plan = payments(&[1_299; 6], 7);
-        let plan = recurring(&plan.iter().collect::<Vec<_>>(), today).unwrap();
+        let plan = recurring(&plan.iter().collect::<Vec<_>>(), today, since).unwrap();
         assert_eq!((plan["cadence"].as_str(), plan["amount"].as_str()), (Some("weekly"), Some("fixed")));
         let power = payments(&[18_000, 21_000, 19_500, 17_200], 30);
-        let power = recurring(&power.iter().collect::<Vec<_>>(), jiff::civil::date(2026, 5, 1)).unwrap();
+        let power = recurring(&power.iter().collect::<Vec<_>>(), jiff::civil::date(2026, 5, 1), since).unwrap();
         assert_eq!((power["cadence"].as_str(), power["amount"].as_str()), (Some("monthly"), Some("varies")));
     }
 }

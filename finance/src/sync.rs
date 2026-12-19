@@ -103,7 +103,7 @@ impl Sync<'_> {
         let expires = self.settings.redbark.key_expires_on();
         self.conn.execute(
             "INSERT INTO sync_runs (kind, started_at, key_expires_on) VALUES (?1, ?2, ?3)",
-            params![kind.as_str(), self.now.to_string(), expires.map(|day| day.to_string())],
+            params![kind.as_str(), stamp(self.now), expires.map(|day| day.to_string())],
         )?;
         let run_id = self.conn.last_insert_rowid();
         let mut counts = Counts::default();
@@ -122,11 +122,12 @@ impl Sync<'_> {
             params![
                 run_id,
                 // The run's start and how long it took: the real time, and the fake one in tests.
-                jiff::SignedDuration::try_from(started.elapsed())
-                    .ok()
-                    .and_then(|took| self.now.checked_add(took).ok())
-                    .unwrap_or(self.now)
-                    .to_string(),
+                stamp(
+                    jiff::SignedDuration::try_from(started.elapsed())
+                        .ok()
+                        .and_then(|took| self.now.checked_add(took).ok())
+                        .unwrap_or(self.now),
+                ),
                 outcome,
                 failure.map(|failure| failure.code.clone()),
                 failure.and_then(|failure| failure.request_id.clone()),
@@ -173,11 +174,16 @@ impl Sync<'_> {
 
         let links = self.client.list(Endpoint::Connections).await?;
         let links = links.into_iter().map(Link::read).collect::<Result<Vec<_>>>()?;
-        self.save_connections(&links)?;
 
         let found = self.client.list(Endpoint::Accounts).await?;
         let found = found.into_iter().map(Account::read).collect::<Result<Vec<_>>>()?;
         let chosen = choose(&self.settings.accounts, &found)?;
+        // Only the connections of the chosen accounts: nothing about one left out is stored, its bank included.
+        let ours: Vec<&Link> = links
+            .iter()
+            .filter(|link| chosen.iter().any(|(account, _)| account.connection.as_deref() == Some(link.id.as_str())))
+            .collect();
+        self.save_connections(&ours)?;
         self.save_accounts(&chosen)?;
         self.log.line(format!("accounts: {} chosen, {} left out", chosen.len(), found.len() - chosen.len()));
         // Bank runs read the bank accounts, and the holdings run the brokerage ones: Redbark refuses the other way.
@@ -241,7 +247,14 @@ impl Sync<'_> {
                 Some(newest) => (newest - OVERLAP_DAYS.days()).min(today),
                 None => today - FIRST_TRADE_DAYS.days(),
             };
-            let trades = self.client.list(Endpoint::Trades { account: id, from, to: today }).await?;
+            // An account that stops answering halfway is skipped as a whole, as for its holdings.
+            let trades = match self.client.list(Endpoint::Trades { account: id, from, to: today }).await {
+                Err(failure) if failure.code == "account_unavailable" => {
+                    counts.skipped += 1;
+                    continue;
+                }
+                other => other?,
+            };
             let trades = trades.into_iter().map(Trade::read).collect::<Result<Vec<_>>>()?;
             if trades.iter().any(|trade| trade.account != id.as_str()) {
                 return Err(Failure::shape("Redbark returned a trade of another account"));
@@ -258,7 +271,7 @@ impl Sync<'_> {
             tx.execute(
                 "INSERT INTO holdings_reads (account_id, day, fetched_at, holdings) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (account_id, day) DO UPDATE SET fetched_at = excluded.fetched_at, holdings = excluded.holdings",
-                params![id.as_str(), today.to_string(), self.now.to_string(), holdings.len() as i64],
+                params![id.as_str(), today.to_string(), stamp(self.now), holdings.len() as i64],
             )?;
             let (new, changed) = upsert_trades(&tx, &trades, self.now)?;
             tx.commit()?;
@@ -346,7 +359,7 @@ impl Sync<'_> {
         }
     }
 
-    fn save_connections(&self, links: &[Link]) -> Result<()> {
+    fn save_connections(&self, links: &[&Link]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for link in links {
             tx.execute(
@@ -354,14 +367,7 @@ impl Sync<'_> {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
                  ON CONFLICT (id) DO UPDATE SET provider = excluded.provider, institution = excluded.institution,
                     status = excluded.status, raw_json = excluded.raw_json, last_seen = excluded.last_seen",
-                params![
-                    link.id,
-                    link.provider,
-                    link.institution,
-                    link.status,
-                    canonical(&link.raw),
-                    self.now.to_string()
-                ],
+                params![link.id, link.provider, link.institution, link.status, canonical(&link.raw), stamp(self.now)],
             )?;
         }
         tx.commit()?;
@@ -391,7 +397,7 @@ impl Sync<'_> {
                     account.status,
                     setting.role.as_str(),
                     canonical(&account.raw),
-                    self.now.to_string()
+                    stamp(self.now)
                 ],
             )?;
         }
@@ -405,13 +411,14 @@ impl Sync<'_> {
         let mut saved = 0;
         for balance in balances {
             let ours = ids.iter().any(|id| id.as_str() == balance.account);
-            let currency =
-                balance.currency.clone().or_else(|| balance.current.as_ref().map(|money| money.currency.clone()));
+            let currency = balance.currency.clone().or_else(|| {
+                balance.current.as_ref().or(balance.available.as_ref()).map(|money| money.currency.clone())
+            });
             let (Some(currency), true) = (currency, ours) else { continue };
             if balance.current.is_none() && balance.available.is_none() {
                 continue;
             }
-            let observed = balance.observed_at.unwrap_or(self.now).to_string();
+            let observed = stamp(balance.observed_at.unwrap_or(self.now));
             saved += tx.execute(
                 "INSERT INTO balance_snapshots (account_id, observed_at, fetched_at, current, available, currency,
                     freshness, raw_json)
@@ -420,7 +427,7 @@ impl Sync<'_> {
                 params![
                     balance.account,
                     observed,
-                    self.now.to_string(),
+                    stamp(self.now),
                     balance.current.as_ref().map(|money| money.amount),
                     balance.available.as_ref().map(|money| money.amount),
                     currency,
@@ -525,6 +532,12 @@ fn newest_trade(conn: &Connection, account: &AccountId) -> Result<Option<Date>> 
     Ok(newest.and_then(|newest| newest.parse().ok()))
 }
 
+/// A time as it is stored: RFC 3339 in UTC, to the whole second. One fixed form, so that text order is time order;
+/// `to_string` adds a fraction only when there is one, and "…45Z" sorts after "…45.5Z".
+pub fn stamp(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 fn insert_holding(tx: &Connection, row: &Holding, day: Date, now: Timestamp) -> Result<()> {
     // The same holding twice in one answer is kept once.
     tx.execute(
@@ -547,7 +560,7 @@ fn insert_holding(tx: &Connection, row: &Holding, day: Date, now: Timestamp) -> 
             row.unrealized_pnl,
             row.value_currency,
             canonical(&row.raw),
-            now.to_string(),
+            stamp(now),
         ],
     )?;
     Ok(())
@@ -556,7 +569,7 @@ fn insert_holding(tx: &Connection, row: &Holding, day: Date, now: Timestamp) -> 
 /// Inserts or updates trades on Redbark's id. Returns how many were new, and how many had changed.
 fn upsert_trades(tx: &Connection, rows: &[Trade], now: Timestamp) -> Result<(u32, u32)> {
     let (mut new, mut changed) = (0, 0);
-    let now = now.to_string();
+    let now = stamp(now);
     for row in rows {
         let raw = canonical(&row.raw);
         let hash = hash(&raw);
@@ -622,7 +635,7 @@ fn split(account: &AccountId, items: Vec<Value>) -> Result<(Vec<Transaction>, Ve
 /// Inserts or updates posted rows. Returns how many were new, and how many had changed.
 fn upsert_posted(tx: &Connection, rows: &[Transaction], now: Timestamp) -> Result<(u32, u32)> {
     let (mut new, mut changed) = (0, 0);
-    let now = now.to_string();
+    let now = stamp(now);
     for row in rows {
         let raw = canonical(&row.raw);
         let hash = hash(&raw);
@@ -684,7 +697,7 @@ fn insert_pending(tx: &Connection, row: &Transaction, now: Timestamp) -> Result<
             row.provider_category,
             row.direction,
             canonical(&row.raw),
-            now.to_string(),
+            stamp(now),
         ],
     )?;
     Ok(())
@@ -709,7 +722,7 @@ fn mark_vanished(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut marked = 0;
     for id in ids.iter().filter(|id| !returned.contains(id.as_str())) {
-        marked += tx.execute("UPDATE transactions SET vanished_at = ?2 WHERE id = ?1", params![id, now.to_string()])?;
+        marked += tx.execute("UPDATE transactions SET vanished_at = ?2 WHERE id = ?1", params![id, stamp(now)])?;
     }
     Ok(marked as u32)
 }
@@ -731,4 +744,19 @@ pub fn canonical(value: &Value) -> String {
 
 fn hash(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_times_sort_as_text_in_time_order() {
+        let whole: Timestamp = "2026-12-19T03:00:45Z".parse().unwrap();
+        let half: Timestamp = "2026-12-19T03:00:45.5Z".parse().unwrap();
+        assert_eq!(stamp(whole), "2026-12-19T03:00:45Z");
+        assert_eq!(stamp(half), stamp(whole));
+        let next: Timestamp = "2026-12-19T03:00:46.25Z".parse().unwrap();
+        assert!(stamp(next) > stamp(half));
+    }
 }

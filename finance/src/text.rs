@@ -50,13 +50,21 @@ pub fn clean_opt(text: Option<&str>) -> Option<String> {
 
 /// How many digits a currency has after the point. Most have 2.
 pub fn decimals(currency: &str) -> u32 {
-    match currency {
-        "bif" | "clp" | "djf" | "gnf" | "isk" | "jpy" | "kmf" | "krw" | "pyg" | "rwf" | "ugx" | "uyi" | "vnd"
-        | "vuv" | "xaf" | "xof" | "xpf" => 0,
-        "bhd" | "iqd" | "jod" | "kwd" | "lyd" | "omr" | "tnd" => 3,
-        _ => 2,
+    if NO_DECIMALS.contains(&currency) {
+        0
+    } else if THREE_DECIMALS.contains(&currency) {
+        3
+    } else {
+        2
     }
 }
+
+/// Currencies whose minor unit is the whole unit, and those with three decimals. Every other has two.
+pub const NO_DECIMALS: &[&str] = &[
+    "bif", "clp", "djf", "gnf", "isk", "jpy", "kmf", "krw", "pyg", "rwf", "ugx", "uyi", "vnd", "vuv", "xaf", "xof",
+    "xpf",
+];
+pub const THREE_DECIMALS: &[&str] = &["bhd", "iqd", "jod", "kwd", "lyd", "omr", "tnd"];
 
 /// Minor units as an exact decimal string: 4250 nzd is "42.50", -5 is "-0.05". Negative is money out.
 pub fn money(minor: i64, currency: &str) -> String {
@@ -70,16 +78,28 @@ pub fn money(minor: i64, currency: &str) -> String {
     format!("{sign}{}.{:0width$}", whole / unit, whole % unit, width = places as usize)
 }
 
-/// A decimal amount the caller gave, such as "20" or "20.5", in minor units of a currency with 2 decimals. Only
-/// digits and one point: no sign, no exponent, nothing a float could round.
+/// A decimal amount the caller gave, such as "20" or "20.5", in thousandths of a unit (20500), so that it fits a
+/// currency with 0, 2 or 3 decimals alike. Only digits and one point: no sign, no exponent, nothing a float could
+/// round.
 pub fn parse_amount(text: &str) -> Option<i64> {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let digits = |part: &str, most: usize| part.len() <= most && part.bytes().all(|b| b.is_ascii_digit());
-    if whole.is_empty() || !digits(whole, 12) || !digits(fraction, 2) || (text.contains('.') && fraction.is_empty()) {
+    if whole.is_empty() || !digits(whole, 12) || !digits(fraction, 3) || (text.contains('.') && fraction.is_empty()) {
         return None;
     }
-    let cents = format!("{fraction:0<2}");
-    Some(whole.parse::<i64>().ok()? * 100 + cents.parse::<i64>().ok()?)
+    let thousandths = format!("{fraction:0<3}");
+    Some(whole.parse::<i64>().ok()? * 1000 + thousandths.parse::<i64>().ok()?)
+}
+
+/// SQL for a row's amount in thousandths of a unit, as `parse_amount` gives the caller's. Built only from the
+/// lists above, which are fixed in the code, never from anything a caller sends.
+pub fn thousandths_sql(amount: &str) -> String {
+    let list = |codes: &[&str]| codes.iter().map(|code| format!("'{code}'")).collect::<Vec<_>>().join(", ");
+    format!(
+        "({amount} * CASE WHEN currency IN ({}) THEN 1000 WHEN currency IN ({}) THEN 1 ELSE 10 END)",
+        list(NO_DECIMALS),
+        list(THREE_DECIMALS)
+    )
 }
 
 /// What a category reads as. Redbark gives the owner's own category as an id, and the bank's as JSON it does not
@@ -125,10 +145,11 @@ mod tests {
 
     #[test]
     fn amounts_the_caller_gives() {
-        assert_eq!(parse_amount("20"), Some(2000));
-        assert_eq!(parse_amount("20.5"), Some(2050));
-        assert_eq!(parse_amount("0.07"), Some(7));
-        for wrong in ["", "-1", "1e3", "1.", ".5", "1.234", "NaN", "12345678901234", " 1"] {
+        assert_eq!(parse_amount("20"), Some(20_000));
+        assert_eq!(parse_amount("20.5"), Some(20_500));
+        assert_eq!(parse_amount("0.07"), Some(70));
+        assert_eq!(parse_amount("1.234"), Some(1_234));
+        for wrong in ["", "-1", "1e3", "1.", ".5", "1.2345", "NaN", "12345678901234", " 1"] {
             assert_eq!(parse_amount(wrong), None, "{wrong:?}");
         }
     }

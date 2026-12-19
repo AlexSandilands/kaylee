@@ -49,6 +49,9 @@ async fn a_first_run_reads_only_the_chosen_accounts_with_get_and_the_pinned_vers
     assert_eq!(world.count(&format!("SELECT count(*) FROM accounts WHERE id = '{BUSINESS}'")), 0);
     assert_eq!(world.count(&format!("SELECT count(*) FROM balance_snapshots WHERE account_id = '{BUSINESS}'")), 0);
     assert_eq!(world.count(&format!("SELECT count(*) FROM transactions WHERE account_id = '{BUSINESS}'")), 0);
+    // Nor its bank's connection, nor the brokerage's, as no chosen account uses them.
+    assert_eq!(world.count("SELECT count(*) FROM connections WHERE id = 'conn_Bank01'"), 1);
+    assert_eq!(world.count("SELECT count(*) FROM connections"), 1);
     // A new account starts with 90 days: from 20 September, as today is 19 December in Auckland.
     assert_eq!(world.count("SELECT min(date) >= '2026-09-20' FROM transactions"), 1);
     assert_eq!(world.count("SELECT count(*) FROM pending_transactions"), 2);
@@ -74,6 +77,30 @@ async fn amounts_stay_integers_in_their_own_currency() {
     let sql = format!("SELECT current FROM balance_snapshots WHERE account_id = '{VISA}'");
     let owed: i64 = world.conn.query_row(&sql, [], |row| row.get(0)).unwrap();
     assert_eq!(owed, -84_321);
+}
+
+#[tokio::test]
+async fn a_balance_is_stored_under_its_one_currency_or_refused() {
+    let world = World::new().await;
+    // Only an available balance, and no currency beside it: the amount's own currency is used.
+    world.fake.with(|data| {
+        let vault = data.balances.iter_mut().find(|balance| balance["account"] == VAULT).unwrap();
+        vault["current"] = json!(null);
+        vault["currency"] = json!(null);
+    });
+    world.sync(RunKind::Regular).await.unwrap();
+    let sql = format!("SELECT available, currency FROM balance_snapshots WHERE account_id = '{VAULT}'");
+    let (available, currency): (i64, String) =
+        world.conn.query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    assert_eq!((available, currency.as_str()), (1_000_000, "nzd"));
+
+    // Amounts in two currencies cannot share the one column.
+    world.fake.with(|data| {
+        let visa = data.balances.iter_mut().find(|balance| balance["account"] == VISA).unwrap();
+        visa["available"] = json!({ "amount": 500, "currency": "usd" });
+    });
+    let said = world.sync_at(RunKind::Regular, "2026-12-19T00:00:00Z").await.unwrap_err().to_string();
+    assert!(said.contains("more than one currency"), "{said}");
 }
 
 #[tokio::test]

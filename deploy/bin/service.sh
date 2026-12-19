@@ -209,7 +209,16 @@ key_expiry_status() {
         notes+=("write the Redbark key's expiry into $FINANCE_SETTINGS (key_expires_on), so that Kaylee can warn before it ends")
         return
     fi
-    left=$((($(date -d "$day" +%s) - $(date +%s)) / 86400))
+    # Whole days from today's midnight, as the read service counts them. A date that does not exist is a problem
+    # to name, not a reason for status to stop.
+    local expiry today
+    if ! expiry="$(date -d "$day" +%s 2>/dev/null)"; then
+        echo "   key:      its expiry in $FINANCE_SETTINGS, $day, is not a real date"
+        problems+=("key_expires_on in $FINANCE_SETTINGS is $day, which is not a real date. Correct it with sudoedit")
+        return
+    fi
+    today="$(date -d "$(date +%F)" +%s)"
+    left=$(((expiry - today + 43200) / 86400))
     echo "   key:      expires $day, in $left days"
     if ((left < 0)); then
         problems+=("the Redbark key expired on $day. Make a new one; \`kaylee setup finance\` shows how to install it")

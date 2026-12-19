@@ -285,3 +285,14 @@ async fn the_holdings_run_and_the_bank_runs_each_date_only_their_own_answers() {
     assert_eq!(ask(&world, json!({ "query": "accounts" }), later).unwrap()["stale"], true);
     assert_eq!(ask(&world, json!({ "query": "holdings" }), later).unwrap()["stale"], false);
 }
+
+#[tokio::test]
+async fn a_brokerage_that_stops_answering_halfway_is_skipped_not_failed() {
+    let world = with_brokerage().await;
+    world.fake.fault("/v2/trades", fake::Fault::Status(409, "account_unavailable", None));
+    let report = world.sync(RunKind::Holdings).await.unwrap();
+    assert_eq!((report.outcome, report.counts.skipped), ("partial", 1));
+    // Nothing of the account is half written: neither its holdings nor a read.
+    assert_eq!(world.count("SELECT count(*) FROM holdings_snapshots"), 0);
+    assert_eq!(world.count("SELECT count(*) FROM holdings_reads"), 0);
+}
