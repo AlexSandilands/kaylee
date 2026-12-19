@@ -1,0 +1,14 @@
+# A regular sync every 2 hours from 06:00 to midnight, New Zealand time. A run missed while the host was off
+# happens when it is back.
+[Unit]
+Description=Kaylee Finance: a sync every 2 hours from 06:00 to midnight
+Documentation=file:///usr/share/doc/kaylee/docs/finance.md
+
+[Timer]
+OnCalendar=*-*-* 00,06/2:00:00 Pacific/Auckland
+Persistent=true
+RandomizedDelaySec=10min
+Unit=kaylee-finance-sync@regular.service
+
+[Install]
+WantedBy=timers.target

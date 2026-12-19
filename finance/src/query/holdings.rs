@@ -1,0 +1,181 @@
+//! `holdings`: what each brokerage account holds, as of its newest daily snapshot on or before `to`, the value of
+//! the account each day over the range, and the trades in it, newest first. Quantities are text, exactly as Redbark
+//! gave them. Currencies are never converted, so every sum is per currency.
+
+use std::collections::BTreeMap;
+
+use jiff::{ToSpan, civil::Date};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Account, Answer, Ctx, MOST_ROWS, chosen, into_map, range, refuse};
+use crate::text::{self, money};
+
+/// The range when a question gives none: the last 90 days.
+const DEFAULT_DAYS: i32 = 90;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Holdings {
+    from: Option<String>,
+    to: Option<String>,
+    #[serde(default)]
+    accounts: Vec<String>,
+}
+
+pub fn holdings(ctx: &Ctx, ask: Holdings) -> Answer {
+    let (from, to) = match (ask.from.as_deref(), ask.to.as_deref()) {
+        (Some(from), Some(to)) => range(from, to)?,
+        (None, None) => {
+            let to = ctx.today();
+            (to.checked_sub((DEFAULT_DAYS - 1).days()).expect("in range"), to)
+        }
+        _ => return refuse("give both from and to, or neither for the last 90 days"),
+    };
+    let brokerages: Vec<Account> = if ask.accounts.is_empty() {
+        chosen(ctx.conn, &[])?.into_iter().filter(|account| account.role == "brokerage").collect()
+    } else {
+        let picked = chosen(ctx.conn, &ask.accounts)?;
+        if let Some(number) = picked.iter().position(|account| account.role != "brokerage") {
+            return refuse(format!("account number {} is not a brokerage account", number + 1));
+        }
+        picked
+    };
+
+    let mut list = Vec::new();
+    for account in &brokerages {
+        let mut entry = snapshot(ctx, account, to)?;
+        entry["history"] = history(ctx, account, from, to)?;
+        let (trades, more) = trades(ctx, account, from, to)?;
+        entry["trades"] = trades;
+        entry["more_trades"] = json!(more);
+        list.push(entry);
+    }
+    Ok(into_map(json!({ "from": from.to_string(), "to": to.to_string(), "accounts": list })))
+}
+
+/// The newest snapshot of one account on or before `to`, with its totals.
+fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
+    // The newest read, which may have found nothing: then the account is empty, not as it was before.
+    let read: Option<(String, String)> = ctx
+        .conn
+        .query_row(
+            "SELECT day, fetched_at FROM holdings_reads WHERE account_id = ?1 AND day <= ?2 ORDER BY day DESC LIMIT 1",
+            params![account.id, to.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (day, fetched_at) = read.unzip();
+    let mut holdings = Vec::new();
+    let mut totals: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+    if let Some(day) = &day {
+        let mut query = ctx.conn.prepare(
+            "SELECT symbol, name, exchange, currency, quantity, average_price, current_price, market_value,
+                    unrealized_pnl, value_currency
+             FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2
+             ORDER BY market_value IS NULL, market_value DESC, symbol",
+        )?;
+        let rows = query.query_map(params![account.id, day], |row| {
+            let value_currency: Option<String> = row.get(9)?;
+            let amount = |at: usize| -> rusqlite::Result<Option<String>> {
+                let value: Option<i64> = row.get(at)?;
+                Ok(value.zip(value_currency.as_deref()).map(|(value, currency)| money(value, currency)))
+            };
+            let value: Option<i64> = row.get(7)?;
+            let pnl: Option<i64> = row.get(8)?;
+            Ok((
+                value_currency.clone().zip(value).map(|(currency, value)| (currency, value, pnl.unwrap_or(0))),
+                json!({
+                    "symbol": text::clean(&row.get::<_, String>(0)?),
+                    "name": text::clean_opt(row.get::<_, Option<String>>(1)?.as_deref()),
+                    "exchange": text::clean_opt(row.get::<_, Option<String>>(2)?.as_deref()),
+                    "currency": row.get::<_, String>(3)?,
+                    "quantity": row.get::<_, String>(4)?,
+                    "average_price": amount(5)?,
+                    "current_price": amount(6)?,
+                    "market_value": amount(7)?,
+                    "unrealized_pnl": amount(8)?,
+                    "value_currency": value_currency,
+                }),
+            ))
+        })?;
+        for row in rows {
+            let (sum, holding) = row?;
+            if let Some((currency, value, pnl)) = sum {
+                let total = totals.entry(currency).or_default();
+                total.0 = total.0.saturating_add(value);
+                total.1 = total.1.saturating_add(pnl);
+            }
+            holdings.push(holding);
+        }
+    }
+    let totals: Vec<Value> = totals
+        .iter()
+        .map(|(currency, (value, pnl))| {
+            json!({ "currency": currency, "market_value": money(*value, currency), "unrealized_pnl": money(*pnl, currency) })
+        })
+        .collect();
+    Ok(json!({
+        "id": account.id,
+        "name": account.name,
+        "day": day,
+        "fetched_at": fetched_at,
+        "holdings": holdings,
+        "totals": totals,
+    }))
+}
+
+/// The market value of one account on each day with a snapshot, per currency. Days with none are left out.
+fn history(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<Value> {
+    let mut query = ctx.conn.prepare(
+        "SELECT day, value_currency, sum(market_value) FROM holdings_snapshots
+         WHERE account_id = ?1 AND day BETWEEN ?2 AND ?3 AND value_currency IS NOT NULL AND market_value IS NOT NULL
+         GROUP BY day, value_currency ORDER BY day, value_currency",
+    )?;
+    let rows = query.query_map(params![account.id, from.to_string(), to.to_string()], |row| {
+        let currency: String = row.get(1)?;
+        Ok(json!({
+            "date": row.get::<_, String>(0)?,
+            "currency": currency,
+            "market_value": money(row.get(2)?, &currency),
+        }))
+    })?;
+    Ok(Value::Array(rows.collect::<Result<_, _>>()?))
+}
+
+/// The trades of one account in the range, newest first, at most `MOST_ROWS`, and whether there were more.
+fn trades(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<(Value, bool)> {
+    let mut query = ctx.conn.prepare(
+        "SELECT trade_date, settlement_date, symbol, name, type, quantity, currency, price, price_currency,
+                total_amount, total_currency, fees, fees_currency, description
+         FROM trades WHERE account_id = ?1 AND trade_date BETWEEN ?2 AND ?3
+         ORDER BY trade_date DESC, id DESC LIMIT ?4",
+    )?;
+    let rows = query.query_map(params![account.id, from.to_string(), to.to_string(), MOST_ROWS as i64 + 1], |row| {
+        let amount = |at: usize| -> rusqlite::Result<String> {
+            let value: i64 = row.get(at)?;
+            Ok(money(value, &row.get::<_, String>(at + 1)?))
+        };
+        Ok(json!({
+            "date": row.get::<_, String>(0)?,
+            "settlement_date": row.get::<_, Option<String>>(1)?,
+            "symbol": text::clean(&row.get::<_, String>(2)?),
+            "name": text::clean_opt(row.get::<_, Option<String>>(3)?.as_deref()),
+            "type": text::clean(&row.get::<_, String>(4)?),
+            "quantity": row.get::<_, String>(5)?,
+            "currency": row.get::<_, String>(6)?,
+            "price": amount(7)?,
+            "price_currency": row.get::<_, String>(8)?,
+            "total_amount": amount(9)?,
+            "total_currency": row.get::<_, String>(10)?,
+            "fees": amount(11)?,
+            "fees_currency": row.get::<_, String>(12)?,
+            "description": text::clean_opt(row.get::<_, Option<String>>(13)?.as_deref()),
+        }))
+    })?;
+    let mut list: Vec<Value> = rows.collect::<Result<_, _>>()?;
+    let more = list.len() > MOST_ROWS;
+    list.truncate(MOST_ROWS);
+    Ok((Value::Array(list), more))
+}

@@ -22,6 +22,7 @@ CI runs these, and so should you before a commit, for what you changed:
 
 ```sh
 (cd mcp/kaylee && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+(cd finance && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 python3 deploy/test/test_setup.py
 shellcheck -x -P SCRIPTDIR deploy/*.sh deploy/bin/*.sh packaging/*.sh .github/scripts/*.sh
 mkdir -p /tmp/kaylee-package
@@ -30,15 +31,20 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/p
 docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/install-arch-test.sh
 ```
 
-The `in-container.sh` line builds the package in a clean container and installs it there.
+The `in-container.sh` line builds the package in a clean container and installs it there. It also checks Kaylee
+Finance's user, folders and units, and fails if `systemd-analyze security` scores a unit above 2.0. The backup round
+trip in `finance/` needs `age`; without it, that one test says it skipped (CI has it). With `age` elsewhere:
+`KAYLEE_TEST_AGE_DIR=<folder with age and age-keygen> cargo test`.
 
 ## CI
 
-`.github/workflows/ci.yml` has three jobs and a fourth that waits for them:
+`.github/workflows/ci.yml` has five jobs and a sixth that waits for them:
 
 | Job | Runs |
 | - | - |
 | `server` | `cargo fmt`, `clippy` and the tests of `mcp/kaylee` |
+| `finance` | The same for `finance/`, with `age` installed for the backup round trip |
+| `secrets` | Fails on anything in the repo that looks like a Redbark key |
 | `scripts` | shellcheck, and `deploy/test/test_setup.py` |
 | `package` | Builds the Arch package, runs the pacman repo through a few releases, and runs the installer |
 | `check` | Passes only if all the others did. It is the only check that the branch rules require |
@@ -65,5 +71,7 @@ systemd, `sudo` and Proton's mail app. Check each in your own setup with the [se
   Bridge, December 2026), the IMAP commands they send were tried by hand on a test message: adding and taking off a
   label, moving to Archive and back, and the read and star flags. The tools themselves have not run against it yet.
 - [Step E6](setup.md#e-claude) comes from the documentation only.
+- Kaylee Finance was built and tested against a fake Redbark only, shaped by its documentation. What that leaves open
+  is in [finance.md](finance.md#not-checked-against-the-real-redbark).
 - `kaylee setup` was checked with fakes for what it calls, and Remote Control's part also with real systemd in a
   container. `kaylee setup mail` has not run against the real Proton app yet.

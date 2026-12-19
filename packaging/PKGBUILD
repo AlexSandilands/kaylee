@@ -6,13 +6,14 @@
 pkgname=kaylee
 pkgver=0.0.0 # build-package.sh fills this in: the version lives in the release tag, not in a commit
 pkgrel=1
-pkgdesc="Always-on Claude Code for one Linux machine: Remote Control, and an MCP server for T3, Aboard and mail"
+pkgdesc="Always-on Claude Code for one Linux machine: Remote Control, an MCP server for T3, Aboard and mail, and read-only bank data"
 arch=(x86_64)
 url="https://github.com/AlexSandilands/kaylee"
 license=(MIT)
 depends=(bash ca-certificates coreutils diffutils gcc-libs glibc grep procps-ng python sed systemd tmux)
 makedepends=(cargo)
 optdepends=(
+  "age: encrypted backups of Kaylee Finance"
   "git: kaylee cleanup, and new worktrees from origin/main"
   "pass: the keyring for mail"
   "protonmail-bridge-core: mail"
@@ -24,23 +25,29 @@ options=(!debug !lto)
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=(SKIP)
 
-# With KAYLEE_SERVER, the path of a server that is compiled already, nothing is compiled here: in-container.sh.
+# Two programs, each its own crate: the MCP server, and Kaylee Finance. With KAYLEE_SERVER and KAYLEE_FINANCE, the
+# paths of both compiled already, nothing is compiled here: in-container.sh.
+crates=(mcp/kaylee finance)
 
 prepare() {
   [[ -z "${KAYLEE_SERVER:-}" ]] || return 0
-  cd "$pkgname-$pkgver/mcp/kaylee"
-  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+  for crate in "${crates[@]}"; do
+    (cd "$pkgname-$pkgver/$crate" && cargo fetch --locked --target "$CARCH-unknown-linux-gnu")
+  done
 }
 
 build() {
   [[ -z "${KAYLEE_SERVER:-}" ]] || return 0
-  cd "$pkgname-$pkgver/mcp/kaylee" # rustup takes the version of Rust from rust-toolchain.toml here
   export KAYLEE_VERSION="$pkgver" CARGO_TARGET_DIR=target
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-  cargo build --frozen --release
+  for crate in "${crates[@]}"; do
+    # rustup takes the version of Rust from rust-toolchain.toml in each
+    (cd "$pkgname-$pkgver/$crate" && cargo build --frozen --release)
+  done
 }
 
 package() {
   cd "$pkgname-$pkgver"
-  packaging/install-files.sh "$pkgdir" "$pkgver" "${KAYLEE_SERVER:-mcp/kaylee/target/release/kaylee}"
+  packaging/install-files.sh "$pkgdir" "$pkgver" "${KAYLEE_SERVER:-mcp/kaylee/target/release/kaylee}" \
+    "${KAYLEE_FINANCE:-finance/target/release/kaylee-finance}"
 }

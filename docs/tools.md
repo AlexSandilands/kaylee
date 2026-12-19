@@ -15,10 +15,11 @@
 | `kaylee_aboard_list_tasks`, `kaylee_aboard_get_task` | Status, plan, pull request, how a run went |
 | `kaylee_projects_list`, `kaylee_projects_request` | Approved and requested projects, and the other machines with theirs; leaves a request for the owner |
 | `kaylee_mail_list_mailboxes`, `kaylee_mail_list`, `kaylee_mail_search`, `kaylee_mail_read` | Reads mail, once it is set up |
+| `kaylee_finance_accounts`, `kaylee_finance_balances`, `kaylee_finance_transactions`, `kaylee_finance_summary`, `kaylee_finance_subscriptions`, `kaylee_finance_cards`, `kaylee_finance_holdings`, `kaylee_finance_health` | [Read bank data and brokerage holdings](finance.md#kaylees-finance-tools) from Kaylee Finance, once it is set up. Never move money or change anything at a bank |
 | `kaylee_mail_mark_read`, `kaylee_mail_mark_unread`, `kaylee_mail_star`, `kaylee_mail_unstar`, `kaylee_mail_add_label`, `kaylee_mail_remove_label`, `kaylee_mail_move`, `kaylee_mail_archive` | [Change mail](mail.md#changing-mail): flags, labels, and moves between INBOX, Archive and your folders. Never send, delete, trash or mark as spam |
 
 - **Names.** Every tool is called `kaylee_<area>_<action>`, in lowercase with underscores, so that it is clear whose it
-  is next to the tools of other connectors. The areas are `t3`, `aboard`, `projects` and `mail`. New tools follow
+  is next to the tools of other connectors. The areas are `t3`, `aboard`, `projects`, `mail` and `finance`. New tools follow
   this too, and a test checks it.
 - **Which threads.** All those of approved projects, and those outside any project that were started through MCP or the
   `t3` command, as Kaylee's are. Of the threads without a project, she never shows or touches the ones that you opened in
@@ -31,6 +32,8 @@
   but stopping and settling can set an agent to work.
 - **The mail change tools** are the eight that [change mail](mail.md#changing-mail). Like the acting tools, they are
   marked possibly destructive.
+- **The finance tools** only read, and are marked so. They ask Kaylee Finance's read service on the host, which
+  checks every parameter itself; the server has neither the bank data nor the Redbark key.
 - **Pull requests.** Kaylee shows the links that T3 has, not how the checks or reviews are doing. Try Claude's own GitHub
   connector for that.
 - **Long jobs.** Starting returns an id in seconds, and the work runs on in T3 or Aboard. A status

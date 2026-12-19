@@ -31,6 +31,8 @@ pub struct Config {
     pub aboard_url: String,
     /// None until the owner has set mail up. The server runs without it.
     pub mail: Option<MailConfig>,
+    /// Kaylee Finance's read service, once the owner has set it up: the socket it answers on.
+    pub finance: Option<PathBuf>,
 }
 
 /// The most that callers can have done in any hour.
@@ -90,6 +92,11 @@ impl Config {
             None => None,
         };
 
+        let finance = match set("KAYLEE_FINANCE_SOCKET").map(PathBuf::from) {
+            Some(path) if !path.is_absolute() => return refuse("KAYLEE_FINANCE_SOCKET must be a full path"),
+            socket => socket,
+        };
+
         let per_hour = |name: &str, default| number(set(name), default, name);
         let limits = Limits {
             starts: per_hour("KAYLEE_STARTS_PER_HOUR", 30)?,
@@ -110,6 +117,7 @@ impl Config {
             home,
             aboard_url,
             mail,
+            finance,
         })
     }
 }

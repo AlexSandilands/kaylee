@@ -25,6 +25,8 @@ cat >/tmp/expected <<'EOF'
 -rwxr-xr-x root/root usr/bin/kaylee
 -rwxr-xr-x root/root usr/lib/kaylee/claude-mail.sh
 -rw-r--r-- root/root usr/lib/kaylee/common.sh
+-rwxr-xr-x root/root usr/lib/kaylee/finance.sh
+-rwxr-xr-x root/root usr/lib/kaylee/kaylee-finance
 -rwxr-xr-x root/root usr/lib/kaylee/kaylee-server
 -rwxr-xr-x root/root usr/lib/kaylee/rc-panelog.sh
 -rwxr-xr-x root/root usr/lib/kaylee/rc-reap.sh
@@ -33,12 +35,22 @@ cat >/tmp/expected <<'EOF'
 -rwxr-xr-x root/root usr/lib/kaylee/setup.sh
 -rwxr-xr-x root/root usr/lib/kaylee/unlock-mail.sh
 -rw-r--r-- root/root usr/lib/kaylee/version
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-backup.service
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-backup.timer
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-holdings.timer
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-reread.timer
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-serve.service
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-sync.timer
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-sync@.service
+-rw-r--r-- root/root usr/lib/sysusers.d/kaylee-finance.conf
 -rw-r--r-- root/root usr/lib/systemd/user/claude-rc@.service
 -rw-r--r-- root/root usr/lib/systemd/user/kaylee-mcp.service
+-rw-r--r-- root/root usr/lib/tmpfiles.d/kaylee-finance.conf
 -rw-r--r-- root/root usr/share/doc/kaylee/README.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/README.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/architecture.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/development.md
+-rw-r--r-- root/root usr/share/doc/kaylee/docs/finance.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/install.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/mail.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/mcp.md
@@ -50,6 +62,7 @@ cat >/tmp/expected <<'EOF'
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/setup.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/t3.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/tools.md
+-rw-r--r-- root/root usr/share/kaylee/finance.toml
 -rw-r--r-- root/root usr/share/kaylee/kaylee.env
 -rw-r--r-- root/root usr/share/kaylee/protonmail-bridge.conf
 -rw-r--r-- root/root usr/share/kaylee/rc.env
@@ -64,7 +77,8 @@ tar -tvf "$package" | awk '/^d/ && ($1 != "drwxr-xr-x" || $2 != "root/root")' | 
 step "Says what the repo says, in every file but the compiled server"
 mkdir /tmp/package /tmp/repo
 tar -xf "$package" -C /tmp/package --exclude='.*'
-packaging/install-files.sh /tmp/repo "$version" /tmp/package/usr/lib/kaylee/kaylee-server
+packaging/install-files.sh /tmp/repo "$version" /tmp/package/usr/lib/kaylee/kaylee-server \
+    /tmp/package/usr/lib/kaylee/kaylee-finance
 diff -r /tmp/repo /tmp/package || fail "the package differs from the repo"
 
 step "Installs, with its dependencies"
@@ -80,7 +94,8 @@ as_tester() { runuser -u tester -- env HOME=/home/tester "$@"; }
 [ "$(as_tester kaylee version)" = "$version" ] || fail "the server's version is $(as_tester kaylee version)"
 grep -Fxq "$version" /usr/lib/kaylee/version || fail "the version file differs"
 says "Nothing is set up yet" as_tester kaylee status
-for command in "setup rc" "setup mcp" "setup mail" status "restart mcp" remove serve check unlock-mail; do
+for command in "setup rc" "setup mcp" "setup mail" "setup finance" status "restart mcp" remove serve check \
+    unlock-mail "finance check"; do
     # shellcheck disable=SC2086 # two words
     if kaylee $command &>/dev/null; then fail "\`kaylee $command\` ran as root"; fi
     # shellcheck disable=SC2086
@@ -94,10 +109,59 @@ step "systemd accepts the units"
 as_tester env XDG_RUNTIME_DIR=/tmp systemd-analyze --user verify \
     /usr/lib/systemd/user/kaylee-mcp.service /usr/lib/systemd/user/claude-rc@kaylee.service &>/tmp/verify || true
 if grep -Ei 'kaylee|claude-rc' /tmp/verify; then fail "systemd complains"; fi
+finance_units=(kaylee-finance-sync@regular.service kaylee-finance-backup.service kaylee-finance-serve.service
+    kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-holdings.timer kaylee-finance-backup.timer)
+systemd-analyze verify "${finance_units[@]/#//usr/lib/systemd/system/}" &>/tmp/verify || true
+if grep -Ei 'kaylee' /tmp/verify; then fail "systemd complains about Kaylee Finance's units"; fi
+
+step "Kaylee Finance: its own user and folder, and units that keep it in"
+[[ "$(getent passwd kaylee-finance)" == *:/usr/bin/nologin ]] || fail "no kaylee-finance user, or it has a shell"
+[ "$(stat -c '%a %U' /var/lib/kaylee-finance /var/lib/kaylee-finance/backups)" = "700 kaylee-finance
+700 kaylee-finance" ] || fail "the folders: $(stat -c '%n %a %U' /var/lib/kaylee-finance /var/lib/kaylee-finance/backups)"
+for unit in kaylee-finance-sync@regular.service kaylee-finance-backup.service kaylee-finance-serve.service; do
+    # 2.0 at most: --threshold makes it fail above that.
+    systemd-analyze security --offline=true --threshold=20 "/usr/lib/systemd/system/$unit" >/tmp/score ||
+        { cat /tmp/score; fail "$unit is not hardened enough"; }
+    tail -n 1 /tmp/score
+done
+grep -l LoadCredentialEncrypted /usr/lib/systemd/system/kaylee-finance-* >/tmp/credentials || true
+[ "$(cat /tmp/credentials)" = /usr/lib/systemd/system/kaylee-finance-sync@.service ] ||
+    fail "the Redbark key goes to the sync only, not: $(cat /tmp/credentials)"
+says "never runs as root" /usr/lib/kaylee/kaylee-finance version
+[ "$(runuser -u kaylee-finance -- /usr/lib/kaylee/kaylee-finance version)" = "$version" ] || fail "kaylee-finance version"
+
+step "Kaylee Finance's read service answers the owner's user, and nobody else"
+sed "s/^#owner_uid = .*/owner_uid = $(id -u tester)/" /usr/share/kaylee/finance.toml >/etc/kaylee/finance.toml
+install -d -m 755 -o kaylee-finance -g kaylee-finance /tmp/kaylee-finance
+runuser -u kaylee-finance -- env RUNTIME_DIRECTORY=/tmp/kaylee-finance STATE_DIRECTORY=/var/lib/kaylee-finance \
+    /usr/lib/kaylee/kaylee-finance serve &>/tmp/serve.log &
+serve=$!
+for _ in $(seq 50); do [ -S /tmp/kaylee-finance/query.sock ] && break; sleep 0.1; done
+ask='import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect("/tmp/kaylee-finance/query.sock")
+s.sendall(b"{\"query\": \"accounts\"}\n"); s.shutdown(socket.SHUT_WR)
+print(s.makefile().read(), end="")'
+[[ "$(as_tester python3 -c "$ask")" == *"the first sync has not run"* ]] || fail "the owner's user got no answer"
+[ -z "$(runuser -u nobody -- python3 -c "$ask")" ] || fail "another user got an answer"
+# The dashboard: shut while [dashboard] is not set, then open to the owner's Tailscale login only. The settings are
+# read on every request, so adding them needs no restart. Before the first sync it has nothing to draw.
+for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8790/ && break; sleep 0.1; done
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/)" = 403 ] || fail "the dashboard answered without [dashboard]"
+sed -i -e 's/^#host = .*/host = "box.tail-test.ts.net"/' -e 's/^#login = .*/login = "owner@example.com"/' \
+    /etc/kaylee/finance.toml
+dashboard() { curl -s -w '\n%{http_code}' -H 'Host: box.tail-test.ts.net' -H 'X-Forwarded-For: 100.101.102.103' "$@" \
+    http://127.0.0.1:8790/; }
+[[ "$(dashboard -H 'Tailscale-User-Login: someone@example.com')" == *403 ]] || fail "the dashboard let in another login"
+[[ "$(dashboard -H 'Tailscale-User-Login: owner@example.com')" == *"No data"*503 ]] ||
+    fail "the dashboard did not answer the owner: $(dashboard -H 'Tailscale-User-Login: owner@example.com')"
+kill "$serve"
+grep -q "hung up on user" /tmp/serve.log || fail "the read service did not log the stranger: $(cat /tmp/serve.log)"
+rm /etc/kaylee/finance.toml
 
 step "Removes cleanly, and leaves what belongs to root's decisions"
 pacman -R --noconfirm kaylee >/dev/null
 [ ! -e /usr/lib/kaylee ] || fail "/usr/lib/kaylee is still there"
 [ -e /etc/kaylee/disabled-tools ] || fail "the switched-off tools are gone"
+[ -d /var/lib/kaylee-finance ] || fail "the bank data went with the package"
 
 printf '\nAll passed.\n'

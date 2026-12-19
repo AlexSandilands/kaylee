@@ -30,6 +30,7 @@ use crate::{
     aboard::Aboard,
     auth::{Auth, Denied},
     config::{Config, MCP_PATH},
+    finance::Finance,
     mail::Mail,
     projects::Projects,
     t3::T3,
@@ -90,7 +91,8 @@ pub fn kaylee(config: &Config, projects: Projects) -> Kaylee {
     let t3 = T3::new(config, projects.clone());
     let aboard = Aboard::new(&config.aboard_url, projects.clone());
     let mail = config.mail.clone().map(Mail::new);
-    Kaylee::with_work(projects, t3, aboard, &config.limits, config.home.join("Projects"), mail)
+    let finance = config.finance.clone().map(Finance::new);
+    Kaylee::with_work(projects, t3, aboard, &config.limits, config.home.join("Projects"), mail, finance)
 }
 
 pub fn app(config: &Config, auth: Auth, kaylee: Kaylee) -> Router {

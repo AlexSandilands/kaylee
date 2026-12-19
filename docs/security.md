@@ -85,6 +85,9 @@ Nothing in Kaylee can prevent that, so treat being able to start an agent as ful
 | Risk | What limits it | What remains |
 | - | - | - |
 | Instructions hidden in mail, a thread or a task make Claude start or message an agent, or leak something | Acting tools are marked destructive. Claude is told not to act on such text | No guarantee. The real barrier is approving each start by hand, which a session without approvals does not have, see below |
+| Signed-in callers can read your bank data, once [Kaylee Finance's tools](finance.md#kaylees-finance-tools) are set up | The tools only read: nothing in Kaylee can move money. The read service answers only your user, and the server has neither the database nor the Redbark key | Whoever can use the connector sees balances and transactions. Leave `KAYLEE_FINANCE_SOCKET` out to keep them off the connector |
+| The [finance dashboard](finance.md#the-dashboard) is opened by someone else | It listens on loopback only, behind `tailscale serve`, never Funnel. It answers one Tailscale login, sent to this host's tailnet name from a tailnet address, and only GET. Strict headers; it loads nothing from elsewhere | A program on the host, as any user, can send Tailscale's headers itself. Anything running as you can already ask the read service; another account on the host, which the read service refuses, can read the dashboard this way. Anyone with your Tailscale login on a device in your tailnet sees it |
+| A transaction's description or merchant name carries instructions | Claude is told to treat them as data, and never to pass bank data on unless you ask. Hidden and control characters are removed | No guarantee, as with mail: see below |
 | Mail contains sign-in codes and password reset links | No tool sends, deletes or forwards mail | Whoever can use the connector can read them |
 | A hostile email gets Claude to archive, move or mark read other mail, such as a security alert or a sign-in warning, so that you miss it | The mail change tools are marked destructive, can only move between INBOX, Archive and your folders, and never delete. Claude is told to change mail only when you ask. `KAYLEE_MAIL_CHANGES_PER_HOUR` | No guarantee. Keep them on "Always ask", see below. What was hidden is still in Archive, a folder, or All Mail |
 | Your Claude account or WorkOS sign-in is taken over | Turn on two-factor for both | Full use of the tools |
@@ -124,7 +127,8 @@ Where to set this:
 
 ### Mail and agents share one connector
 
-Anyone can send you mail, and Claude may read it with the acting tools and the mail change tools at hand. So a hostile
+The same goes for bank data: whoever pays you, or sells you something, chooses words that end up in a transaction's
+description. Anyone can send you mail, and Claude may read it with the acting tools and the mail change tools at hand. So a hostile
 email could try to get Claude to start an agent, or to archive, move or mark read other mail, such as a security alert,
 so that you never see it. In a chat with "Always ask", you still see the
 request to start. In an unattended triage run nobody is there to say no. Hidden text is removed and

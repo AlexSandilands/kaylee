@@ -1,0 +1,62 @@
+# Settings for Kaylee Finance. `kaylee setup finance` copies this to /etc/kaylee/finance.toml, which belongs to root.
+# Change it with: sudoedit /etc/kaylee/finance.toml. Updates never change that file. It holds no secrets.
+# The next sync picks up a change by itself.
+
+[redbark]
+# When the Redbark key expires, as Redbark showed it when you made the key. Redbark gives no way to read it back
+# with read-only scopes, so it goes here, and `kaylee status` and every sync warn 30 days before.
+#key_expires_on = "2027-12-19"
+
+[backup]
+# Nightly backups are encrypted to these age public keys. Make the key pair on another device with age-keygen, and
+# keep the private key in your password manager, never on this machine. Without one, nothing is backed up.
+recipients = []
+#recipients = ["age1..."]
+
+[serve]
+# The read service answers questions over its socket only to programs of this user: yours, which runs Kaylee's MCP
+# server. `id -u` shows the number. The service does not start until it is set.
+#owner_uid = 1000
+
+[dashboard]
+# The dashboard, on port 8790 of this machine's tailnet address, answers only the login below, through Tailscale.
+# host: this machine's name on the tailnet (`tailscale status --json | jq -r .Self.DNSName`, without the last dot).
+# login: your Tailscale login, as the admin console shows it. Without both, the dashboard is off.
+#host = "host.tailnet-name.ts.net"
+#login = "you@example.com"
+
+# Only these accounts are synced. Every other one is left out, and nothing about it is fetched or stored.
+# name: the account's name or nickname in Redbark, exactly. role: everyday, savings, card or brokerage.
+# id = "acct_..." only if two accounts have the same name.
+# A card can also have: due_day and statement_day (days of the month), and pays_from (the name of the account its
+# payment comes from). A due date on a weekend or a New Zealand public holiday moves to the next business day.
+# A brokerage account (one Redbark lists as brokerage, through SnapTrade) has role = "brokerage". Its holdings and
+# trades are read once a day, and only on Redbark's Professional plan.
+
+[[account]]
+name = "Joint Savings"
+role = "savings"
+
+[[account]]
+name = "Joint Streamline"
+role = "everyday"
+
+[[account]]
+name = "The Coin Bag"
+role = "savings"
+
+[[account]]
+name = "The Vault"
+role = "savings"
+
+[[account]]
+name = "Visa Platinum Rewards"
+role = "card"
+#due_day = 20
+#statement_day = 25
+#pays_from = "Joint Streamline"
+
+# Once Redbark's Professional plan is on and the brokerage is connected:
+#[[account]]
+#name = "IBKR"
+#role = "brokerage"

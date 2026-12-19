@@ -1,0 +1,49 @@
+# Kaylee Finance's nightly backup: a copy of the database, encrypted with age to the owner's public keys in
+# /etc/kaylee/finance.toml, kept in /var/lib/kaylee-finance/backups (14 daily, 12 monthly). The plain copy never
+# touches the disk. It has no key and no network.
+[Unit]
+Description=Kaylee Finance: an encrypted backup of the bank data
+Documentation=file:///usr/share/doc/kaylee/docs/finance.md
+
+[Service]
+Type=oneshot
+User=kaylee-finance
+Group=kaylee-finance
+ExecStart=/usr/lib/kaylee/kaylee-finance backup
+StateDirectory=kaylee-finance
+StateDirectoryMode=0700
+TimeoutStartSec=1h
+
+# Hardening, as for the sync, and no network at all.
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+DevicePolicy=closed
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM

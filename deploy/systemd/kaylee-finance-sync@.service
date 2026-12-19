@@ -1,0 +1,58 @@
+# Kaylee Finance's sync, and the only unit that gets the Redbark key. The instance says what it does:
+# regular (kaylee-finance-sync.timer), reread (kaylee-finance-reread.timer), holdings
+# (kaylee-finance-holdings.timer), backfill and check (by hand).
+# It runs as the kaylee-finance system user, writes only its own folder, and talks only to Redbark.
+[Unit]
+Description=Kaylee Finance: read the bank accounts from Redbark (%i)
+Documentation=file:///usr/share/doc/kaylee/docs/finance.md
+Wants=network-online.target
+After=network-online.target nss-lookup.target
+
+[Service]
+Type=oneshot
+User=kaylee-finance
+Group=kaylee-finance
+ExecStart=/usr/lib/kaylee/kaylee-finance run %i
+# Made with systemd-creds, and found in /etc/credstore.encrypted. systemd decrypts it into memory that only this
+# run of this unit can read, and removes it when the run ends.
+LoadCredentialEncrypted=redbark-api-key
+StateDirectory=kaylee-finance
+StateDirectoryMode=0700
+# A regular run ends itself after 100 minutes, a backfill after 6 hours. This is only the last resort.
+TimeoutStartSec=7h
+# 75: another sync holds the lock, so this one had nothing to do.
+SuccessExitStatus=75
+
+# Hardening. `systemd-analyze security kaylee-finance-sync@regular.service` scores it; packaging/test-package.sh
+# keeps that at 2.0 or below.
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+DevicePolicy=closed
+# AF_UNIX for name lookups through systemd-resolved; the internet for Redbark.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

@@ -56,8 +56,8 @@ kaylee restart
 The next `pacman -Syu` updates it again. To stay on the old version, add `IgnorePkg = kaylee` to `/etc/pacman.conf`.
 
 **Remove:** `kaylee remove` stops and disables the services, also one at a time (`kaylee remove mcp`), and then shows the
-commands for the rest: the package, the public address, and the approved projects. Your settings and logs stay until
-you delete them. To take out the pacman repo too, delete `/etc/pacman.d/kaylee.conf` and its `Include` line in
+commands for the rest: the package, the public address, the approved projects, and Kaylee Finance with its bank data.
+Your settings and logs stay until you delete them. To take out the pacman repo too, delete `/etc/pacman.d/kaylee.conf` and its `Include` line in
 `/etc/pacman.conf`, and stop trusting its key: `sudo pacman-key --delete <fingerprint>`, with the `key_fingerprint` from
 `packaging/install-arch.sh`.
 
@@ -67,7 +67,7 @@ you delete them. To take out the pacman repo too, delete `/etc/pacman.d/kaylee.c
 | - | - |
 | The command | `/usr/bin/kaylee` |
 | Server and scripts | `/usr/lib/kaylee/` |
-| Units | `/usr/lib/systemd/user/` |
+| Units | `/usr/lib/systemd/user/`, and Kaylee Finance's in `/usr/lib/systemd/system/` |
 | These docs | `/usr/share/doc/kaylee/` |
 | Remote Control settings | `~/.config/kaylee/rc/<instance>.env` |
 | MCP server settings | `~/.config/kaylee/kaylee.env` |
@@ -75,6 +75,10 @@ you delete them. To take out the pacman repo too, delete `/etc/pacman.d/kaylee.c
 | MCP server log | `journalctl --user -u kaylee-mcp` |
 | Folder that sessions start in | `~/kaylee`, with an `AGENTS.md` that you can change |
 | Approved projects and machines, and requests for projects | `/etc/kaylee/`, `/var/lib/kaylee/` |
+| Kaylee Finance's settings | `/etc/kaylee/finance.toml` |
+| Kaylee Finance's Redbark key, encrypted | `/etc/credstore.encrypted/redbark-api-key` |
+| Bank data and its encrypted backups | `/var/lib/kaylee-finance/`, only for the `kaylee-finance` user |
+| Kaylee Finance's log | `journalctl -u 'kaylee-finance-*'` |
 
 The package owns only what is in `/usr`. Updates never touch the rest.
 

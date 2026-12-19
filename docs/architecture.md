@@ -22,8 +22,10 @@ Rust, and a short Python script that is all that runs as root.
 | `mcp/kaylee/kaylee` | The `kaylee` command, in Python. The only code that runs as root |
 | `mcp/kaylee/src/` | The MCP server, below |
 | `mcp/kaylee/example.env` | Every setting of the server, with what it does. Installed as `/usr/share/kaylee/kaylee.env` |
-| `deploy/bin/` | The scripts in `/usr/lib/kaylee`: `rc-run.sh` keeps Claude running, `rc-reap.sh` stops one that was left over, `rc-panelog.sh` keeps the pane's log; `setup.sh` and `service.sh` are the `kaylee` commands; `unlock-mail.sh` and `claude-mail.sh` are for mail. `common.sh` is shared by setup, service and unlock-mail |
+| `finance/` | `kaylee-finance`, its own crate: the Redbark client, the database and the sync; `query/` and `serve.rs`, the read service; `dashboard/`, its pages. [finance.md](finance.md) |
+| `deploy/bin/` | The scripts in `/usr/lib/kaylee`: `rc-run.sh` keeps Claude running, `rc-reap.sh` stops one that was left over, `rc-panelog.sh` keeps the pane's log; `setup.sh`, `service.sh` and `finance.sh` are the `kaylee` commands; `unlock-mail.sh` and `claude-mail.sh` are for mail. `common.sh` is shared by setup, service, finance and unlock-mail |
 | `deploy/systemd/`, `deploy/share/` | The units, and the files that setup copies |
+| `deploy/finance/` | Kaylee Finance's system user and folders, for `sysusers.d` and `tmpfiles.d` |
 | `deploy/dev.sh` | Runs a checkout next to the installed Kaylee ([development.md](development.md)) |
 | `deploy/test/test_setup.py` | The scripts, with fakes for `systemctl`, `sudo`, `claude` and the rest |
 | `packaging/` | The Arch package, and `install-arch.sh`. `install-files.sh` is the one list of what goes where |
@@ -43,6 +45,7 @@ Rust, and a short Python script that is all that runs as root.
 | `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines, `cleanup.rs` finds the worktrees that `kaylee cleanup` removes; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
 | `aboard.rs` | Aboard |
 | `mail/` | `mod.rs` lists, searches and reads; `change.rs` marks, labels and moves; `imap.rs` talks to the app; `text.rs` and `html.rs` clean messages |
+| `finance.rs` | Asks Kaylee Finance's read service over its socket |
 | `tests/`, `t3/tests/`, `mail/tests.rs` | The server over HTTP, the T3 tools with a fake T3, and mail against a fake app |
 
 ## Boundaries
@@ -50,7 +53,7 @@ Rust, and a short Python script that is all that runs as root.
 Each rule keeps a security property in one place, where a reviewer can see it.
 
 - **`tools/` is thin.** A tool checks its arguments, takes from the hourly limit if it starts, messages or changes something, and
-  calls the area modules: `t3`, `aboard`, `projects` or `mail`. What it does lives there. A new tool goes in the file for its area, named
+  calls the area modules: `t3`, `aboard`, `projects`, `mail` or `finance`. What it does lives there. A new tool goes in the file for its area, named
   by the rule in [AGENTS.md](../AGENTS.md#conventions); a new area gets its own file here and its own module beside `t3/`.
 - **Only `t3/client.rs` calls T3's tools**, and only those in its `Tool` list; `t3/login.rs` only does the sign-in. The
   arguments are built in the other files of `t3/`, never from what a caller sent as is. Every call about a thread or a
@@ -63,6 +66,17 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 - **Only the root script writes them.** The server never writes in `/etc/kaylee`, and refuses to run as root.
 - **Only `mail/imap.rs` talks to the mail app**, and opens mailboxes read-only, except in `Changing`. That checks
   where each message may go, and has no command that deletes mail or puts it in Trash, Spam, Drafts or Sent.
+- **Only `finance/src/redbark/client.rs` talks to Redbark**, with GET only, to the paths in its `ALLOWED` list. Only
+  `kaylee-finance` links it; the MCP server never holds the Redbark key. Its errors keep Redbark's code and request id,
+  never an answer's text, and its log has no amounts, descriptions, account names or keys ([finance.md](finance.md)).
+- **Only `finance/src/query/` reads the bank data**, from a connection opened read only and `query_only`, and only for the
+  kinds in `KINDS`. Each kind's parameters are a struct that refuses unknown fields; values are bound, never spliced
+  into SQL. `finance/src/serve.rs` answers on the socket only the user that `owner_uid` names, and the MCP server's
+  `finance.rs` is its only caller there. A test checks that every parameter a tool sends is a field the service takes.
+- **`finance/src/dashboard/` draws pages from `query/` answers only**, in the read service's process, never from SQL of
+  its own. Its `guard` checks every request before a page is drawn: the Tailscale headers, the host and the login in
+  `[dashboard]`. Every bit of bank text goes through `html::esc`; the snapshot tests in `finance/src/tests/dashboard.rs`
+  keep a hostile description from ever coming out as markup (`UPDATE_SNAPSHOTS=1` rewrites them after a change).
 - **Refusals are sentences for the caller**: `crate::refuse` and `crate::Result` from `error.rs`. They say what happened
   and who can change it. Do not pass on raw errors from T3, Aboard or IMAP without saying what they mean.
 - **Settings come from `config.rs`** only. A new one goes there, in `example.env`, and on the page that uses it.
@@ -81,7 +95,7 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 
 The tests run the real code against fakes of what is outside: a fake AuthKit, T3, Aboard and mail app in Rust, and fake
 commands for the scripts. Put a test next to the fakes it needs: `tests/` for the server over HTTP, `t3/tests/` for T3,
-`mail/tests.rs` for mail, `projects/tests.rs` for approvals, and a `mod tests` at the end of a file for a small unit
+`mail/tests.rs` for mail, `projects/tests.rs` for approvals, `finance/src/tests/` for the sync against a fake Redbark and for the read service, `tests/finance.rs` for the tools against a fake service, and a `mod tests` at the end of a file for a small unit
 such as `limit.rs` or `mail/text.rs`.
 
 **Worth adding:**
