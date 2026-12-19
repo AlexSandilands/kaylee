@@ -63,30 +63,27 @@ pub struct DashboardSettings {
     /// The owner's Tailscale login, which Tailscale sends with each request from the owner's devices. Only that login
     /// sees the dashboard.
     pub login: Option<String>,
-    /// This host's own tailnet addresses (`tailscale ip`). Tailscale also listens on them for programs on this host,
-    /// and sends their requests with the owner's login, so a request from one of them is refused.
+    /// The tailnet addresses of the owner's devices that may open it, such as a phone and a laptop. Tailscale's login
+    /// is per device, not per person: anything on any device signed in as the owner comes with the owner's login,
+    /// this host included, where tailscaled serves the port to every user. So every other address is refused.
     #[serde(default)]
-    pub host_addresses: Vec<IpAddr>,
+    pub devices: Vec<IpAddr>,
 }
 
 /// Who may see the dashboard, once all of `[dashboard]` is set.
 pub struct Allowed<'a> {
     pub host: &'a str,
     pub login: &'a str,
-    pub host_addresses: &'a [IpAddr],
+    pub devices: &'a [IpAddr],
 }
 
 impl DashboardSettings {
     /// All three, or the dashboard is off.
     pub fn allowed(&self) -> Option<Allowed<'_>> {
-        if self.host_addresses.is_empty() {
+        if self.devices.is_empty() {
             return None;
         }
-        Some(Allowed {
-            host: self.host.as_deref()?,
-            login: self.login.as_deref()?,
-            host_addresses: &self.host_addresses,
-        })
+        Some(Allowed { host: self.host.as_deref()?, login: self.login.as_deref()?, devices: &self.devices })
     }
 }
 
@@ -212,13 +209,13 @@ impl Settings {
             return Err("owner_uid may not be 0: the read service never answers root".into());
         }
         let dashboard = &settings.dashboard;
-        let set = [dashboard.host.is_some(), dashboard.login.is_some(), !dashboard.host_addresses.is_empty()];
+        let set = [dashboard.host.is_some(), dashboard.login.is_some(), !dashboard.devices.is_empty()];
         if set.contains(&true) && set.contains(&false) {
-            return Err("[dashboard] needs host, login and host_addresses, or none of them".into());
+            return Err("[dashboard] needs host, login and devices, or none of them".into());
         }
-        if !dashboard.host_addresses.iter().all(|address| crate::dashboard::is_tailnet_address(*address)) {
+        if !dashboard.devices.iter().all(|address| crate::dashboard::is_tailnet_address(*address)) {
             return Err(
-                "[dashboard] host_addresses must be this host's tailnet addresses, as `tailscale ip` gives them".into(),
+                "[dashboard] devices must be tailnet addresses of your devices, as `tailscale ip` gives them".into()
             );
         }
         if dashboard.host.as_deref().is_some_and(|host| !is_tailnet_name(host)) {
@@ -316,22 +313,22 @@ role = "card"
             ),
             (
                 "[dashboard]\nhost = \"host.tail1.ts.net\"\nlogin = \"a@b\"\n\
-                 host_addresses = [\"127.0.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
-                "this host's tailnet addresses",
+                 devices = [\"127.0.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "tailnet addresses of your devices",
             ),
             (
                 "[dashboard]\nhost = \"example.com\"\nlogin = \"a@b\"\n\
-                 host_addresses = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                 devices = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
                 "on the tailnet",
             ),
             (
                 "[dashboard]\nhost = \"Host.tail1.ts.net\"\nlogin = \"a@b\"\n\
-                 host_addresses = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                 devices = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
                 "on the tailnet",
             ),
             (
                 "[dashboard]\nhost = \"host.tail1.ts.net\"\nlogin = \"a b\"\n\
-                 host_addresses = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                 devices = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
                 "a Tailscale login",
             ),
             ("[dashboard]\nport = 80\n", "unknown field"),

@@ -226,8 +226,8 @@ kaylee finance restore FILE         the steps to put a backup back
 the holdings run (once `finance.toml` has a brokerage) and the backup last ran and whether they worked, when the key expires, and whether the read service runs. It is a problem if one of them failed, if no
 sync ran for 12 hours or no backup or holdings run for 36, if a timer is off, or if the key has expired. For the
 dashboard, it is a problem if Tailscale Funnel serves it on any port, or Tailscale forwards raw TCP to its socket
-(either way, in the background or in a terminal), or `host_addresses` lacks an address `tailscale ip` gives. It reads
-only what systemd and Tailscale say, never the database.
+(in the background, in a terminal or as a Tailscale Service), or this host's own address is among its `devices`. It
+reads only what systemd and Tailscale say, and the settings, never the database.
 
 ## Backups
 
@@ -356,8 +356,8 @@ The read service also draws three pages, for the owner to look at in a browser o
 It asks the same fixed questions as the tools, in the same process, so it reads what they read and nothing else.
 "Hide amounts" blurs every amount, for showing the screen to someone; the browser remembers it.
 
-**Turn it on** with all three settings in `finance.toml`'s `[dashboard]` (`host`, `login`, and `host_addresses`, every
-address `tailscale ip` gives), then put it on the tailnet:
+**Turn it on** with all three settings in `finance.toml`'s `[dashboard]`: `host`, `login`, and `devices`, the tailnet
+addresses of the devices to open it on (`tailscale ip` on each, or the admin console). Then put it on the tailnet:
 
 ```sh
 sudo tailscale serve --bg --https=8790 unix:/run/kaylee-finance/dashboard.sock
@@ -374,7 +374,7 @@ hangs up on any caller but root, which is tailscaled. It has no port, and the re
 answers a request only when:
 
 - it came through `tailscale serve`, not Funnel (no `Tailscale-Funnel-Request`), from one tailnet address
-  (`X-Forwarded-For` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, and only one), but not one of `host_addresses`;
+  (`X-Forwarded-For` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, and only one) that is one of `devices`;
 - it was sent to `host`, with or without the port (`X-Forwarded-Host`: over a socket, Tailscale sends
   `Host: localhost`);
 - Tailscale says it is from `login` (`Tailscale-User-Login`). Tailscale sets this header itself for a person signed in
@@ -383,12 +383,14 @@ answers a request only when:
 Anyone else gets the same bare 403, which tells them nothing; the log says why it refused. Only GET and HEAD are answered: nothing in it
 changes anything, even in the database.
 
-**Why the socket, and why `host_addresses`.** The guard believes Tailscale's headers, and the host name and login are
-no secret. On a port, any user on the host could connect and send those headers itself, and read what the read service
-would refuse them; only root can open the socket. But tailscaled also listens on this host's own tailnet addresses, for
-programs on the host, and it sends their requests with the owner's login, as the host is the owner's device. So any
-user here could open `https://host.tailnet-name.ts.net:8790/` and pass as the owner. Their requests come from one of
-the host's own addresses, which is why those are refused. That leaves root, which can read the database anyway.
+**Why the socket, and why `devices`.** The guard believes Tailscale's headers, and the host name and login are no
+secret. On a port, any user on the host could connect and send those headers itself, and read what the read service
+would refuse them; only root can open the socket. But Tailscale's login belongs to a device, not a person: it is sent
+for anything on any untagged device signed in as the owner, such as another user, a container or a VM on it, or a
+network it routes. That includes this host, where tailscaled serves the port to every program from the host's own
+address. So the login alone is not enough, and only the devices listed are let in; never list this host, so the
+dashboard cannot be opened from it at all. What is left is anything running on a listed device, and root here, which
+can read the database anyway. A device that is gone, or a changed address, only shuts the dashboard.
 
 **The pages** are drawn on the host, with no fonts, images or scripts from anywhere else. One small script of its own
 does the tooltips and "Hide amounts"; it fetches nothing. Every answer has a strict Content Security Policy

@@ -152,7 +152,7 @@ for _ in $(seq 50); do [ -S "$web" ] && break; sleep 0.1; done
 [ "$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$web" http://localhost/)" = 403 ] ||
     fail "the dashboard answered without [dashboard]"
 sed -i -e 's/^#host = .*/host = "box.tail-test.ts.net"/' -e 's/^#login = .*/login = "owner@example.com"/' \
-    -e 's/^#host_addresses = .*/host_addresses = ["100.70.0.1"]/' /etc/kaylee/finance.toml
+    -e 's/^#devices = .*/devices = ["100.101.102.103"]/' /etc/kaylee/finance.toml
 dashboard() { curl -s -w '\n%{http_code}' -H 'X-Forwarded-Host: box.tail-test.ts.net:8790' \
     -H "X-Forwarded-For: ${from:-100.101.102.103}" "$@" --unix-socket "$web" http://localhost/; }
 # tester and nobody cannot open the socket; kaylee-finance can, and is hung up on, as only root may ask.
@@ -162,7 +162,7 @@ for user in tester nobody kaylee-finance; do
 done
 [[ "$(dashboard -H 'Tailscale-User-Login: someone@example.com')" == *403 ]] || fail "the dashboard let in another login"
 [[ "$(from=100.70.0.1 dashboard -H 'Tailscale-User-Login: owner@example.com')" == *403 ]] ||
-    fail "the dashboard let in a program on this host, through its own tailnet address"
+    fail "the dashboard let in a device that is not in its settings"
 [[ "$(dashboard -H 'Tailscale-User-Login: owner@example.com')" == *"No data"*503 ]] ||
     fail "the dashboard did not answer the owner: $(dashboard -H 'Tailscale-User-Login: owner@example.com')"
 kill "$serve"

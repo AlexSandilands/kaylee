@@ -246,17 +246,24 @@ funnel_status() {
     found="$(tailscale serve status --json 2>/dev/null | /usr/bin/python3 -Ic '
 import json, sys
 served = json.load(sys.stdin)
-socket = sys.argv[1]
+import os.path
+def ours(target):
+    # unix:PATH, which tailscaled opens from /, so a path written another way is the same socket.
+    path = str(target or "").removeprefix("unix:")
+    return str(target or "").startswith("unix:") and os.path.normpath(os.path.join("/", path)) == sys.argv[1]
 configs = [("bg", served)] + [("fg", one) for one in (served.get("Foreground") or {}).values()]
 for how, config in configs:
     funnel = config.get("AllowFunnel") or {}
     for name, web in (config.get("Web") or {}).items():
         for path, handler in (web.get("Handlers") or {}).items():
-            if socket in str(handler.get("Proxy", "")) and funnel.get(name):
+            if ours(handler.get("Proxy")) and funnel.get(name):
                 print(how, "funnel", name.rpartition(":")[2], path)
-    for port, handler in (config.get("TCP") or {}).items():
-        if socket in str(handler.get("TCPForward", "")):
-            print(how, "tcp", port, "-")' "$FINANCE_DASHBOARD" 2>/dev/null || true)"
+    # A Tailscale Service forwards raw TCP the same way.
+    tcps = [config.get("TCP") or {}] + [svc.get("TCP") or {} for svc in (config.get("Services") or {}).values()]
+    for tcp in tcps:
+        for port, handler in tcp.items():
+            if ours(handler.get("TCPForward")):
+                print(how, "tcp", port, "-")' "$FINANCE_DASHBOARD" 2>/dev/null || true)"
     while read -r how kind port path; do
         [[ -n "$how" ]] || continue
         if [[ "$kind" == funnel ]]; then
@@ -274,15 +281,20 @@ take_off() {
 }
 
 # Tailscale serves the dashboard's port on this host's own tailnet addresses too, to any program here, with the
-# owner's login. The dashboard refuses those addresses, so they must be the ones in its settings.
-host_addresses_status() {
+# owner's login. So this host must not be among the devices the dashboard lets in.
+devices_status() {
     command -v tailscale >/dev/null || return 0
-    grep -Eq '^[[:space:]]*login[[:space:]]*=' "$FINANCE_SETTINGS" 2>/dev/null || return 0
     local address
-    for address in $(tailscale ip 2>/dev/null); do
-        if ! grep -Eq "^[[:space:]]*host_addresses[[:space:]]*=.*\"$address\"" "$FINANCE_SETTINGS"; then
-            problems+=("this host's tailnet address $address is not in host_addresses in $FINANCE_SETTINGS, so any user here could open the dashboard through it. Add every address \`tailscale ip\` gives, with sudoedit")
-        fi
+    # shellcheck disable=SC2046 # one argument for each address
+    for address in $(/usr/bin/python3 -Ic '
+import ipaddress, sys, tomllib
+with open(sys.argv[1], "rb") as settings:
+    devices = (tomllib.load(settings).get("dashboard") or {}).get("devices") or []
+plain = lambda text: (lambda a: getattr(a, "ipv4_mapped", None) or a)(ipaddress.ip_address(text))
+listed = {plain(device) for device in devices}
+print(" ".join(address for address in sys.argv[2:] if plain(address) in listed))' "$FINANCE_SETTINGS" $(tailscale ip 2>/dev/null) \
+        2>/dev/null); do
+        problems+=("this host's own tailnet address $address is among the dashboard's devices in $FINANCE_SETTINGS, so any user here could open it. Take it out with sudoedit")
     done
 }
 
@@ -314,7 +326,7 @@ finance_status() {
     fi
     key_expiry_status
     funnel_status
-    host_addresses_status
+    devices_status
     echo "   log:      journalctl -u 'kaylee-finance-*'"
     echo
 }

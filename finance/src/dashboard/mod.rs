@@ -5,8 +5,9 @@
 //! fixed questions as Kaylee's tools, over a database opened read only. Every request must come through Tailscale
 //! from the owner's login on the tailnet, never through Funnel, and every page is sent with a strict
 //! Content-Security-Policy and `no-store`. Tailscale's headers are believed because nothing but tailscaled, as root,
-//! can connect: on a port, any user on the host could have sent them. tailscaled also serves the port on this host's
-//! own tailnet addresses, to any program here, with the owner's login, so requests from those are refused.
+//! can connect: on a port, any user on the host could have sent them. And since Tailscale's login belongs to a device,
+//! not a person, only the owner's devices named in the settings are let in: not this host, where tailscaled serves
+//! the port to any program from the host's own address, nor any other device signed in as the owner.
 
 mod charts;
 mod html;
@@ -145,10 +146,10 @@ fn refusal(headers: &HeaderMap, settings: &Settings) -> Option<&'static str> {
     if !is_tailnet_address(from) {
         return Some("not from the tailnet");
     }
-    // Tailscale serves the port on this host's own addresses too, for its programs, under the owner's login: any
-    // user here could ask that way.
-    if allowed.host_addresses.iter().any(|own| own.to_canonical() == from.to_canonical()) {
-        return Some("from this host");
+    // The login alone is not enough: every device signed in as the owner sends it, for anything running there, and
+    // tailscaled serves the port to every user on this host too, from its own address.
+    if !allowed.devices.iter().any(|device| device.to_canonical() == from.to_canonical()) {
+        return Some("not one of the owner's devices");
     }
     // Over a socket Tailscale sends `Host: localhost`, and the name the browser asked for here.
     let asked = one("x-forwarded-host").map(str::to_ascii_lowercase);

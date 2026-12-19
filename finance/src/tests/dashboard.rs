@@ -20,15 +20,19 @@ use crate::{
 
 const HOST: &str = "host.tail-test.ts.net";
 const LOGIN: &str = "owner@example.com";
-const OWN: &str = "host_addresses = [\"100.70.0.1\", \"fd7a:115c:a1e0::99\"]";
+/// The owner's phone, in both of its spellings.
+const DEVICES: &str = "devices = [\"100.101.102.103\", \"fd7a:115c:a1e0::1\"]";
 
 fn settings_text(dashboard: bool) -> String {
     let cards = fixtures::SETTINGS.replace(
         "role = \"card\"",
         "role = \"card\"\ndue_day = 20\nstatement_day = 25\npays_from = \"Joint Streamline\"",
     );
-    let dashboard =
-        if dashboard { format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n{OWN}\n") } else { String::new() };
+    let dashboard = if dashboard {
+        format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n{DEVICES}\n")
+    } else {
+        String::new()
+    };
     format!("[serve]\nowner_uid = 1000\n{dashboard}{cards}{}", fixtures::BROKERAGE_SETTING)
 }
 
@@ -177,10 +181,11 @@ async fn only_the_owner_through_tailscale_sees_a_page() {
         ("from the internet", with(&[("x-forwarded-for", Some("160.79.104.10"))])),
         ("from this machine", with(&[("x-forwarded-for", Some("127.0.0.1"))])),
         ("from no address", with(&[("x-forwarded-for", None)])),
-        // Tailscale serves the port on the host's own addresses too, to any program on it, with the owner's login.
-        ("from this host", with(&[("x-forwarded-for", Some("100.70.0.1"))])),
-        ("from this host in IPv6", with(&[("x-forwarded-for", Some("fd7a:115c:a1e0::99"))])),
-        ("from this host, spelt as IPv6", with(&[("x-forwarded-for", Some("::ffff:100.70.0.1"))])),
+        // Tailscale sends the owner's login for anything on any of the owner's devices, and for any program on this
+        // host, from its own address: only the devices in the settings are let in.
+        ("from another of the owner's devices", with(&[("x-forwarded-for", Some("100.70.0.1"))])),
+        ("from another device in IPv6", with(&[("x-forwarded-for", Some("fd7a:115c:a1e0::99"))])),
+        ("from another device, spelt as IPv6", with(&[("x-forwarded-for", Some("::ffff:100.70.0.1"))])),
         ("from two addresses", {
             let mut headers = owner();
             headers.push(("x-forwarded-for", "100.64.0.9".into()));
@@ -203,6 +208,8 @@ async fn only_the_owner_through_tailscale_sees_a_page() {
     // Tailscale's address in IPv6, and the host without the port, are the owner too.
     let other_spelling = with(&[("x-forwarded-for", Some("fd7a:115c:a1e0::1")), ("x-forwarded-host", Some(HOST))]);
     assert_eq!(site.get("/health", &other_spelling).await.0, StatusCode::OK);
+    let mapped = with(&[("x-forwarded-for", Some("::ffff:100.101.102.103"))]);
+    assert_eq!(site.get("/health", &mapped).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

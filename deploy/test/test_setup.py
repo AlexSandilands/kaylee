@@ -781,17 +781,24 @@ class FinanceSetup(ScriptTest):
         self.assertIn("Stop the `tailscale serve` or `funnel` running in a terminal", output)
         self.set("serve", '{}')
 
-        # Once the dashboard is set, every address of this host must be among those it refuses.
+        # A Tailscale Service, and the socket's path written another way, are found too.
+        self.set("serve", '{"Services": {"svc:money": {"TCP": {"443": '
+                 '{"TCPForward": "unix:run/kaylee-finance/./dashboard.sock"}}}}}')
+        self.assertIn("forwards raw TCP on port 443", self.run_script("status finance", works=False))
+        self.set("serve", '{}')
+
+        # This host's own addresses must not be among the dashboard's devices: tailscaled serves the port to every
+        # user here from them.
         self.set("ip", "100.70.0.1\nfd7a:115c:a1e0::99")
         original = settings.read_text()
-        settings.write_text(original + '\n[dashboard]\nhost = "box.example.ts.net"\nlogin = "me@example.com"\n'
-                            'host_addresses = ["100.70.0.1"]\n')
+        dashboard = original.replace("[dashboard]", '[dashboard]\nlogin = "me@example.com"\ndevices = [\n  '
+                                     '"100.101.102.103",\n  "::ffff:100.70.0.1",\n]', 1)
+        settings.write_text(dashboard)
         output = self.run_script("status finance", works=False)
-        self.assertIn("address fd7a:115c:a1e0::99 is not in host_addresses", output)
-        self.assertNotIn("address 100.70.0.1 is", output)
-        settings.write_text(original.replace("[dashboard]", '[dashboard]\nhost_addresses = ["100.70.0.1", '
-                                             '"fd7a:115c:a1e0::99"]\nlogin = "me@example.com"'))
-        self.assertNotIn("host_addresses", self.run_script("status finance"))
+        self.assertIn("own tailnet address 100.70.0.1 is among the dashboard's devices", output)
+        self.assertNotIn("fd7a:115c:a1e0::99 is among", output)
+        settings.write_text(dashboard.replace('"::ffff:100.70.0.1",', ""))
+        self.assertNotIn("among the dashboard's devices", self.run_script("status finance"))
         settings.write_text(original)
 
         (self.fake / "system-active-kaylee-finance-serve.service").unlink()
