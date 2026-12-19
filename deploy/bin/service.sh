@@ -218,11 +218,21 @@ key_expiry_status() {
         return
     fi
     today="$(date -d "$(date +%F)" +%s)"
-    left=$(((expiry - today + 43200) / 86400))
-    echo "   key:      expires $day, in $left days"
+    # Both are midnights, so the gap is whole days give or take a daylight saving hour. Round to the nearest day,
+    # on both sides of zero: bash's division cuts toward zero, which would call yesterday "in 0 days".
+    local gap=$((expiry - today))
+    if ((gap < 0)); then
+        left=$((-((-gap + 43200) / 86400)))
+    else
+        left=$(((gap + 43200) / 86400))
+    fi
     if ((left < 0)); then
+        echo "   key:      expired $day, ${left#-} days ago"
         problems+=("the Redbark key expired on $day. Make a new one; \`kaylee setup finance\` shows how to install it")
-    elif ((left <= 30)); then
+        return
+    fi
+    echo "   key:      expires $day, in $left days"
+    if ((left <= 30)); then
         notes+=("the Redbark key expires on $day. Rotate it in Redbark, then install the new one as \`kaylee setup finance\` shows")
     fi
 }

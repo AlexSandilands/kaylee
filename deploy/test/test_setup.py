@@ -747,7 +747,13 @@ class FinanceSetup(ScriptTest):
         output = self.run_script("status finance", works=False)
         self.assertIn("2027-02-30, which is not a real date", output)
         self.assertIn("tools:    the read service is running", output)
-        settings.write_text(settings.read_text().replace("2027-02-30", soon))
+        # A key that ended yesterday has expired, a day ago, as the read service says.
+        yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+        settings.write_text(settings.read_text().replace("2027-02-30", yesterday))
+        output = self.run_script("status finance", works=False)
+        self.assertIn(f"key:      expired {yesterday}, 1 days ago", output)
+        self.assertIn(f"the Redbark key expired on {yesterday}", output)
+        settings.write_text(settings.read_text().replace(yesterday, soon))
 
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:8790": true}}')
         self.assertIn("puts port 8790, the bank dashboard, on the internet", self.run_script("status finance", works=False))
