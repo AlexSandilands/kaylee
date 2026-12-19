@@ -42,7 +42,7 @@ pub struct RedbarkSettings {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupSettings {
-    /// The age public keys (`age1…`) the nightly backups are encrypted to. The private keys never come near the host.
+    /// The age public keys (`age1…` or `age1pq1…`) the nightly backups are encrypted to. The private keys never come near the host.
     #[serde(default)]
     pub recipients: Vec<String>,
 }
@@ -86,11 +86,17 @@ pub fn is_tailnet_name(host: &str) -> bool {
         })
 }
 
-/// An age X25519 public key: `age1` and 58 characters of bech32. Plugin keys are refused, as their plugins would have
-/// to run in the backup unit.
+/// An age public key of one of the two kinds age makes itself: a classic X25519 one, `age1` and 58 characters of
+/// bech32, or a post-quantum ML-KEM-768 + X25519 one, `age1pq1` and 1952, which `age-keygen` makes by default since
+/// age 1.3. Plugin keys are refused, as their plugins would have to run in the backup unit.
 pub fn is_age_recipient(text: &str) -> bool {
     const BECH32: &str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-    text.len() == 62 && text.starts_with("age1") && text[4..].chars().all(|c| BECH32.contains(c))
+    let bech32 = |rest: &str| rest.chars().all(|c| BECH32.contains(c));
+    match text.len() {
+        62 => text.starts_with("age1") && bech32(&text[4..]),
+        1959 => text.starts_with("age1pq1") && bech32(&text[7..]),
+        _ => false,
+    }
 }
 
 impl RedbarkSettings {
@@ -158,7 +164,10 @@ impl Settings {
             return Err("key_expires_on is not a date like \"2027-12-19\"".into());
         }
         if let Some(number) = settings.backup.recipients.iter().position(|key| !is_age_recipient(key)) {
-            return Err(format!("recipient number {} is not an age public key (age1…, 62 characters)", number + 1));
+            return Err(format!(
+                "recipient number {} is not an age public key (age1… of 62 characters, or age1pq1… of 1959)",
+                number + 1
+            ));
         }
         if settings.accounts.is_empty() {
             return Err("it names no [[account]], so there is nothing to sync".into());
@@ -323,6 +332,18 @@ role = "card"
         let settings = Settings::parse(&format!("[backup]\nrecipients = [\"{key}\"]\n{EXAMPLE}")).unwrap();
         assert_eq!(settings.backup.recipients, std::slice::from_ref(&key));
         for wrong in [&key[..61], &format!("{key}q"), &key.replace("age1q", "age1b"), &key.to_uppercase()] {
+            assert!(!is_age_recipient(wrong), "{wrong}");
+        }
+
+        let post_quantum = format!("age1pq1{}", "q".repeat(1952));
+        assert!(is_age_recipient(&post_quantum));
+        let both =
+            Settings::parse(&format!("[backup]\nrecipients = [\"{key}\", \"{post_quantum}\"]\n{EXAMPLE}")).unwrap();
+        assert_eq!(both.backup.recipients, [key.clone(), post_quantum.clone()]);
+        let plugin = format!("age1pqx1{}", "q".repeat(1951));
+        for wrong in
+            [&post_quantum[..1958], &format!("{post_quantum}q"), &plugin, &post_quantum.replace("1pq1q", "1pq1b")]
+        {
             assert!(!is_age_recipient(wrong), "{wrong}");
         }
     }

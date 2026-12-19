@@ -49,8 +49,8 @@ The database in use now is moved aside, never deleted, and nothing is replaced u
 
     sudo /usr/bin/systemctl stop ${units[*]} 'kaylee-finance-*.service'
 
-2. Decrypt the backup and restore it. It asks for your age identity, the AGE-SECRET-KEY-1… line from your
-   password manager, without showing it. The plain copy goes straight into the restore, never into a file
+2. Decrypt the backup and restore it. It asks for your age identity, the AGE-SECRET-KEY-PQ-1… (or, for a
+   classic key, AGE-SECRET-KEY-1…) line from your password manager, without showing it. The plain copy goes straight into the restore, never into a file
    outside its folder. The restore checks it (integrity, foreign keys, version) and then puts it in place:
 
     sudo -v && bash -c 'sudo cat "\$1" | age -d -i <(systemd-ask-password -n "age identity:") | sudo -u kaylee-finance $restore' - $file
