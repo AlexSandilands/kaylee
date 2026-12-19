@@ -1,0 +1,188 @@
+//! Kaylee Finance: reads the owner's bank accounts from Redbark into a local SQLite database, read only.
+//!
+//! It never moves money: Redbark has no endpoint for that, the key may only hold read scopes (checked on every run),
+//! and the client can only send GET to a short list of paths (`src/redbark/client.rs`). It runs as its own system
+//! user, and only its sync unit has the Redbark key. `docs/finance.md` in the repo explains the design.
+
+mod db;
+mod error;
+mod log;
+mod redbark;
+mod secret;
+mod settings;
+mod sync;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fs::File,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+
+use crate::{
+    error::{Failure, Kind, Result},
+    log::Log,
+    redbark::{Client, Endpoint, Me},
+    secret::Secret,
+    settings::Settings,
+    sync::{RunKind, Sync},
+};
+
+const USAGE: &str = "\
+usage: kaylee-finance check        one request to Redbark: the key works, and holds read scopes only
+       kaylee-finance sync         read recent transactions and balances of the accounts in finance.toml
+       kaylee-finance sync --reread
+                                   read the last 90 days again, and mark what Redbark dropped
+       kaylee-finance sync --backfill
+                                   read older months, back to as far as Redbark goes
+       kaylee-finance sync [...] --dry-run
+                                   the same, on a copy in memory: the database is not changed
+       kaylee-finance version";
+
+/// Where the database is when systemd does not say (`StateDirectory=kaylee-finance`).
+const STATE: &str = "/var/lib/kaylee-finance";
+
+/// The release this was built from, or "dev". `packaging/PKGBUILD` sets it.
+pub const VERSION: &str = match option_env!("KAYLEE_VERSION") {
+    Some(version) => version,
+    None => "dev",
+};
+
+fn main() -> ExitCode {
+    // /proc/self belongs to the effective user.
+    if std::fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0) {
+        eprintln!("kaylee-finance: never runs as root");
+        return ExitCode::FAILURE;
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match words[..] {
+        ["version"] => {
+            println!("{VERSION}");
+            Ok(())
+        }
+        ["check"] => check(),
+        ["sync", ref flags @ ..] => match sync_kind(flags) {
+            Some((kind, dry)) => sync(kind, dry),
+            None => return usage(),
+        },
+        _ => return usage(),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("kaylee-finance: {failure}");
+            ExitCode::from(failure.exit_code())
+        }
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn sync_kind(flags: &[&str]) -> Option<(RunKind, bool)> {
+    let dry = flags.contains(&"--dry-run");
+    let rest: Vec<&str> = flags.iter().copied().filter(|flag| *flag != "--dry-run").collect();
+    let kind = match rest[..] {
+        [] => RunKind::Regular,
+        ["--reread"] => RunKind::Reread,
+        ["--backfill"] => RunKind::Backfill,
+        _ => return None,
+    };
+    Some((kind, dry))
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("the async runtime starts")
+}
+
+/// The key, from the folder systemd decrypted it into for this unit only.
+fn key() -> Result<Secret> {
+    let folder = std::env::var_os("CREDENTIALS_DIRECTORY").ok_or_else(|| {
+        Failure::setup(
+            "no Redbark key here: it is given only to the kaylee-finance-sync service (LoadCredentialEncrypted)",
+        )
+    })?;
+    Secret::from_credentials(Path::new(&folder))
+}
+
+fn state() -> PathBuf {
+    std::env::var_os("STATE_DIRECTORY")
+        .map(PathBuf::from)
+        // systemd may list several, separated by colons; the first is ours.
+        .and_then(|dirs| dirs.to_str().and_then(|dirs| dirs.split(':').next()).map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(STATE))
+}
+
+/// `check`: one `GET /v2/me`. Says the plan, the scopes and the time zone, and warns about the key's expiry.
+fn check() -> Result<()> {
+    let settings = Settings::load(Path::new(settings::PATH), 0)?;
+    let key = key()?;
+    let log = Log::to_stderr();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10 * 60);
+    let me = runtime().block_on(async {
+        let mut client = Client::new(&key, deadline, log.clone())?;
+        Me::read(&client.get(Endpoint::Me).await?)
+    })?;
+    println!("Redbark answered. Plan: {}", me.plan.as_deref().unwrap_or("not given"));
+    println!("Scopes of the key: {}", me.scopes.join(", "));
+    println!("Time zone: {}", me.timezone.as_deref().unwrap_or("not given"));
+    if me.api_version.as_deref().is_some_and(|version| version != redbark::client::VERSION) {
+        println!("Redbark's current version is newer than the {} this release asks for", redbark::client::VERSION);
+    }
+    let zone = jiff::tz::TimeZone::get(sync::HOME_ZONE).unwrap_or(jiff::tz::TimeZone::UTC);
+    let today = jiff::Timestamp::now().to_zoned_datetime(zone).date();
+    if let Some(warning) = sync::key_warning(&settings, today) {
+        println!("Warning: {warning}");
+    }
+    me.check_scopes()?;
+    println!("The key is fine: it can read, and do nothing else.");
+    Ok(())
+}
+
+/// `sync`: one run, under a lock so that two never overlap.
+fn sync(kind: RunKind, dry: bool) -> Result<()> {
+    let settings = Settings::load(Path::new(settings::PATH), 0)?;
+    let key = key()?;
+    let state = state();
+    let path = state.join("finance.db");
+    let _lock = if dry { None } else { Some(lock(&state)?) };
+    let conn = if dry { db::copy_in_memory(&path)? } else { db::open(&path)? };
+    // A regular run must end before the next timer, two hours on. The backfill can take its time.
+    let budget = if kind == RunKind::Backfill { 6 * 3600 } else { 100 * 60 };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(budget);
+    let log = Log::to_stderr();
+    let report = runtime().block_on(async {
+        let mut client = Client::new(&key, deadline, log.clone())?;
+        let mut run = Sync { conn: &conn, client: &mut client, settings: &settings, now: jiff::Timestamp::now(), log };
+        run.run(kind).await
+    })?;
+    if dry {
+        println!("Dry run: nothing was written. It would have saved {:?}", report.counts);
+    }
+    if report.outcome == "partial" {
+        return Err(Failure::new(
+            Kind::Redbark,
+            "partial",
+            "some accounts are unavailable in Redbark and were skipped",
+        ));
+    }
+    Ok(())
+}
+
+/// `sync.lock` in the state folder, held until the run ends.
+fn lock(state: &Path) -> Result<File> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("sync.lock"))
+        .map_err(|_| Failure::setup(format!("{} cannot be written", state.display())))?;
+    file.try_lock().map_err(|_| Failure::new(Kind::Busy, "busy", "another sync is running"))?;
+    Ok(file)
+}

@@ -28,11 +28,16 @@ in Rust that starts T3 threads and Aboard tasks and reads and files mail. Docs f
   of `kaylee claude-mail` only reads.
 - **Never** make the real signing key, touch GitHub's `release` environment, publish a release, or run `install-arch.sh`
   outside a throwaway container. Those are the owner's ([releases](docs/releases.md)).
-- **Keep secrets and `*.local.env` files out of commits.** They are git-ignored.
+- **Keep secrets and `*.local.env` files out of commits.** They are git-ignored. CI fails on anything that looks like a
+  Redbark key; tests make theirs at run time.
+- **Finance is read only by design** ([finance](docs/finance.md)). Nothing may move money or change anything at the bank:
+  the Redbark client sends GET only, to the paths in its list, and a key with more than read scopes is refused. Only
+  the sync ever holds the Redbark key, and nothing logs an amount, a description, an account name or the key.
 
 ## Layout
 
 - `mcp/kaylee/`: the MCP server (`src/`), the root script `kaylee`, and `example.env` with every setting.
+- `finance/`: `kaylee-finance`, which reads bank data from Redbark into a local database. Its own crate.
 - `deploy/bin/`: the scripts behind `kaylee setup`, `status`, `restart`, `remove` and Remote Control; `deploy/systemd/`
   and `deploy/share/` the units and the files setup copies; `deploy/test/` their tests.
 - `packaging/`: the Arch package and `install-arch.sh`. `.github/`: CI, releases, rulesets.
@@ -43,6 +48,7 @@ Where new code goes, and the module boundaries: [docs/architecture.md](docs/arch
 
 ```sh
 (cd mcp/kaylee && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+(cd finance && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 python3 deploy/test/test_setup.py
 shellcheck -x -P SCRIPTDIR deploy/*.sh deploy/bin/*.sh packaging/*.sh .github/scripts/*.sh
 ```
@@ -74,6 +80,7 @@ Read the page for the area before changing it, and update it in the same pull re
 | T3 threads, the T3 sign-in | [docs/t3.md](docs/t3.md) |
 | Other machines | [docs/other-machines.md](docs/other-machines.md) |
 | Mail | [docs/mail.md](docs/mail.md) |
+| Kaylee Finance (`finance/`), Redbark, the bank data | [docs/finance.md](docs/finance.md) |
 | `kaylee setup mcp` or `mail`, a setting | [docs/setup.md](docs/setup.md) and `mcp/kaylee/example.env` |
 | Install, update, remove, where files are | [docs/install.md](docs/install.md) |
 | Remote Control | [docs/remote-control.md](docs/remote-control.md) |

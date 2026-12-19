@@ -40,6 +40,43 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  # Kaylee Finance, its own crate: the same checks as the server.
+  finance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        working-directory: finance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            finance/target
+          key: finance-${{ runner.os }}-${{ hashFiles('finance/rust-toolchain.toml', 'finance/Cargo.toml', 'finance/Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # A Redbark key in the repo, live or test, fails the build. The tests make theirs at run time.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: No Redbark keys
+        run: |
+          if git grep -nIE 'rbk_(live|test)_'; then
+            echo "::error::A Redbark key is in the repo. Revoke it in Redbark, then take it out."
+            exit 1
+          fi
+
   scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -67,7 +104,7 @@ jobs:
   # It has to run also after a job failed: GitHub counts a skipped required check as passed.
   check:
     if: always()
-    needs: [server, scripts, package]
+    needs: [server, finance, secrets, scripts, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -39,6 +39,7 @@ cat >/tmp/expected <<'EOF'
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/README.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/architecture.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/development.md
+-rw-r--r-- root/root usr/share/doc/kaylee/docs/finance.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/install.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/mail.md
 -rw-r--r-- root/root usr/share/doc/kaylee/docs/mcp.md
