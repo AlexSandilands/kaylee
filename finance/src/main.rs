@@ -53,7 +53,7 @@ usage: kaylee-finance check        one request to Redbark: the key works, and ho
        kaylee-finance restore      put back a plain database read from stdin, once it checks out:
                                    age -d -i IDENTITY FILE | kaylee-finance restore
        kaylee-finance serve        answer the owner's questions over /run/kaylee-finance/query.sock, and show
-                                   the dashboard on 127.0.0.1:8790, read only
+                                   the dashboard for Tailscale, read only
        kaylee-finance settings     check /etc/kaylee/finance.toml, and say what it asks for (no names)
        kaylee-finance version";
 
@@ -266,10 +266,10 @@ fn serve() -> Result<()> {
     runtime().block_on(async {
         let listener = serve::bind(&folder.join(SOCKET))?;
         eprintln!("answering on {}", folder.join(SOCKET).display());
-        // The tools matter more than the dashboard: without its port, the socket still answers.
-        match dashboard::bind().await {
+        // The tools matter more than the dashboard: without its socket, theirs still answers.
+        match dashboard::bind(&folder.join(dashboard::SOCKET), dashboard::TAILSCALE_UID) {
             Ok(web) => {
-                eprintln!("the dashboard is on 127.0.0.1:{}", dashboard::PORT);
+                eprintln!("the dashboard is on {}, for Tailscale alone", folder.join(dashboard::SOCKET).display());
                 tokio::spawn(dashboard::run(service.clone(), web));
             }
             Err(failure) => eprintln!("the dashboard is off: {failure}"),

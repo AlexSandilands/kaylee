@@ -27,6 +27,11 @@ async fn the_key_never_reaches_the_log_the_database_an_error_or_a_panic() {
     // And the brokerage's endpoints, which only the holdings run asks.
     world.settings = Settings::parse(&format!("{}{}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING)).unwrap();
     world.sync_at(RunKind::Holdings, "2026-12-19T03:00:00Z").await.unwrap();
+    // The bare key is made of the same characters as a request id, so it must be refused as one.
+    world.fake.fault("/v2/accounts", Fault::EchoKeyAsRequestId(500));
+    let failure = world.sync_at(RunKind::Regular, "2026-12-19T02:30:00Z").await.unwrap_err();
+    said.push(failure.to_string());
+    said.push(format!("{failure:?}"));
     for path in ["/v2/holdings", "/v2/trades"] {
         world.fake.fault(path, Fault::EchoKey(500));
         let failure = world.sync_at(RunKind::Holdings, "2026-12-19T04:00:00Z").await.unwrap_err();

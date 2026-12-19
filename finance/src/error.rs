@@ -103,12 +103,20 @@ impl From<rusqlite::Error> for Failure {
 }
 
 fn is_code(text: &str) -> bool {
-    (1..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    (1..=64).contains(&text.len())
+        && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        && !looks_like_a_key(text)
 }
 
 fn is_request_id(text: &str) -> bool {
     (1..=64).contains(&text.len())
         && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        && !looks_like_a_key(text)
+}
+
+/// A key is made of the same characters as a request id, so a server that echoed it back could pass it off as one.
+fn looks_like_a_key(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("rbk_")
 }
 
 #[cfg(test)]

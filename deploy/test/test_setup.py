@@ -756,7 +756,17 @@ class FinanceSetup(ScriptTest):
         settings.write_text(settings.read_text().replace(yesterday, soon))
 
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:8790": true}}')
-        self.assertIn("puts port 8790, the bank dashboard, on the internet", self.run_script("status finance", works=False))
+        self.assertIn("the bank dashboard on the internet, on port 8790", self.run_script("status finance", works=False))
+        # Funnel on another port, sending a path there to the dashboard, is caught too.
+        dashboard = '{"Proxy": "unix:/run/kaylee-finance/dashboard.sock"}'
+        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}, "Web": {"box.example.ts.net:443": '
+                 '{"Handlers": {"/mcp": {"Proxy": "http://127.0.0.1:8765"}, "/money": ' + dashboard + '}}}}')
+        output = self.run_script("status finance", works=False)
+        self.assertIn("on port 443. Take it off: sudo /usr/bin/tailscale funnel --https=443 --set-path=/money off", output)
+        # The dashboard served to the tailnet alone, beside Funnel on 443, is as it should be.
+        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}, "Web": {"box.example.ts.net:8790": '
+                 '{"Handlers": {"/": ' + dashboard + '}}}}')
+        self.assertNotIn("on the internet", self.run_script("status finance"))
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}}')
         self.run_script("status finance")
 
