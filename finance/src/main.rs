@@ -32,7 +32,7 @@ use crate::{
     log::Log,
     redbark::{Client, Endpoint, Me},
     secret::Secret,
-    settings::Settings,
+    settings::{Role, Settings},
     sync::{RunKind, Sync},
 };
 
@@ -43,9 +43,11 @@ usage: kaylee-finance check        one request to Redbark: the key works, and ho
                                    read the last 90 days again, and mark what Redbark dropped
        kaylee-finance sync --backfill
                                    read older months, back to as far as Redbark goes
+       kaylee-finance sync --holdings
+                                   read the holdings and trades of the brokerage accounts (Redbark Professional)
        kaylee-finance sync [...] --dry-run
                                    the same, on a copy in memory: the database is not changed
-       kaylee-finance run regular|reread|backfill|check
+       kaylee-finance run regular|reread|backfill|holdings|check
                                    what the unit kaylee-finance-sync@INSTANCE runs: sync, sync --reread, ...
        kaylee-finance backup       an encrypted copy of the database, to the age keys in finance.toml
        kaylee-finance restore      put back a plain database read from stdin, once it checks out:
@@ -86,6 +88,7 @@ fn main() -> ExitCode {
             "regular" => sync(RunKind::Regular, false),
             "reread" => sync(RunKind::Reread, false),
             "backfill" => sync(RunKind::Backfill, false),
+            "holdings" => sync(RunKind::Holdings, false),
             "check" => check(),
             _ => return usage(),
         },
@@ -120,6 +123,7 @@ fn sync_kind(flags: &[&str]) -> Option<(RunKind, bool)> {
         [] => RunKind::Regular,
         ["--reread"] => RunKind::Reread,
         ["--backfill"] => RunKind::Backfill,
+        ["--holdings"] => RunKind::Holdings,
         _ => return None,
     };
     Some((kind, dry))
@@ -176,6 +180,11 @@ fn check() -> Result<()> {
 /// `sync`: one run, under a lock so that two never overlap.
 fn sync(kind: RunKind, dry: bool) -> Result<()> {
     let settings = Settings::load(Path::new(settings::PATH), 0)?;
+    // The holdings timer runs every day; without a brokerage account it has nothing to ask Redbark.
+    if kind == RunKind::Holdings && !settings.accounts.iter().any(|account| account.role == Role::Brokerage) {
+        println!("No [[account]] in finance.toml has role = \"brokerage\", so there are no holdings to read.");
+        return Ok(());
+    }
     let key = key()?;
     let state = state();
     let path = state.join("finance.db");

@@ -28,7 +28,7 @@ fn settings_text(dashboard: bool) -> String {
     );
     let dashboard =
         if dashboard { format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n") } else { String::new() };
-    format!("[serve]\nowner_uid = 1000\n{dashboard}{cards}")
+    format!("[serve]\nowner_uid = 1000\n{dashboard}{cards}{}", fixtures::BROKERAGE_SETTING)
 }
 
 struct Site {
@@ -39,9 +39,27 @@ struct Site {
 }
 
 async fn filled() -> World {
-    let world = World::new().await;
+    let mut world = World::new().await;
+    world.settings = Settings::parse(&format!("{}{}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING)).unwrap();
     world.sync(RunKind::Regular).await.unwrap();
     world.sync(RunKind::Backfill).await.unwrap();
+    world.sync(RunKind::Holdings).await.unwrap();
+    // The holdings of the 89 days before, worth a little less the further back.
+    for back in 1..90i64 {
+        let day = jiff::civil::date(2026, 12, 19).checked_sub(jiff::Span::new().days(back)).unwrap();
+        world
+            .conn
+            .execute(
+                "INSERT INTO holdings_snapshots (account_id, day, holding_id, symbol, name, exchange, currency, quantity,
+                    average_price, current_price, market_value, unrealized_pnl, value_currency, raw_json, fetched_at)
+                 SELECT account_id, ?1, holding_id, symbol, name, exchange, currency, quantity, average_price,
+                    current_price, market_value - market_value * ?2 / 1000, unrealized_pnl, value_currency, raw_json,
+                    fetched_at
+                 FROM holdings_snapshots WHERE day = '2026-12-19'",
+                rusqlite::params![day.to_string(), back + (back * 7919 % 23)],
+            )
+            .unwrap();
+    }
     // A merchant who writes HTML and instructions into the bank's description.
     world
         .conn

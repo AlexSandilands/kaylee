@@ -8,6 +8,7 @@
 mod accounts;
 mod cards;
 mod health;
+mod holdings;
 pub mod holidays;
 mod recurring;
 mod summary;
@@ -68,7 +69,8 @@ pub fn refuse<T>(why: impl Into<String>) -> Answer<T> {
 }
 
 /// The query kinds there are. The MCP tools and the dashboard ask only these.
-pub const KINDS: &[&str] = &["accounts", "balances", "cards", "health", "subscriptions", "summary", "transactions"];
+pub const KINDS: &[&str] =
+    &["accounts", "balances", "cards", "health", "holdings", "subscriptions", "summary", "transactions"];
 
 /// Opens the database read only, with `query_only` too. SQLite still needs to make its shared-memory file beside a
 /// database in WAL mode, which is why the folder stays writable for the service.
@@ -105,6 +107,7 @@ pub fn answer(ctx: &Ctx, question: &Value) -> Answer {
         "balances" => accounts::balances(ctx, parse(params)?)?,
         "cards" => cards::cards(ctx, parse(params)?)?,
         "health" => health::health(ctx, parse(params)?)?,
+        "holdings" => holdings::holdings(ctx, parse(params)?)?,
         "subscriptions" => recurring::subscriptions(ctx, parse(params)?)?,
         "summary" => summary::summary(ctx, parse(params)?)?,
         _ => transactions::transactions(ctx, parse(params)?)?,

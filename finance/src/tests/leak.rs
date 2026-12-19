@@ -8,7 +8,7 @@ use super::{fake::Fault, *};
 #[tokio::test]
 async fn the_key_never_reaches_the_log_the_database_an_error_or_a_panic() {
     let canary = test_key("canary");
-    let world = World::with_key(&canary).await;
+    let mut world = World::with_key(&canary).await;
     let mut said = Vec::new();
 
     world.sync(RunKind::Regular).await.unwrap();
@@ -24,6 +24,15 @@ async fn the_key_never_reaches_the_log_the_database_an_error_or_a_panic() {
         said.push(format!("{failure:?}"));
     }
     world.sync_at(RunKind::Reread, "2026-12-19T02:00:00Z").await.unwrap();
+    // And the brokerage's endpoints, which only the holdings run asks.
+    world.settings = Settings::parse(&format!("{}{}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING)).unwrap();
+    world.sync_at(RunKind::Holdings, "2026-12-19T03:00:00Z").await.unwrap();
+    for path in ["/v2/holdings", "/v2/trades"] {
+        world.fake.fault(path, Fault::EchoKey(500));
+        let failure = world.sync_at(RunKind::Holdings, "2026-12-19T04:00:00Z").await.unwrap_err();
+        said.push(failure.to_string());
+        said.push(format!("{failure:?}"));
+    }
 
     // The fake saw the key, so the search below is not empty-handed.
     assert!(world.fake.seen().iter().all(|seen| seen.authorization == format!("Bearer {canary}")));

@@ -8,6 +8,9 @@
 //!   posted rows that Redbark no longer returns with `vanished_at`. Nothing is ever deleted from `transactions`.
 //! - The backfill reads month by month, back to as far as Redbark goes.
 //! - Every run is a row in `sync_runs`, written first, so a run that died shows as one that never finished.
+//! - Brokerage accounts have no balances or transactions in Redbark. The daily holdings run reads their holdings, as
+//!   one snapshot a day, and their trades, upserted on Redbark's id like posted transactions. The other runs leave
+//!   them out.
 //!
 //! It never logs an amount, a description or an account name: only counts, codes and durations.
 
@@ -25,8 +28,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     error::{Failure, Kind, Result},
     log::Log,
-    redbark::{Account, AccountId, Balance, Client, Connection as Link, Endpoint, Me, Transaction},
-    settings::{AccountSetting, Settings},
+    redbark::{Account, AccountId, Balance, Client, Connection as Link, Endpoint, Holding, Me, Trade, Transaction},
+    settings::{AccountSetting, Role, Settings},
 };
 
 /// The time zone when Redbark does not say the owner's.
@@ -38,6 +41,8 @@ const REREAD_DAYS: i32 = 90;
 const FIRST_DAYS: i32 = 90;
 /// Redbark keeps about 7 years.
 const BACKFILL_MONTHS: i32 = 7 * 12 + 1;
+/// A brokerage account's first holdings run reads this much of its trades; later ones go on from the newest.
+const FIRST_TRADE_DAYS: i32 = 366;
 /// The runs warn this long before the key expires.
 pub const KEY_WARNING_DAYS: i32 = 30;
 
@@ -46,6 +51,8 @@ pub enum RunKind {
     Regular,
     Reread,
     Backfill,
+    /// Holdings and trades of the brokerage accounts. Redbark gives them on its Professional plan only.
+    Holdings,
 }
 
 impl RunKind {
@@ -54,6 +61,7 @@ impl RunKind {
             RunKind::Regular => "regular",
             RunKind::Reread => "reread",
             RunKind::Backfill => "backfill",
+            RunKind::Holdings => "holdings",
         }
     }
 }
@@ -67,6 +75,9 @@ pub struct Counts {
     pub pending: u32,
     pub vanished: u32,
     pub balances: u32,
+    pub holdings: u32,
+    pub trades_new: u32,
+    pub trades_changed: u32,
 }
 
 /// What a run did. `skipped` accounts make it `partial`.
@@ -106,7 +117,7 @@ impl Sync<'_> {
         self.conn.execute(
             "UPDATE sync_runs SET finished_at = ?2, outcome = ?3, error_code = ?4, request_id = ?5, requests = ?6,
                 accounts = ?7, accounts_skipped = ?8, transactions_new = ?9, transactions_changed = ?10,
-                pending = ?11, vanished = ?12
+                pending = ?11, vanished = ?12, holdings = ?13, trades_new = ?14, trades_changed = ?15
              WHERE id = ?1",
             params![
                 run_id,
@@ -126,11 +137,14 @@ impl Sync<'_> {
                 counts.changed,
                 counts.pending,
                 counts.vanished,
+                counts.holdings,
+                counts.trades_new,
+                counts.trades_changed,
             ],
         )?;
         self.log.line(format!(
             "sync {}: {outcome}; {} accounts, {} skipped; {} new, {} changed, {} pending, {} vanished; {} balances; \
-             {} requests in {:.1} s",
+             {} holdings, {} new trades, {} changed; {} requests in {:.1} s",
             kind.as_str(),
             counts.accounts,
             counts.skipped,
@@ -139,6 +153,9 @@ impl Sync<'_> {
             counts.pending,
             counts.vanished,
             counts.balances,
+            counts.holdings,
+            counts.trades_new,
+            counts.trades_changed,
             self.client.sent,
             started.elapsed().as_secs_f64()
         ));
@@ -163,12 +180,21 @@ impl Sync<'_> {
         let chosen = choose(&self.settings.accounts, &found)?;
         self.save_accounts(&chosen)?;
         self.log.line(format!("accounts: {} chosen, {} left out", chosen.len(), found.len() - chosen.len()));
+        // Bank runs read the bank accounts, and the holdings run the brokerage ones: Redbark refuses the other way.
+        let brokerage = kind == RunKind::Holdings;
+        let chosen: Vec<_> =
+            chosen.into_iter().filter(|(_, setting)| (setting.role == Role::Brokerage) == brokerage).collect();
         counts.accounts = chosen.len() as u32;
+        if brokerage {
+            return self.holdings(&chosen, today, counts).await;
+        }
 
         let ids: Vec<AccountId> = chosen.iter().map(|(account, _)| account.id.clone()).collect();
-        let balances = self.client.list(Endpoint::Balances(&ids)).await?;
-        let balances = balances.into_iter().map(Balance::read).collect::<Result<Vec<_>>>()?;
-        counts.balances = self.save_balances(&ids, &balances)?;
+        if !ids.is_empty() {
+            let balances = self.client.list(Endpoint::Balances(&ids)).await?;
+            let balances = balances.into_iter().map(Balance::read).collect::<Result<Vec<_>>>()?;
+            counts.balances = self.save_balances(&ids, &balances)?;
+        }
 
         for (account, _) in &chosen {
             if account.status.as_deref() == Some("unavailable") {
@@ -177,12 +203,63 @@ impl Sync<'_> {
             }
             let done = match kind {
                 RunKind::Backfill => self.backfill(&account.id, today, counts).await,
-                RunKind::Regular | RunKind::Reread => self.recent(&account.id, kind, today, counts).await,
+                _ => self.recent(&account.id, kind, today, counts).await,
             };
             match done {
                 Err(failure) if failure.code == "account_unavailable" => counts.skipped += 1,
                 other => other?,
             }
+        }
+        Ok(())
+    }
+
+    /// Each brokerage account's holdings, as today's snapshot, and its trades since a little before the newest.
+    async fn holdings(
+        &mut self,
+        chosen: &[(&Account, &AccountSetting)],
+        today: Date,
+        counts: &mut Counts,
+    ) -> Result<()> {
+        for (account, _) in chosen {
+            if account.status.as_deref() == Some("unavailable") {
+                counts.skipped += 1;
+                continue;
+            }
+            let id = &account.id;
+            let holdings = match self.client.list(Endpoint::Holdings(id)).await {
+                Err(failure) if failure.code == "account_unavailable" => {
+                    counts.skipped += 1;
+                    continue;
+                }
+                other => other?,
+            };
+            let holdings = holdings.into_iter().map(Holding::read).collect::<Result<Vec<_>>>()?;
+            if holdings.iter().any(|holding| holding.account != id.as_str()) {
+                return Err(Failure::shape("Redbark returned a holding of another account"));
+            }
+            let from = match newest_trade(self.conn, id)? {
+                Some(newest) => (newest - OVERLAP_DAYS.days()).min(today),
+                None => today - FIRST_TRADE_DAYS.days(),
+            };
+            let trades = self.client.list(Endpoint::Trades { account: id, from, to: today }).await?;
+            let trades = trades.into_iter().map(Trade::read).collect::<Result<Vec<_>>>()?;
+            if trades.iter().any(|trade| trade.account != id.as_str()) {
+                return Err(Failure::shape("Redbark returned a trade of another account"));
+            }
+
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2",
+                params![id.as_str(), today.to_string()],
+            )?;
+            for holding in &holdings {
+                insert_holding(&tx, holding, today, self.now)?;
+            }
+            let (new, changed) = upsert_trades(&tx, &trades, self.now)?;
+            tx.commit()?;
+            counts.holdings += holdings.len() as u32;
+            counts.trades_new += new;
+            counts.trades_changed += changed;
         }
         Ok(())
     }
@@ -387,6 +464,21 @@ pub fn choose<'a, 's>(
                 )));
             }
         };
+        // Redbark says which accounts are brokerages, and they need the other runs: the settings must agree.
+        let is_brokerage = account.category.as_deref().map(|category| category == "brokerage");
+        match (is_brokerage, setting.role == Role::Brokerage) {
+            (Some(true), false) => {
+                return Err(Failure::setup(format!(
+                    "[[account]] number {number} in finance.toml is a brokerage account in Redbark. Give it role = \"brokerage\""
+                )));
+            }
+            (Some(false), true) => {
+                return Err(Failure::setup(format!(
+                    "[[account]] number {number} in finance.toml has role = \"brokerage\", but Redbark says it is a bank account"
+                )));
+            }
+            _ => {}
+        }
         if chosen.iter().any(|(taken, _)| taken.id == account.id) {
             return Err(Failure::setup(format!("[[account]] number {number} in finance.toml names an account twice")));
         }
@@ -418,6 +510,94 @@ fn newest_posted(conn: &Connection, account: &AccountId) -> Result<Option<Date>>
         .optional()?
         .flatten();
     Ok(newest.and_then(|newest| newest.parse().ok()))
+}
+
+fn newest_trade(conn: &Connection, account: &AccountId) -> Result<Option<Date>> {
+    let newest: Option<String> = conn
+        .query_row("SELECT max(trade_date) FROM trades WHERE account_id = ?1", [account.as_str()], |row| row.get(0))
+        .optional()?
+        .flatten();
+    Ok(newest.and_then(|newest| newest.parse().ok()))
+}
+
+fn insert_holding(tx: &Connection, row: &Holding, day: Date, now: Timestamp) -> Result<()> {
+    // The same holding twice in one answer is kept once.
+    tx.execute(
+        "INSERT INTO holdings_snapshots (account_id, day, holding_id, symbol, name, exchange, currency, quantity,
+            average_price, current_price, market_value, unrealized_pnl, value_currency, raw_json, fetched_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT (account_id, day, holding_id) DO NOTHING",
+        params![
+            row.account,
+            day.to_string(),
+            row.id,
+            row.symbol,
+            row.name,
+            row.exchange,
+            row.currency,
+            row.quantity,
+            row.average_price,
+            row.current_price,
+            row.market_value,
+            row.unrealized_pnl,
+            row.value_currency,
+            canonical(&row.raw),
+            now.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Inserts or updates trades on Redbark's id. Returns how many were new, and how many had changed.
+fn upsert_trades(tx: &Connection, rows: &[Trade], now: Timestamp) -> Result<(u32, u32)> {
+    let (mut new, mut changed) = (0, 0);
+    let now = now.to_string();
+    for row in rows {
+        let raw = canonical(&row.raw);
+        let hash = hash(&raw);
+        let had: Option<String> =
+            tx.query_row("SELECT content_hash FROM trades WHERE id = ?1", [&row.id], |row| row.get(0)).optional()?;
+        match had {
+            None => new += 1,
+            Some(had) if had != hash => changed += 1,
+            Some(_) => {}
+        }
+        tx.execute(
+            "INSERT INTO trades (id, account_id, trade_date, settlement_date, symbol, name, type, quantity, currency,
+                price, price_currency, total_amount, total_currency, fees, fees_currency, description, raw_json,
+                content_hash, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)
+             ON CONFLICT (id) DO UPDATE SET account_id = excluded.account_id, trade_date = excluded.trade_date,
+                settlement_date = excluded.settlement_date, symbol = excluded.symbol, name = excluded.name,
+                type = excluded.type, quantity = excluded.quantity, currency = excluded.currency,
+                price = excluded.price, price_currency = excluded.price_currency,
+                total_amount = excluded.total_amount, total_currency = excluded.total_currency, fees = excluded.fees,
+                fees_currency = excluded.fees_currency, description = excluded.description,
+                raw_json = excluded.raw_json, content_hash = excluded.content_hash, last_seen = excluded.last_seen",
+            params![
+                row.id,
+                row.account,
+                row.trade_date.to_string(),
+                row.settlement_date.map(|day| day.to_string()),
+                row.symbol,
+                row.name,
+                row.kind,
+                row.quantity,
+                row.currency,
+                row.price.amount,
+                row.price.currency,
+                row.total_amount.amount,
+                row.total_amount.currency,
+                row.fees.amount,
+                row.fees.currency,
+                row.description,
+                raw,
+                hash,
+                now,
+            ],
+        )?;
+    }
+    Ok((new, changed))
 }
 
 /// Posted and pending, each checked to be of the account that was asked for.

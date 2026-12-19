@@ -172,9 +172,10 @@ ago() {
 
 # why_exit <status>: what kaylee-finance's exit statuses mean.
 why_exit() {
-    case "$1" in
-        77) echo "Redbark refused the key" ;;
-        78) echo "the settings, the key's file or the folders need a fix" ;;
+    case "$1:${2:-}" in
+        77:*) echo "Redbark refused the key" ;;
+        78:holdings) echo "the settings need a fix, or Redbark's plan gives no holdings (they need its Professional plan)" ;;
+        78:*) echo "the settings, the key's file or the folders need a fix" ;;
         *) echo "exit status $1" ;;
     esac
 }
@@ -192,7 +193,7 @@ run_status() {
         printf '   %-9s %s, ok\n' "$label:" "$(ago "$at")"
     else
         printf '   %-9s %s, FAILED\n' "$label:" "$(ago "$at")"
-        problems+=("the last $label failed: $(why_exit "$code"). To see why: journalctl -u $unit -n 20")
+        problems+=("the last $label failed: $(why_exit "$code" "$label"). To see why: journalctl -u $unit -n 20")
     fi
     if (($(date +%s) - at > hours * 3600)); then
         problems+=("the last $label was $(ago "$at"); one should have run since. Is its timer on?")
@@ -241,6 +242,10 @@ finance_status() {
     # The regular sync runs every 2 hours by day, so 12 hours means several were missed. The others are nightly.
     run_status kaylee-finance-sync@regular.service sync 12
     run_status kaylee-finance-sync@reread.service reread 36
+    # Only with a brokerage account: without one the holdings run reads nothing.
+    if grep -Eq '^[[:space:]]*role[[:space:]]*=[[:space:]]*"brokerage"' "$FINANCE_SETTINGS" 2>/dev/null; then
+        run_status kaylee-finance-sync@holdings.service holdings 36
+    fi
     run_status kaylee-finance-backup.service backup 36
     if ! system_is_enabled "$FINANCE_SERVE"; then
         echo "   tools:    off; the read service is not set up (kaylee setup finance)"

@@ -1,6 +1,9 @@
 //! A fake Redbark on 127.0.0.1, shaped by Redbark's documentation of `2026-10-01.wattle`. It answers every method and
 //! path, so that a request the client should never send is seen and recorded instead of failing to connect.
 //!
+//! Brokerage accounts answer `/v2/holdings` and `/v2/trades` only, and only on the Professional plan; the bank
+//! endpoints refuse them, as Redbark documents.
+//!
 //! Faults are queued per path and used once each: an error status with a code and `Retry-After`, a slow answer, a body
 //! cut off on the way, JSON that ends early, and a page link that has expired.
 
@@ -51,6 +54,10 @@ pub struct Data {
     pub accounts: Vec<Value>,
     pub balances: Vec<Value>,
     pub transactions: Vec<Value>,
+    pub holdings: Vec<Value>,
+    pub trades: Vec<Value>,
+    /// The plan has brokerage data (Professional). Without it, holdings and trades answer 403.
+    pub professional: bool,
     /// Faults by path, such as "/v2/transactions"; the first one queued is used first.
     pub faults: Vec<(String, Fault)>,
     /// A fault for the page with this offset of the next transactions list, once.
@@ -209,6 +216,9 @@ fn route(data: &mut Data, path: &str, params: &[(String, String)]) -> Result<Val
             if asked.is_empty() {
                 return Err((400, "parameter_missing"));
             }
+            if asked.iter().any(|id| is_brokerage(data, id)) {
+                return Err((400, "wrong_endpoint_for_category"));
+            }
             let found = asked
                 .iter()
                 .filter_map(|id| data.balances.iter().find(|balance| balance["account"] == *id).cloned())
@@ -216,8 +226,60 @@ fn route(data: &mut Data, path: &str, params: &[(String, String)]) -> Result<Val
             Ok(list(found, None))
         }
         "/v2/transactions" => transactions(data, params),
+        "/v2/holdings" | "/v2/trades" => brokerage(data, path, params),
         _ => Err((404, "route_missing")),
     }
+}
+
+fn is_brokerage(data: &Data, account: &str) -> bool {
+    data.accounts.iter().any(|known| known["id"] == account && known["category"] == "brokerage")
+}
+
+/// Holdings or trades of one brokerage account, newest trades first. The page token is the filters and an offset.
+fn brokerage(data: &mut Data, path: &str, params: &[(String, String)]) -> Result<Value, (u16, &'static str)> {
+    let (account, from, to, offset) = match param(params, "page") {
+        Some(page) => {
+            let parts: Vec<&str> = page.split('|').collect();
+            let [account, from, to, offset] = parts[..] else { return Err((400, "page_invalid")) };
+            (account.to_owned(), from.to_owned(), to.to_owned(), offset.parse().unwrap())
+        }
+        None => (
+            param(params, "account").ok_or((400, "parameter_missing"))?.to_owned(),
+            param(params, "from").unwrap_or("0000-01-01").to_owned(),
+            param(params, "to").unwrap_or("9999-12-31").to_owned(),
+            0usize,
+        ),
+    };
+    if !data.accounts.iter().any(|known| known["id"] == account.as_str()) {
+        return Err((404, "resource_missing"));
+    }
+    if !is_brokerage(data, &account) {
+        return Err((400, "wrong_endpoint_for_category"));
+    }
+    if !data.professional {
+        return Err((403, "professional_required"));
+    }
+    let mut rows: Vec<Value> = if path == "/v2/holdings" {
+        data.holdings.iter().filter(|row| row["account"] == account.as_str()).cloned().collect()
+    } else {
+        data.trades
+            .iter()
+            .filter(|row| row["account"] == account.as_str())
+            .filter(|row| {
+                let day = &row["trade_date"].as_str().unwrap()[..10];
+                from.as_str() <= day && day <= to.as_str()
+            })
+            .cloned()
+            .collect()
+    };
+    if path == "/v2/trades" {
+        rows.sort_by(|a, b| b["trade_date"].as_str().cmp(&a["trade_date"].as_str()));
+    }
+    let size = data.page_size.max(1);
+    let page: Vec<Value> = rows.iter().skip(offset).take(size).cloned().collect();
+    let next = (offset + size < rows.len())
+        .then(|| format!("{}{path}?page={account}%7C{from}%7C{to}%7C{}", data.origin, offset + size));
+    Ok(list(page, next))
 }
 
 fn list(items: Vec<Value>, next: Option<String>) -> Value {
@@ -260,6 +322,9 @@ fn transactions(data: &mut Data, params: &[(String, String)]) -> Result<Value, (
     }
     if !data.accounts.iter().any(|known| known["id"] == account.as_str()) {
         return Err((404, "resource_missing"));
+    }
+    if is_brokerage(data, &account) {
+        return Err((400, "wrong_endpoint_for_category"));
     }
     let mut rows: Vec<Value> = data
         .transactions

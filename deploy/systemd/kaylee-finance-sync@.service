@@ -1,5 +1,6 @@
 # Kaylee Finance's sync, and the only unit that gets the Redbark key. The instance says what it does:
-# regular (kaylee-finance-sync.timer), reread (kaylee-finance-reread.timer), backfill and check (by hand).
+# regular (kaylee-finance-sync.timer), reread (kaylee-finance-reread.timer), holdings
+# (kaylee-finance-holdings.timer), backfill and check (by hand).
 # It runs as the kaylee-finance system user, writes only its own folder, and talks only to Redbark.
 [Unit]
 Description=Kaylee Finance: read the bank accounts from Redbark (%i)

@@ -1,5 +1,5 @@
 //! `health`: whether the data can be trusted. The last good sync of each kind, the latest runs, accounts whose
-//! balance is old, rows Redbark dropped, the key's expiry and the newest backup. `problems` lists what needs the
+//! balance (or, for a brokerage, whose holdings) are old, rows Redbark dropped, the key's expiry and the newest backup. `problems` lists what needs the
 //! owner, in words, so a scheduled task can just pass it on.
 
 use jiff::Timestamp;
@@ -11,6 +11,8 @@ use crate::{backup, sync};
 
 /// A balance older than this is stale.
 const BALANCE_HOURS: i64 = 24;
+/// Holdings are read once a day, so they may be older.
+const HOLDINGS_HOURS: i64 = 48;
 /// The nightly backup may be this late before it is a problem.
 const BACKUP_DAYS: i32 = 2;
 
@@ -20,7 +22,7 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
     let mut problems: Vec<String> = Vec::new();
 
     let mut good = serde_json::Map::new();
-    for kind in ["regular", "reread", "backfill"] {
+    for kind in ["regular", "reread", "backfill", "holdings"] {
         let at: Option<String> = ctx.conn.query_row(
             "SELECT max(finished_at) FROM sync_runs WHERE kind = ?1 AND outcome IN ('ok', 'partial')",
             [kind],
@@ -57,6 +59,24 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
 
     let mut accounts = Vec::new();
     for account in included(ctx.conn)? {
+        if account.role == "brokerage" {
+            let fetched: Option<String> = ctx.conn.query_row(
+                "SELECT max(fetched_at) FROM holdings_snapshots WHERE account_id = ?1",
+                [&account.id],
+                |row| row.get(0),
+            )?;
+            let stale = fetched.as_deref().and_then(hours_since).is_none_or(|hours| hours >= HOLDINGS_HOURS);
+            if stale {
+                problems.push(format!("the holdings of {} are more than {HOLDINGS_HOURS} hours old", account.name));
+            }
+            accounts.push(json!({
+                "id": account.id,
+                "name": account.name,
+                "holdings_fetched_at": fetched,
+                "stale": stale,
+            }));
+            continue;
+        }
         let newest: Option<(String, Option<String>)> = ctx
             .conn
             .query_row(

@@ -2,7 +2,8 @@
 //! and the tools always agree and nothing here reads a table itself.
 //!
 //! The overview answers, from the top: am I OK and can I trust this (today, and the data's age); what costs money if
-//! missed (cards); where the money is (accounts); where it goes (cash flow, categories, subscriptions).
+//! missed (cards); where the money is (accounts, then investments); where it goes (cash flow, categories,
+//! subscriptions).
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -86,6 +87,9 @@ pub fn overview(ctx: &Ctx) -> Drawn {
     body.push_str(&today_section(&accounts, &this_month));
     body.push_str(&section("cards", "Cards", &cards(ctx, today)?));
     body.push_str(&section("accounts", "Accounts", &accounts_list(ctx, &accounts, today)?));
+    if list(&accounts["accounts"]).iter().any(|account| account["role"] == "brokerage") {
+        body.push_str(&section("investments", "Investments", &investments(ctx, today)?));
+    }
     body.push_str(&section("cash-flow", "Cash flow", &cash_flow(ctx, today)?));
     body.push_str(&section("categories", "Spending by category", &categories(ctx, &this_month, today)?));
     body.push_str(&section("subscriptions", "Subscriptions and bills", &subscriptions(ctx, today)?));
@@ -229,7 +233,8 @@ fn accounts_list(ctx: &Ctx, accounts: &Map<String, Value>, today: Date) -> Drawn
     let from = today.checked_sub((DAYS - 1).days()).map_err(|_| Refused("a date out of range".into()))?;
     let history = ask(ctx, json!({ "query": "balances", "from": from.to_string(), "to": today.to_string() }))?;
     let mut out = String::from("<ul class=\"accounts\">\n");
-    for account in list(&accounts["accounts"]) {
+    // A brokerage has no balance: it is under Investments.
+    for account in list(&accounts["accounts"]).iter().filter(|account| account["role"] != "brokerage") {
         let balance = &account["balance"];
         let currency = balance["currency"].as_str().unwrap_or(text(account, "currency"));
         let current = money(balance, "current", currency);
@@ -254,7 +259,7 @@ fn accounts_list(ctx: &Ctx, accounts: &Map<String, Value>, today: Date) -> Drawn
             esc(text(account, "name")),
             role_name(text(account, "role")),
             balance["observed_at"].as_str().map_or(String::new(), |at| format!(", seen {}", esc(&moment(at)))),
-            charts::sparkline(&points, DAYS - 1, currency),
+            charts::sparkline(&points, DAYS - 1, currency, "Balance"),
             current.map_or("<span class=\"muted\">No balance yet</span>".into(), |current| amount(current, currency)),
             available.map_or(String::new(), |available| format!(
                 "<div class=\"muted\">{} available</div>",
@@ -264,6 +269,115 @@ fn accounts_list(ctx: &Ctx, accounts: &Map<String, Value>, today: Date) -> Drawn
     }
     out.push_str("</ul>\n");
     Ok(out)
+}
+
+/// Each brokerage account: what it is worth and has gained, per currency, its value over 90 days, what it holds,
+/// and its recent trades.
+fn investments(ctx: &Ctx, today: Date) -> Drawn {
+    const DAYS: i64 = 90;
+    const TRADES: usize = 10;
+    let from = today.checked_sub((DAYS - 1).days()).map_err(|_| Refused("a date out of range".into()))?;
+    let answer = ask(ctx, json!({ "query": "holdings", "from": from.to_string(), "to": today.to_string() }))?;
+    let mut out = String::from(
+        "<p class=\"note\">Read once a day. Each currency apart; nothing is converted. A gain is against the average \
+         price paid.</p>\n",
+    );
+    for account in list(&answer["accounts"]) {
+        let _ = writeln!(
+            out,
+            "<article class=\"holdings\"><h3>{}</h3><p class=\"muted\">{}</p>",
+            esc(text(account, "name")),
+            account["day"]
+                .as_str()
+                .and_then(html::parse_day)
+                .map_or("Nothing read yet".into(), |seen| format!("As of {}", esc(&day(seen, today)))),
+        );
+        let totals = list(&account["totals"]);
+        if !totals.is_empty() {
+            out.push_str("<div class=\"tiles\">");
+            for total in totals {
+                let currency = text(total, "currency");
+                let points: Vec<(i64, i64)> = list(&account["history"])
+                    .iter()
+                    .filter(|point| point["currency"] == currency)
+                    .filter_map(|point| {
+                        let date = point["date"].as_str().and_then(html::parse_day)?;
+                        Some(((date - from).get_days() as i64, money(point, "market_value", currency)?))
+                    })
+                    .collect();
+                let _ = write!(
+                    out,
+                    "<div class=\"tile\"><div class=\"label\">Worth, in {}</div><div class=\"value\">{}</div>\
+                     <div class=\"sub\">{} unrealized</div>{}</div>",
+                    esc(&currency.to_uppercase()),
+                    amount(money(total, "market_value", currency).unwrap_or(0), currency),
+                    signed_amount(money(total, "unrealized_pnl", currency).unwrap_or(0), currency),
+                    charts::sparkline(&points, DAYS - 1, currency, "Value"),
+                );
+            }
+            out.push_str("</div>\n");
+        }
+        let holdings = list(&account["holdings"]);
+        if !holdings.is_empty() {
+            out.push_str(
+                "<div class=\"scroll\"><table class=\"rows\"><thead><tr><th scope=\"col\">Holding</th>\
+                 <th scope=\"col\" class=\"num\">Value</th></tr></thead><tbody>\n",
+            );
+            for holding in holdings {
+                let currency = holding["value_currency"].as_str().unwrap_or(text(holding, "currency"));
+                let price = money(holding, "current_price", currency)
+                    .map_or(String::new(), |price| format!(" at {}", amount(price, currency)));
+                let name = holding["name"].as_str().map_or(String::new(), |name| format!(", {}", esc(name)));
+                let _ = writeln!(
+                    out,
+                    "<tr><th scope=\"row\">{}<div class=\"muted\">{}{price}{name}</div></th><td class=\"num\">{}{}\
+                     </td></tr>",
+                    esc(text(holding, "symbol")),
+                    esc(text(holding, "quantity")),
+                    money(holding, "market_value", currency).map_or(String::new(), |value| amount(value, currency)),
+                    money(holding, "unrealized_pnl", currency).map_or(String::new(), |gain| format!(
+                        "<div class=\"muted\">{}</div>",
+                        signed_amount(gain, currency)
+                    )),
+                );
+            }
+            out.push_str("</tbody></table></div>\n");
+        }
+        let trades = list(&account["trades"]);
+        if !trades.is_empty() {
+            let rows: String = trades.iter().take(TRADES).map(|trade| trade_row(trade, today)).collect();
+            let _ = writeln!(
+                out,
+                "<details><summary>Recent trades ({}{})</summary><div class=\"scroll\"><table class=\"rows\">\
+                 <tbody>{rows}</tbody></table></div></details>",
+                trades.len().min(TRADES),
+                if trades.len() > TRADES { format!(" of {} in 90 days", trades.len()) } else { String::new() },
+            );
+        }
+        out.push_str("</article>\n");
+    }
+    Ok(out)
+}
+
+fn trade_row(trade: &Value, today: Date) -> String {
+    let price_currency = text(trade, "price_currency");
+    let total_currency = text(trade, "total_currency");
+    let fees_currency = text(trade, "fees_currency");
+    let fees = money(trade, "fees", fees_currency)
+        .filter(|fees| *fees != 0)
+        .map_or(String::new(), |fees| format!(", fees {}", amount(fees.saturating_abs(), fees_currency)));
+    format!(
+        "<tr><td class=\"date\">{}</td><th scope=\"row\">{} {}<div class=\"muted\">{}{}{fees}</div></th>\
+         <td class=\"num\">{}</td></tr>\n",
+        trade["date"].as_str().and_then(html::parse_day).map_or(String::new(), |date| esc(&day(date, today))),
+        esc(&cadence(text(trade, "type"))),
+        esc(text(trade, "symbol")),
+        esc(text(trade, "quantity")),
+        money(trade, "price", price_currency)
+            .map_or(String::new(), |price| format!(" at {}", amount(price, price_currency))),
+        money(trade, "total_amount", total_currency)
+            .map_or(String::new(), |total| signed_amount(total, total_currency)),
+    )
 }
 
 /// Twelve months of money in and out, this one so far, with transfers between the owner's accounts left out.
@@ -477,7 +591,8 @@ fn filter_form(
     let value = |key: &str| esc(filters.get(key).map(String::as_str).unwrap_or_default());
     let chosen = filters.get("account").map(String::as_str).unwrap_or_default();
     let mut options = String::from("<option value=\"\">All accounts</option>");
-    for account in list(&accounts["accounts"]) {
+    // A brokerage has trades, not transactions.
+    for account in list(&accounts["accounts"]).iter().filter(|account| account["role"] != "brokerage") {
         let id = text(account, "id");
         let selected = if id == chosen { " selected" } else { "" };
         let _ = write!(options, "<option value=\"{}\"{selected}>{}</option>", esc(id), esc(text(account, "name")));
@@ -564,7 +679,15 @@ pub fn health(ctx: &Ctx) -> Drawn {
     body.push_str(&section("state", "State", &state));
 
     let mut syncs = String::from("<dl class=\"facts\">");
-    for (kind, name) in [("regular", "Last regular sync"), ("reread", "Last reread"), ("backfill", "Backfill")] {
+    // Holdings only once a brokerage account has been read: without one there are none to read.
+    let brokerage = list(&answer["accounts"]).iter().any(|account| account.get("holdings_fetched_at").is_some());
+    let kinds = [
+        ("regular", "Last regular sync"),
+        ("reread", "Last reread"),
+        ("backfill", "Backfill"),
+        ("holdings", "Last holdings"),
+    ];
+    for (kind, name) in kinds.into_iter().filter(|(kind, _)| brokerage || *kind != "holdings") {
         let at = answer["last_good_sync"][kind].as_str();
         let _ = write!(
             syncs,
@@ -614,11 +737,16 @@ pub fn health(ctx: &Ctx) -> Drawn {
     body.push_str(&section("runs", "Recent runs", &runs));
 
     let mut accounts = String::from(
-        "<div class=\"scroll\"><table><thead><tr><th scope=\"col\">Account</th><th scope=\"col\">Balance seen</th>\
+        "<div class=\"scroll\"><table><thead><tr><th scope=\"col\">Account</th><th scope=\"col\">Last read</th>\
          <th scope=\"col\">State</th></tr></thead><tbody>",
     );
     for account in list(&answer["accounts"]) {
-        let seen = account["balance_observed_at"].as_str().map_or("never".into(), |at| html::ago(at, ctx.now));
+        // A brokerage has no balance; its holdings are read once a day.
+        let (at, what) = match account["holdings_fetched_at"].as_str() {
+            Some(at) => (Some(at), ", holdings"),
+            None => (account["balance_observed_at"].as_str(), ""),
+        };
+        let seen = at.map_or("never".into(), |at| format!("{}{what}", html::ago(at, ctx.now)));
         let state = if account["stale"] == true { status("warning", "Old") } else { status("good", "Current") };
         let _ =
             write!(accounts, "<tr><td>{}</td><td>{}</td><td>{state}</td></tr>", esc(text(account, "name")), esc(&seen));

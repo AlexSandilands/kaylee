@@ -252,3 +252,7 @@ input, select {
   svg .bar.in, svg .bar.now, .key.in, .key.now { fill: Highlight; background: Highlight; }
   svg .bar.out, .key.out { fill: CanvasText; background: CanvasText; }
 }
+
+.holdings + .holdings { margin-top: 20px; }
+.holdings .tiles { margin-bottom: 12px; }
+.holdings .tile .spark { margin-top: 6px; }

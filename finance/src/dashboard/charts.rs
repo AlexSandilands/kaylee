@@ -177,7 +177,7 @@ pub fn spending(rows: &[Share], currency: &str, now_words: &str, average_words: 
 
 /// A balance over time, for a row of the accounts list: a 2px line on a light wash, and a dot at today.
 /// `points` are (day number from the start, balance in minor units), oldest first.
-pub fn sparkline(points: &[(i64, i64)], days: i64, currency: &str) -> String {
+pub fn sparkline(points: &[(i64, i64)], days: i64, currency: &str, what: &str) -> String {
     if points.len() < 2 {
         return "<span class=\"spark-none\">Not enough days yet</span>".into();
     }
@@ -201,7 +201,7 @@ pub fn sparkline(points: &[(i64, i64)], days: i64, currency: &str) -> String {
          <path class=\"wash\" d=\"{wash}\"/><path class=\"line\" d=\"{}\" vector-effect=\"non-scaling-stroke\"/></svg>\
          <circle class=\"dot\" cx=\"{:.2}%\" cy=\"{:.2}%\" r=\"4\"/></svg>",
         esc(&tip),
-        esc(&format!("Balance over 90 days: {}", tip.replace('\n', ", "))),
+        esc(&format!("{what} over {} days: {}", days + 1, tip.replace('\n', ", "))),
         line.trim_end(),
         x(last_day),
         y(last) / 40.0 * 100.0,

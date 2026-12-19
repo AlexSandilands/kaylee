@@ -153,6 +153,8 @@ pub struct Account {
     pub name: String,
     pub nickname: Option<String>,
     pub kind: Option<String>,
+    /// `banking` or `brokerage`. A brokerage account has holdings and trades instead of balances and transactions.
+    pub category: Option<String>,
     pub currency: Option<String>,
     /// `available`, `syncing` or `unavailable`.
     pub status: Option<String>,
@@ -169,6 +171,7 @@ impl Account {
             nickname: Option<String>,
             #[serde(rename = "type")]
             kind: Option<String>,
+            category: Option<String>,
             currency: Option<String>,
             status: Option<String>,
         }
@@ -181,6 +184,7 @@ impl Account {
             name: view.name,
             nickname: view.nickname,
             kind: view.kind,
+            category: view.category,
             currency,
             status: view.status,
             raw: value,
@@ -309,6 +313,171 @@ impl Transaction {
             raw: value,
         })
     }
+}
+
+/// One position of a brokerage account, as Redbark has it now. The four amounts share one currency, or it is refused.
+#[derive(Debug)]
+pub struct Holding {
+    pub id: String,
+    pub account: String,
+    pub symbol: String,
+    pub name: Option<String>,
+    pub exchange: Option<String>,
+    pub currency: String,
+    /// Exactly as Redbark gives it: a decimal, never turned into a float.
+    pub quantity: String,
+    pub average_price: Option<i64>,
+    pub current_price: Option<i64>,
+    pub market_value: Option<i64>,
+    pub unrealized_pnl: Option<i64>,
+    pub value_currency: Option<String>,
+    pub raw: Value,
+}
+
+impl Holding {
+    pub fn read(value: Value) -> Result<Holding> {
+        #[derive(Deserialize)]
+        struct View {
+            id: String,
+            account: String,
+            symbol: String,
+            name: Option<String>,
+            exchange: Option<String>,
+            currency: String,
+            quantity: String,
+            average_price: Option<Money>,
+            current_price: Option<Money>,
+            market_value: Option<Money>,
+            unrealized_pnl: Option<Money>,
+        }
+        let view: View = read(&value, "a holding")?;
+        if view.id.is_empty() || view.id.len() > 200 || view.symbol.is_empty() || view.symbol.len() > 200 {
+            return Err(Failure::shape("a holding has no usable id or symbol"));
+        }
+        let quantity =
+            decimal(&view.quantity).ok_or_else(|| Failure::shape("a holding's quantity is not a decimal"))?;
+        let checked = |money: Option<Money>| money.map(Money::checked).transpose();
+        let average_price = checked(view.average_price)?;
+        let current_price = checked(view.current_price)?;
+        let market_value = checked(view.market_value)?;
+        let unrealized_pnl = checked(view.unrealized_pnl)?;
+        let currencies: Vec<String> = [&average_price, &current_price, &market_value, &unrealized_pnl]
+            .into_iter()
+            .flatten()
+            .map(|money| money.currency.clone())
+            .collect();
+        let value_currency = currencies.first().cloned();
+        if currencies.iter().any(|other| Some(other) != value_currency.as_ref()) {
+            return Err(Failure::shape("a holding's amounts are in more than one currency"));
+        }
+        Ok(Holding {
+            id: view.id,
+            account: view.account,
+            symbol: view.symbol,
+            name: view.name,
+            exchange: view.exchange,
+            currency: currency(&view.currency)?,
+            quantity,
+            average_price: average_price.map(|money| money.amount),
+            current_price: current_price.map(|money| money.amount),
+            market_value: market_value.map(|money| money.amount),
+            unrealized_pnl: unrealized_pnl.map(|money| money.amount),
+            value_currency,
+            raw: value,
+        })
+    }
+}
+
+/// One executed trade of a brokerage account. Redbark does not list the values of `type`, so it is kept as given.
+#[derive(Debug)]
+pub struct Trade {
+    pub id: String,
+    pub account: String,
+    pub symbol: String,
+    pub name: Option<String>,
+    pub kind: String,
+    pub quantity: String,
+    pub currency: String,
+    pub price: Money,
+    pub total_amount: Money,
+    pub fees: Money,
+    pub trade_date: Date,
+    pub settlement_date: Option<Date>,
+    pub description: Option<String>,
+    pub raw: Value,
+}
+
+impl Trade {
+    pub fn read(value: Value) -> Result<Trade> {
+        #[derive(Deserialize)]
+        struct View {
+            id: String,
+            account: String,
+            symbol: String,
+            name: Option<String>,
+            #[serde(rename = "type")]
+            kind: String,
+            quantity: String,
+            currency: String,
+            price: Money,
+            total_amount: Money,
+            fees: Money,
+            trade_date: String,
+            settlement_date: Option<String>,
+            description: Option<String>,
+        }
+        let view: View = read(&value, "a trade")?;
+        if view.id.is_empty() || view.id.len() > 200 || view.symbol.is_empty() || view.symbol.len() > 200 {
+            return Err(Failure::shape("a trade has no usable id or symbol"));
+        }
+        let quantity = decimal(&view.quantity).ok_or_else(|| Failure::shape("a trade's quantity is not a decimal"))?;
+        let trade_date = day(&view.trade_date).ok_or_else(|| Failure::shape("a trade's trade_date is not a date"))?;
+        let settlement_date = match view.settlement_date {
+            Some(text) => Some(day(&text).ok_or_else(|| Failure::shape("a trade's settlement_date is not a date"))?),
+            None => None,
+        };
+        Ok(Trade {
+            id: view.id,
+            account: view.account,
+            symbol: view.symbol,
+            name: view.name,
+            kind: printable(&view.kind),
+            quantity,
+            currency: currency(&view.currency)?,
+            price: view.price.checked()?,
+            total_amount: view.total_amount.checked()?,
+            fees: view.fees.checked()?,
+            trade_date,
+            settlement_date,
+            description: view.description,
+            raw: value,
+        })
+    }
+}
+
+/// A decimal such as `12`, `-3.5` or `0.000125`, as text: quantities are kept exactly. None for anything else.
+pub fn decimal(text: &str) -> Option<String> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    (text.len() <= 40 && all_digits(whole) && all_digits(fraction)).then(|| text.to_owned())
+}
+
+/// `YYYY-MM-DD`, or the date of an RFC 3339 time: Redbark does not say which a trade's dates are.
+fn day(text: &str) -> Option<Date> {
+    if let Ok(day) = text.parse::<Date>() {
+        return Some(day);
+    }
+    // An RFC 3339 time: its own date, as Redbark wrote it, not moved to another time zone.
+    text.parse::<jiff::Timestamp>().ok()?;
+    text.get(..10)?.parse().ok()
+}
+
+fn currency(text: &str) -> Result<String> {
+    if text.len() != 3 || !text.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(Failure::shape("a currency is not three letters"));
+    }
+    Ok(text.to_ascii_lowercase())
 }
 
 fn read<T: for<'de> Deserialize<'de>>(value: &Value, what: &str) -> Result<T> {

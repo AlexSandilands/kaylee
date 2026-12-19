@@ -15,8 +15,9 @@ on the tailnet only.
    own objects, such as categories and sync settings.
 2. **The key holds read scopes only.** Every run asks Redbark (`GET /v2/me`) which scopes the key has, and stops before
    reading anything if it holds one beyond `data:read`, `account:read` and `connections:read`, or is a legacy key.
-3. **The client can only read.** `finance/src/redbark/client.rs` sends GET and nothing else, to five paths: `/v2/me`,
-   `/v2/connections`, `/v2/accounts`, `/v2/balances` and `/v2/transactions`, each with its own query parameters. It
+3. **The client can only read.** `finance/src/redbark/client.rs` sends GET and nothing else, to seven paths: `/v2/me`,
+   `/v2/connections`, `/v2/accounts`, `/v2/balances`, `/v2/transactions`, `/v2/holdings` and `/v2/trades`, each with
+   its own query parameters. It
    follows no redirects, and checks Redbark's page links the same way. A test reads the file to keep it so.
 4. **The answers only read.** The read service opens the database read only and with `query_only`, so SQLite itself
    refuses a write. Its only network is loopback, where it draws the dashboard: it can reach no other address.
@@ -73,10 +74,15 @@ role = "card"
 due_day = 20                 # cards only: the day of the month the bill is due,
 statement_day = 25           # the day the statement closes,
 pays_from = "Joint Streamline"  # and the everyday or savings account that pays it
+
+[[account]]
+name = "IBKR"
+role = "brokerage"           # a brokerage account: see Brokerage accounts
 ```
 
 Each `[[account]]` must match exactly one account in Redbark, or the run stops and names the entry's number (never the
-account's name). An account taken out of the file keeps what was saved, and is no longer read.
+account's name). An account taken out of the file keeps what was saved, and is no longer read. The role must agree
+with Redbark: an account Redbark lists as a brokerage must have `role = "brokerage"`, and only such an account may.
 
 ## What a sync does
 
@@ -109,6 +115,22 @@ shows as one that never finished.
 
 Only one sync runs at a time: each takes a lock on `sync.lock` beside the database.
 
+## Brokerage accounts
+
+A brokerage account (Interactive Brokers, through Redbark's SnapTrade connection) has no balance or transactions in
+Redbark: it has holdings and trades. Redbark gives those only on its **Professional plan**. Without it Redbark answers
+`professional_required`, and the holdings run stops with exit 78 and says so, keeping what it had.
+
+- **The bank runs leave it out.** The regular, reread and backfill runs never ask Redbark about a brokerage account.
+- **`sync --holdings`** (`kaylee-finance-holdings.timer`, daily at 10:30, after the US market closes) reads each
+  brokerage account's holdings into a snapshot for the day, and its trades. A second run the same day replaces that
+  day's snapshot. Trades are saved by Redbark's id, like posted transactions: a first run reads a year of them, and
+  each later one from 10 days before the newest. With no brokerage in `finance.toml` it reads nothing and ends.
+- **Quantities are kept exactly** as Redbark writes them (`"0.000125"`), as text: a plain decimal is all that is
+  accepted, and a quantity is never turned into a float. Prices, values and gains are whole minor units with their
+  currency, as everywhere else. A holding whose amounts are in more than one currency fails the run.
+- **A trade's date** may come as a day or as a time; a time keeps the day Redbark wrote.
+
 ## The database
 
 SQLite, in WAL mode, at `/var/lib/kaylee-finance/finance.db` (or systemd's `$STATE_DIRECTORY`). Money is in whole
@@ -122,6 +144,8 @@ account's. It is never converted. Each row keeps Redbark's whole JSON in `raw_js
 | `balance_snapshots` | Current and available balance, by account and the time Redbark read it, with its freshness |
 | `transactions` | Posted transactions, with a hash of their content, when they were first and last seen, and `vanished_at` |
 | `pending_transactions` | Pending ones, replaced for each account on every run |
+| `holdings_snapshots` | What each brokerage account held, one snapshot a day, with quantity, prices, value and gain |
+| `trades` | A brokerage account's trades, by Redbark's id, with a hash of their content |
 | `sync_runs` | Every run |
 
 **Migrations** are the numbered `.sql` files in `finance/src/db/migrations/`, built into the program. Each runs in one
@@ -138,6 +162,7 @@ has no install script. Agents run as the owner, so they can read neither the ban
 | - | - | - |
 | `kaylee-finance-sync@regular.service` | A regular sync | `kaylee-finance-sync.timer`: every 2 hours from 06:00 to midnight |
 | `kaylee-finance-sync@reread.service` | The last 90 days again | `kaylee-finance-reread.timer`: 03:00 |
+| `kaylee-finance-sync@holdings.service` | [Brokerage](#brokerage-accounts) holdings and trades | `kaylee-finance-holdings.timer`: 10:30 |
 | `kaylee-finance-sync@backfill.service` | Older months | By hand, once |
 | `kaylee-finance-sync@check.service` | One `GET /v2/me` | By `kaylee setup finance`, and by hand after a new key |
 | `kaylee-finance-backup.service` | An encrypted backup | `kaylee-finance-backup.timer`: 03:30 |
@@ -171,7 +196,7 @@ It asks before each step that needs root, shows the command, and runs it with su
 
    `systemd-creds` encrypts it with the host's own key, and the TPM2 if there is one.
 4. Checks the key with one request (`kaylee-finance-sync@check.service`).
-5. Turns on the three timers.
+5. Turns on the four timers.
 6. Turns on Kaylee's finance tools, once `[serve] owner_uid` in `finance.toml` is your user: starts the read service,
    and asks before adding `KAYLEE_FINANCE_SOCKET` to the MCP server's settings. Then `kaylee restart mcp`. Until
    then it says what is missing, and the tools stay off.
@@ -194,9 +219,9 @@ kaylee finance backup               a backup now
 kaylee finance restore FILE         the steps to put a backup back
 ```
 
-`kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread and
-the backup last ran and whether they worked, when the key expires, and whether the read service runs. It is a problem if one of them failed, if no
-sync ran for 12 hours or no backup for 36, if a timer is off, if the key has expired, or if Tailscale Funnel serves
+`kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread,
+the holdings run (once `finance.toml` has a brokerage) and the backup last ran and whether they worked, when the key expires, and whether the read service runs. It is a problem if one of them failed, if no
+sync ran for 12 hours or no backup or holdings run for 36, if a timer is off, if the key has expired, or if Tailscale Funnel serves
 port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
 
 ## Backups
@@ -237,12 +262,13 @@ A test runs the whole round trip through the real `age` in CI, with a key pair i
 The units run these. By hand they would need the key, which only the sync's unit gets, so use `kaylee finance`.
 
 ```sh
-kaylee-finance run regular|reread|backfill|check
+kaylee-finance run regular|reread|backfill|holdings|check
                                     what kaylee-finance-sync@INSTANCE runs
 kaylee-finance check                one GET /v2/me: the plan, the key's scopes, the time zone, and the expiry warning
 kaylee-finance sync                 a regular run
 kaylee-finance sync --reread        the last 90 days again
 kaylee-finance sync --backfill      older months
+kaylee-finance sync --holdings      the brokerage accounts' holdings and trades
 kaylee-finance sync [...] --dry-run on a copy in memory
 kaylee-finance backup               an encrypted backup
 kaylee-finance restore              a plain database from stdin, checked, then put in place
@@ -253,11 +279,12 @@ kaylee-finance version
 
 They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key` and the database from `$STATE_DIRECTORY`
 (`/var/lib/kaylee-finance` without it), and refuse to run as root. Exit codes: 78 for the settings or the folders,
+or a plan without holdings,
 77 when Redbark refuses the key, 75 when another sync holds the lock (the unit counts that as done), 1 for the rest.
 
 ## Kaylee's finance tools
 
-Once set up, every signed-in caller of the MCP server has seven tools that read the bank data. None can move money or
+Once set up, every signed-in caller of the MCP server has eight tools that read the bank data. None can move money or
 change anything at a bank, and all are marked read only.
 
 | Tool | Answers |
@@ -268,6 +295,7 @@ change anything at a bank, and all are marked read only.
 | `kaylee_finance_summary` | Money in and out per account, spending by category and payee, beside the range before |
 | `kaylee_finance_subscriptions` | Payments that recur: cadence, typical amount, cost a year, next date, price changes |
 | `kaylee_finance_cards` | Each card's balance and available credit, its next due date, an estimate of the last statement, and the account that pays it |
+| `kaylee_finance_holdings` | Each brokerage account's holdings as of its newest daily snapshot, totals per currency, its value each day, and its trades over a range (90 days if none is given) |
 | `kaylee_finance_health` | The last good syncs, recent runs, stale accounts, the key's expiry and the newest backup |
 
 - **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
@@ -290,7 +318,7 @@ change anything at a bank, and all are marked read only.
   but `[serve] owner_uid`. Agents run as the owner too, so they could ask it as well; they can already read what the
   MCP server could.
 - **Only fixed questions.** One JSON line in, one out: a `query` of `accounts`, `balances`, `transactions`, `summary`,
-  `subscriptions`, `cards` or `health`, and its parameters. Each kind refuses a parameter it does not know. Dates,
+  `subscriptions`, `cards`, `holdings` or `health`, and its parameters. Each kind refuses a parameter it does not know. Dates,
   ranges, account ids, amounts and page sizes are checked, then bound into SQL that is fixed in the code.
 - **Limits.** A question of at most 16 KiB, 5 seconds to send it and 30 to answer, four at a time.
 - **Its log** has the kind, whether it was answered, and how long it took. Never a parameter or an answer.
@@ -309,7 +337,8 @@ private, though: leave them out of scheduled tasks that can also send or publish
 The read service also draws three pages, for the owner to look at in a browser on their own devices:
 
 - **Overview**: cash less card balances, each card's due date and whether the account that pays it has enough, each
-  account's balance with its last 90 days, money in and out for 12 months, spending by category this month beside the
+  account's balance with its last 90 days, each brokerage account's worth and gain per currency with its last 90
+  days, its holdings and recent trades, money in and out for 12 months, spending by category this month beside the
   three before, and the subscriptions.
 - **Transactions**: a search by dates, account, words, amount and direction, pending ones too, 100 a page.
 - **Health**: the same as `kaylee_finance_health`.
@@ -358,6 +387,10 @@ Everything here was built and tested against a fake Redbark, shaped by Redbark's
 - Whether accounts not ticked in Redbark are listed at all, and what a credit card account looks like.
 - The format of `Retry-After`. Seconds are followed; a date falls back to the backoff.
 - How long Redbark's page links last. One it no longer accepts (`page_invalid`) starts the list again, once.
+- Holdings and trades, which need the Professional plan and a brokerage connection. Redbark does not list a trade's
+  `type` values (they are kept as written), the format of `trade_date` (a day or an RFC 3339 time is taken, anything
+  else fails the run), or the sign of `fees` and `total_amount`. An account's `category` is taken as `brokerage` or
+  `banking`, as documented.
 
 Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that only the
 sync's unit has the key, the units' scores, that the read service answers the owner and hangs up on anyone else, and that the dashboard is shut until it is set

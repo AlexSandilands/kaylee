@@ -35,7 +35,7 @@ USAGE = """usage: sudo /usr/bin/kaylee approve NAME [FOLDER]
 TOOLS = """
     kaylee_aboard_create_task kaylee_aboard_get_task kaylee_aboard_list_tasks kaylee_aboard_run_task
     kaylee_finance_accounts kaylee_finance_balances kaylee_finance_cards kaylee_finance_health
-    kaylee_finance_subscriptions kaylee_finance_summary kaylee_finance_transactions
+    kaylee_finance_holdings kaylee_finance_subscriptions kaylee_finance_summary kaylee_finance_transactions
     kaylee_mail_add_label kaylee_mail_archive kaylee_mail_list kaylee_mail_list_mailboxes kaylee_mail_mark_read
     kaylee_mail_mark_unread kaylee_mail_move kaylee_mail_read kaylee_mail_remove_label kaylee_mail_search
     kaylee_mail_star kaylee_mail_unstar

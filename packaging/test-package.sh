@@ -37,6 +37,7 @@ cat >/tmp/expected <<'EOF'
 -rw-r--r-- root/root usr/lib/kaylee/version
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-backup.service
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-backup.timer
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-holdings.timer
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-reread.timer
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-serve.service
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-sync.timer
@@ -109,7 +110,7 @@ as_tester env XDG_RUNTIME_DIR=/tmp systemd-analyze --user verify \
     /usr/lib/systemd/user/kaylee-mcp.service /usr/lib/systemd/user/claude-rc@kaylee.service &>/tmp/verify || true
 if grep -Ei 'kaylee|claude-rc' /tmp/verify; then fail "systemd complains"; fi
 finance_units=(kaylee-finance-sync@regular.service kaylee-finance-backup.service kaylee-finance-serve.service
-    kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer)
+    kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-holdings.timer kaylee-finance-backup.timer)
 systemd-analyze verify "${finance_units[@]/#//usr/lib/systemd/system/}" &>/tmp/verify || true
 if grep -Ei 'kaylee' /tmp/verify; then fail "systemd complains about Kaylee Finance's units"; fi
 

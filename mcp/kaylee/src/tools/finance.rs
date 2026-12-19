@@ -59,6 +59,20 @@ pub struct Transactions {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub struct Holdings {
+    /// First day for the trades and the value history, YYYY-MM-DD, New Zealand time; give it with to, or leave
+    /// both out for the last 90 days
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Last day, counted too; the holdings are as of the newest daily snapshot on or before it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Brokerage account ids from kaylee_finance_accounts; all of them if left out
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub struct Subscriptions {
     /// Also those that seem to have stopped in the past year
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -128,6 +142,13 @@ impl Kaylee {
     #[tool(annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     async fn kaylee_finance_cards(&self) -> Answer {
         answer("kaylee_finance_cards", self.ask_finance("cards", Nothing {})).await
+    }
+
+    /// What each brokerage account holds (quantity, prices, market value, unrealized gain or loss), its value
+    /// each day, and its trades over a range, newest first. Per currency; nothing is converted.
+    #[tool(annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
+    async fn kaylee_finance_holdings(&self, Parameters(ask): Parameters<Holdings>) -> Answer {
+        answer("kaylee_finance_holdings", self.ask_finance("holdings", ask)).await
     }
 
     /// Whether Kaylee Finance's data is current: the last good syncs, recent runs, stale accounts, the Redbark

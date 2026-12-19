@@ -39,6 +39,9 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("/accounts", &["limit", "page"]),
     ("/balances", &["account", "limit", "page"]),
     ("/transactions", &["account", "from", "to", "include_pending", "limit", "page"]),
+    // Brokerage accounts only, and only on Redbark's Professional plan.
+    ("/holdings", &["account", "limit", "page"]),
+    ("/trades", &["account", "from", "to", "limit", "page"]),
 ];
 
 /// What can be asked for. There is no variant for anything that writes.
@@ -48,6 +51,8 @@ pub enum Endpoint<'a> {
     Accounts,
     Balances(&'a [AccountId]),
     Transactions { account: &'a AccountId, from: Date, to: Date, pending: bool },
+    Holdings(&'a AccountId),
+    Trades { account: &'a AccountId, from: Date, to: Date },
 }
 
 impl Endpoint<'_> {
@@ -69,6 +74,18 @@ impl Endpoint<'_> {
                     ("from", from.to_string()),
                     ("to", to.to_string()),
                     ("include_pending", pending.to_string()),
+                    ("limit", PAGE.into()),
+                ],
+            ),
+            Endpoint::Holdings(account) => {
+                ("/holdings", vec![("account", account.as_str().to_owned()), ("limit", PAGE.into())])
+            }
+            Endpoint::Trades { account, from, to } => (
+                "/trades",
+                vec![
+                    ("account", account.as_str().to_owned()),
+                    ("from", from.to_string()),
+                    ("to", to.to_string()),
                     ("limit", PAGE.into()),
                 ],
             ),
@@ -350,6 +367,8 @@ mod tests {
             Endpoint::Accounts,
             Endpoint::Balances(&accounts),
             Endpoint::Transactions { account: &account, from: date, to: date, pending: true },
+            Endpoint::Holdings(&account),
+            Endpoint::Trades { account: &account, from: date, to: date },
         ];
         for endpoint in endpoints {
             let url = endpoint.url(&base());
@@ -381,6 +400,11 @@ mod tests {
             "https://api.redbark.com/v2/me?expand=key",
             "https://api.redbark.com/v2/accounts?connection=conn_1&delete=true",
             "https://api.redbark.com/v2/transactions?account=acct_1&method=POST",
+            "https://api.redbark.com/v2/holdings/hld_1",
+            "https://api.redbark.com/v2/holdings?account=acct_1&from=2026-01-01",
+            "https://api.redbark.com/v2/trades/trd_1",
+            "https://api.redbark.com/v2/trades?account=acct_1&include_pending=true",
+            "https://api.redbark.com/v2/brokerage/link",
         ];
         for url in refused {
             assert!(!allowed(&base(), &Url::parse(url).unwrap()), "{url}");

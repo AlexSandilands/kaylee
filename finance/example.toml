@@ -30,6 +30,8 @@ recipients = []
 # id = "acct_..." only if two accounts have the same name.
 # A card can also have: due_day and statement_day (days of the month), and pays_from (the name of the account its
 # payment comes from). A due date on a weekend or a New Zealand public holiday moves to the next business day.
+# A brokerage account (one Redbark lists as brokerage, through SnapTrade) has role = "brokerage". Its holdings and
+# trades are read once a day, and only on Redbark's Professional plan.
 
 [[account]]
 name = "Joint Savings"
@@ -53,3 +55,8 @@ role = "card"
 #due_day = 20
 #statement_day = 25
 #pays_from = "Joint Streamline"
+
+# Once Redbark's Professional plan is on and the brokerage is connected:
+#[[account]]
+#name = "IBKR"
+#role = "brokerage"

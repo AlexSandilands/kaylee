@@ -15,7 +15,7 @@
 | `kaylee_aboard_list_tasks`, `kaylee_aboard_get_task` | Status, plan, pull request, how a run went |
 | `kaylee_projects_list`, `kaylee_projects_request` | Approved and requested projects, and the other machines with theirs; leaves a request for the owner |
 | `kaylee_mail_list_mailboxes`, `kaylee_mail_list`, `kaylee_mail_search`, `kaylee_mail_read` | Reads mail, once it is set up |
-| `kaylee_finance_accounts`, `kaylee_finance_balances`, `kaylee_finance_transactions`, `kaylee_finance_summary`, `kaylee_finance_subscriptions`, `kaylee_finance_cards`, `kaylee_finance_health` | [Read bank data](finance.md#kaylees-finance-tools) from Kaylee Finance, once it is set up. Never move money or change anything at a bank |
+| `kaylee_finance_accounts`, `kaylee_finance_balances`, `kaylee_finance_transactions`, `kaylee_finance_summary`, `kaylee_finance_subscriptions`, `kaylee_finance_cards`, `kaylee_finance_holdings`, `kaylee_finance_health` | [Read bank data and brokerage holdings](finance.md#kaylees-finance-tools) from Kaylee Finance, once it is set up. Never move money or change anything at a bank |
 | `kaylee_mail_mark_read`, `kaylee_mail_mark_unread`, `kaylee_mail_star`, `kaylee_mail_unstar`, `kaylee_mail_add_label`, `kaylee_mail_remove_label`, `kaylee_mail_move`, `kaylee_mail_archive` | [Change mail](mail.md#changing-mail): flags, labels, and moves between INBOX, Archive and your folders. Never send, delete, trash or mark as spam |
 
 - **Names.** Every tool is called `kaylee_<area>_<action>`, in lowercase with underscores, so that it is clear whose it

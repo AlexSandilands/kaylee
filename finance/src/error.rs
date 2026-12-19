@@ -60,6 +60,12 @@ impl Failure {
     pub fn from_redbark(kind: Kind, status: u16, code: Option<&str>, request_id: Option<&str>) -> Failure {
         let code = code.filter(|code| is_code(code)).unwrap_or("unrecognised");
         let request_id = request_id.filter(|id| is_request_id(id)).map(str::to_owned);
+        // Not the key's fault: the plan. The owner upgrades it, or takes the brokerage account out of the settings.
+        if code == "professional_required" {
+            let detail = "Redbark gives a brokerage account's holdings and trades only on its Professional plan. \
+                          Upgrade the plan, or take the account out of finance.toml";
+            return Failure { kind: Kind::Setup, code: code.into(), request_id, detail: detail.into() };
+        }
         let detail = match kind {
             Kind::Auth => format!(
                 "Redbark refused the key ({status}). The run stopped without retrying: check the key with `kaylee-finance check`"

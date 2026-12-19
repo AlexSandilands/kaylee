@@ -1,5 +1,6 @@
 //! Made-up data in Redbark's shapes: the five accounts the owner chose, by name, with invented transactions, and one
-//! business account that must never be fetched. Nothing here is real.
+//! business account that must never be fetched. A brokerage account, IBKR, has invented holdings and trades; only
+//! the brokerage tests add it to the settings. Nothing here is real.
 
 use jiff::{ToSpan, civil::Date};
 use serde_json::{Value, json};
@@ -10,6 +11,14 @@ pub const COIN_BAG: &str = "acct_CoinBag01";
 pub const VAULT: &str = "acct_Vault01";
 pub const VISA: &str = "acct_Visa01";
 pub const BUSINESS: &str = "acct_Business01";
+pub const IBKR: &str = "acct_Ibkr01";
+
+/// Added to `SETTINGS` by the tests of brokerage accounts.
+pub const BROKERAGE_SETTING: &str = r#"
+[[account]]
+name = "IBKR"
+role = "brokerage"
+"#;
 
 pub const SETTINGS: &str = r#"
 [redbark]
@@ -50,7 +59,7 @@ pub fn me(scopes: &[&str]) -> Value {
 }
 
 pub fn connections() -> Vec<Value> {
-    ["conn_Bank01", "conn_Business01"]
+    let mut found: Vec<Value> = ["conn_Bank01", "conn_Business01"]
         .iter()
         .map(|id| {
             json!({ "id": id, "object": "connection", "provider": "akahu", "category": "banking",
@@ -59,7 +68,13 @@ pub fn connections() -> Vec<Value> {
                 "metadata": null, "livemode": true, "created": "2025-01-01T00:00:00.000Z",
                 "updated": "2026-12-18T20:00:00.000Z" })
         })
-        .collect()
+        .collect();
+    found.push(json!({ "id": "conn_Broker01", "object": "connection", "provider": "snaptrade",
+        "category": "brokerage", "institution": { "id": "inst_st_ibkr", "name": "Example Broker", "logo": null },
+        "status": "active", "consent": null, "accounts": null, "account_count": 1,
+        "last_refreshed_at": "2026-12-18T20:00:00.000Z", "metadata": null, "livemode": true,
+        "created": "2025-01-01T00:00:00.000Z", "updated": "2026-12-18T20:00:00.000Z" }));
+    found
 }
 
 pub fn account(id: &str, name: &str, kind: &str, connection: &str) -> Value {
@@ -79,6 +94,63 @@ pub fn accounts() -> Vec<Value> {
         account(VAULT, "The Vault", "savings", "conn_Bank01"),
         account(VISA, "Visa Platinum Rewards", "credit_card", "conn_Bank01"),
         account(BUSINESS, "Business Cheque", "transaction", "conn_Business01"),
+        brokerage_account(IBKR, "IBKR"),
+    ]
+}
+
+/// Redbark does not document a brokerage account's `type`; `category` is what tells them apart.
+pub fn brokerage_account(id: &str, name: &str) -> Value {
+    json!({ "id": id, "object": "account_item", "connection": "conn_Broker01", "provider": "snaptrade",
+        "category": "brokerage", "name": name, "nickname": null, "type": "margin",
+        "institution": { "id": "inst_st_ibkr", "name": "Example Broker", "logo": null },
+        "account_number": "****0000", "currency": "usd", "status": "available",
+        "last_updated_at": "2026-12-18T20:00:00.000Z", "livemode": true,
+        "created": "2025-01-01T00:00:00.000Z", "updated": "2026-12-18T20:00:00.000Z" })
+}
+
+fn money(amount: i64, currency: &str) -> Value {
+    json!({ "amount": amount, "currency": currency })
+}
+
+/// One position, with the amounts of a whole holding: price per share and value in minor units.
+pub fn holding(id: &str, symbol: &str, name: &str, currency: &str, quantity: &str, prices: [i64; 4]) -> Value {
+    let [average, current, value, gain] = prices;
+    json!({ "id": id, "object": "holding", "account": IBKR, "instrument_id": format!("ins_{symbol}"),
+        "symbol": symbol, "name": name, "exchange": null, "currency": currency, "quantity": quantity,
+        "average_price": money(average, currency), "current_price": money(current, currency),
+        "market_value": money(value, currency), "unrealized_pnl": money(gain, currency),
+        "positions": [{ "quantity": quantity, "average_price": money(average, currency),
+            "current_price": money(current, currency), "market_value": money(value, currency),
+            "unrealized_pnl": money(gain, currency) }],
+        "livemode": true })
+}
+
+/// Three made-up positions, one of them fractional, in two currencies.
+pub fn holdings() -> Vec<Value> {
+    vec![
+        holding("hld_vti", "VTI", "Vanguard Total Stock Market ETF", "usd", "12.5", [21_050, 28_512, 356_400, 93_275]),
+        holding("hld_fnz", "FNZ", "Smartshares NZ Top 50 ETF", "nzd", "300", [610, 655, 196_500, 13_500]),
+        holding("hld_btc", "IBIT", "iShares Bitcoin Trust", "usd", "0.000125", [4_100, 5_200, 1, 0]),
+    ]
+}
+
+pub fn trade(id: &str, day: &str, symbol: &str, kind: &str, quantity: &str, currency: &str, price: i64) -> Value {
+    let units: f64 = quantity.parse().unwrap();
+    let total = (price as f64 * units).round() as i64 * if kind == "buy" { -1 } else { 1 };
+    json!({ "id": id, "object": "trade", "account": IBKR, "symbol": symbol, "name": null, "type": kind,
+        "quantity": quantity, "price": money(price, currency), "currency": currency,
+        "total_amount": money(total, currency), "fees": money(-100, currency), "trade_date": day,
+        "settlement_date": null, "description": format!("{} {quantity} {symbol}", kind.to_uppercase()),
+        "livemode": true })
+}
+
+/// Trades over two years; the oldest is past a first run's window.
+pub fn trades() -> Vec<Value> {
+    vec![
+        trade("trd_old", "2025-06-02", "VTI", "buy", "10", "usd", 21_000),
+        trade("trd_fnz", "2026-09-15", "FNZ", "buy", "100", "nzd", 640),
+        trade("trd_vti", "2026-11-03T14:30:00Z", "VTI", "buy", "2.5", "usd", 27_800),
+        trade("trd_ibit", "2026-12-10", "IBIT", "buy", "0.000125", "usd", 4_100),
     ]
 }
 

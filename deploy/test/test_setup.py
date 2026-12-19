@@ -606,7 +606,9 @@ class Services(ScriptTest):
 # What `setup finance` asks, in order: the settings (as root), age (as root), whether the key is installed, the
 # check (as root) and the timers (as root). The package's hooks made the user and its folder already.
 FINANCE_ALL = ["y"] * 6
-FINANCE_TIMERS = "kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer"
+FINANCE_TIMERS = (
+    "kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-holdings.timer kaylee-finance-backup.timer"
+)
 
 
 class FinanceSetup(ScriptTest):
@@ -722,6 +724,17 @@ class FinanceSetup(ScriptTest):
         self.ran("kaylee-finance-sync@regular.service", 13)
         self.assertIn("one should have run since", self.run_script("status finance", works=False))
         self.ran("kaylee-finance-sync@regular.service", 1)
+
+        # The holdings run shows only once an account is a brokerage, and says why it fails.
+        self.assertNotIn("holdings:", self.run_script("status finance"))
+        original = settings.read_text()
+        settings.write_text(original + '\n[[account]]\nname = "IBKR"\nrole = "brokerage"\n')
+        self.assertIn("holdings: has not run yet", self.run_script("status finance"))
+        self.ran("kaylee-finance-sync@holdings.service", 2, "exit-code", 78)
+        self.assertIn("Professional plan", self.run_script("status finance", works=False))
+        self.ran("kaylee-finance-sync@holdings.service", 2)
+        self.assertIn("All well", self.run_script("status finance"))
+        settings.write_text(original)
 
         soon = time.strftime("%Y-%m-%d", time.localtime(time.time() + 10 * 86400))
         settings.write_text(settings.read_text().replace(expires, soon))

@@ -11,7 +11,8 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::{Failure, Result};
 
 /// Every migration, in order. A new one goes at the end with the next number, and never changes an earlier one.
-pub const MIGRATIONS: &[(u32, &str)] = &[(1, include_str!("migrations/0001_initial.sql"))];
+pub const MIGRATIONS: &[(u32, &str)] =
+    &[(1, include_str!("migrations/0001_initial.sql")), (2, include_str!("migrations/0002_brokerage.sql"))];
 
 pub fn latest() -> u32 {
     MIGRATIONS.last().map_or(0, |(version, _)| *version)
@@ -131,6 +132,31 @@ mod tests {
             check(&open(&path).unwrap());
             assert!(folder.path().join(format!("finance.db.before-v{start}")).exists());
         }
+    }
+
+    #[test]
+    fn the_runs_survive_version_2_making_their_table_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("finance.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0].1).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO sync_runs (kind, started_at, outcome, transactions_new) VALUES ('reread', 't', 'ok', 7)",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let kept: (String, i64, i64) = conn
+            .query_row("SELECT kind, transactions_new, holdings FROM sync_runs", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(kept, ("reread".into(), 7, 0));
+        conn.execute("INSERT INTO sync_runs (kind, started_at) VALUES ('holdings', 't')", []).unwrap();
+        assert!(conn.execute("INSERT INTO sync_runs (kind, started_at) VALUES ('other', 't')", []).is_err());
     }
 
     #[test]

@@ -18,7 +18,8 @@ STATE="${KAYLEE_TEST_STATE:-/var/lib/kaylee}"
 ETC="${KAYLEE_TEST_ETC:-/etc/kaylee}"
 FINANCE_SETTINGS="$ETC/finance.toml"
 # Kaylee Finance's timers, and where its Redbark key is, encrypted. Both belong to root.
-FINANCE_TIMERS=(kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer)
+FINANCE_TIMERS=(kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-holdings.timer
+    kaylee-finance-backup.timer)
 FINANCE_KEY=/etc/credstore.encrypted/redbark-api-key
 # The read service behind Kaylee's finance tools, and the socket it answers on.
 FINANCE_SERVE=kaylee-finance-serve.service

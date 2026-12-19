@@ -487,10 +487,10 @@ enable_finance_timers() {
         system_is_enabled "$timer" || missing+=("$timer")
     done
     if ((${#missing[@]} == 0)); then
-        echo "ok     the timers: a sync every 2 hours from 06:00, the reread at 03:00, the backup at 03:30"
+        echo "ok     the timers: a sync every 2 hours from 06:00, the reread at 03:00, the backup at 03:30, holdings at 10:30"
         return 0
     fi
-    as_root "The timers: a sync every 2 hours from 06:00 to midnight, the last 90 days again at 03:00, and a backup at 03:30." \
+    as_root "The timers: a sync every 2 hours from 06:00 to midnight, the last 90 days again at 03:00, a backup at 03:30, and brokerage holdings at 10:30." \
         /usr/bin/systemctl enable --now "${missing[@]}"
 }
 

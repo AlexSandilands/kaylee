@@ -1,6 +1,7 @@
 //! The sync against a fake Redbark, with made-up data only: what is fetched and kept, what is never fetched, retries
 //! and faults, duplicates, and that the key never leaks.
 
+mod brokerage;
 mod dashboard;
 mod fake;
 mod fixtures;
@@ -57,6 +58,9 @@ impl World {
             accounts: fixtures::accounts(),
             balances: fixtures::balances(),
             transactions: fixtures::transactions(),
+            holdings: fixtures::holdings(),
+            trades: fixtures::trades(),
+            professional: true,
             page_size: 7,
             oldest: Some(jiff::civil::date(2025, 1, 1)),
             expected_key: key.into(),

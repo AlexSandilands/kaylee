@@ -1,0 +1,14 @@
+# Once a day: what each brokerage account holds, and its new trades. 10:30 in New Zealand is after the US market
+# has closed. With no account of role "brokerage" in finance.toml, the run reads nothing and ends.
+[Unit]
+Description=Kaylee Finance: read the brokerage holdings and trades, daily
+Documentation=file:///usr/share/doc/kaylee/docs/finance.md
+
+[Timer]
+OnCalendar=*-*-* 10:30:00 Pacific/Auckland
+Persistent=true
+RandomizedDelaySec=10min
+Unit=kaylee-finance-sync@holdings.service
+
+[Install]
+WantedBy=timers.target

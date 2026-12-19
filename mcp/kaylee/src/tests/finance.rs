@@ -12,6 +12,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("kaylee_finance_balances", "balances"),
     ("kaylee_finance_cards", "cards"),
     ("kaylee_finance_health", "health"),
+    ("kaylee_finance_holdings", "holdings"),
     ("kaylee_finance_subscriptions", "subscriptions"),
     ("kaylee_finance_summary", "summary"),
     ("kaylee_finance_transactions", "transactions"),
@@ -113,6 +114,7 @@ async fn each_tool_asks_its_one_question_with_the_parameters_as_given() {
         ("kaylee_finance_balances", range.clone()),
         ("kaylee_finance_cards", json!({})),
         ("kaylee_finance_health", json!({})),
+        ("kaylee_finance_holdings", json!({ "from": "2026-11-01", "to": "2026-11-30", "accounts": ["acc_9"] })),
         ("kaylee_finance_subscriptions", json!({ "include_stopped": true })),
         ("kaylee_finance_summary", range.clone()),
         ("kaylee_finance_transactions", search.clone()),
@@ -140,9 +142,11 @@ async fn each_tool_asks_its_one_question_with_the_parameters_as_given() {
     // Left out, the parameters stay out: the service has the defaults.
     kaylee.call("kaylee_finance_transactions", range.clone()).await.unwrap();
     kaylee.call("kaylee_finance_subscriptions", json!({})).await.unwrap();
+    kaylee.call("kaylee_finance_holdings", json!({})).await.unwrap();
     let asked = service.questions();
     assert!(asked.contains(&json!({ "query": "transactions", "from": "2026-11-01", "to": "2026-11-30" })));
     assert!(asked.contains(&json!({ "query": "subscriptions" })));
+    assert!(asked.contains(&json!({ "query": "holdings" })));
 
     // A parameter Kaylee does not know does not reach the service, and no caller picks another query.
     let mut extra = range.clone();
@@ -208,12 +212,13 @@ async fn the_tools_send_only_parameters_the_service_takes() {
     let (kaylee, _service) = with_finance().await;
     let tools = kaylee.ask("tools/list", json!({})).await["tools"].as_array().unwrap().clone();
     let query = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../finance/src/query");
-    let source: String = ["accounts.rs", "summary.rs", "recurring.rs", "transactions.rs"]
+    let source: String = ["accounts.rs", "holdings.rs", "summary.rs", "recurring.rs", "transactions.rs"]
         .iter()
         .map(|file| fs::read_to_string(query.join(file)).unwrap())
         .collect();
     let structs = [
         ("balances", "Balances"),
+        ("holdings", "Holdings"),
         ("summary", "Summary"),
         ("subscriptions", "Subscriptions"),
         ("transactions", "Transactions"),
