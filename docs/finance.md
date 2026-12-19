@@ -53,7 +53,7 @@ which has the owner's five accounts.
 key_expires_on = "2027-12-19"
 
 [backup]
-recipients = ["age1..."]     # age public keys; see Backups
+recipients = ["age1pq1..."]  # age public keys; see Backups
 
 [serve]
 owner_uid = 1000             # the user the MCP server runs as (`id -u`); never 0
@@ -233,11 +233,16 @@ copy to `age`, which encrypts it to the public keys in `finance.toml`:
 
 ```toml
 [backup]
-recipients = ["age1..."]
+recipients = ["age1pq1..."]
 ```
 
-Make the key pair with `age-keygen` on another device, and keep the private key (`AGE-SECRET-KEY-1…`) in your password
-manager, never on the host. The plain copy never touches the disk, and nothing on the host can read a backup back.
+Make the key pair with `age-keygen` on another device, and keep the private key (`AGE-SECRET-KEY-PQ-1…`) in your
+password manager, never on the host. `age-keygen -pq` makes a post-quantum key (ML-KEM-768 with X25519), since age
+1.3, and plain `age-keygen` does too since age 1.4: its public key is `age1pq1…`, 1959 characters long. A classic X25519
+key (`age1…`, 62 characters, from an older age or `age-keygen -pq=false`) works too. The list may hold several keys,
+but all of one kind: age will not encrypt to both at once, so a mixed list is refused. Plugin keys, such as
+`age1yubikey1…`, are refused, as their plugins would have to run in the backup unit. A post-quantum key needs age 1.3
+or newer on the host; Arch has it. An older age would take it for a plugin's, and the backup would fail. The plain copy never touches the disk, and nothing on the host can read a backup back.
 Without a recipient there is no backup, and the run fails, so `kaylee status` shows it.
 
 The backups are `/var/lib/kaylee-finance/backups/finance-YYYY-MM-DD.db.age`. The newest 14 stay, and the newest of

@@ -10,8 +10,9 @@
 [backup]
 # Nightly backups are encrypted to these age public keys. Make the key pair on another device with age-keygen, and
 # keep the private key in your password manager, never on this machine. Without one, nothing is backed up.
+# age-keygen -pq makes a post-quantum key (age1pq1…, one long line); a classic age1… key works too, but not both kinds.
 recipients = []
-#recipients = ["age1..."]
+#recipients = ["age1pq1..."]
 
 [serve]
 # The read service answers questions over its socket only to programs of this user: yours, which runs Kaylee's MCP

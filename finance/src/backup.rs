@@ -433,7 +433,9 @@ mod tests {
         assert!(!target.exists());
     }
 
-    /// With the real age, when it is installed: CI installs it. The private key is made here and thrown away.
+    /// With the real age, when it is installed: CI installs it. The private keys are made here and thrown away: a
+    /// post-quantum one and a classic one when that age can make both (1.3 and newer, with `-pq`), and otherwise the
+    /// classic one it makes.
     #[test]
     fn round_trip_through_the_real_age() {
         let (age, keygen) = (Path::new("/usr/bin/age"), Path::new("/usr/bin/age-keygen"));
@@ -446,9 +448,22 @@ mod tests {
             eprintln!("skipped: age is not installed");
             return;
         }
+        let probe = tempfile::tempdir().unwrap();
+        let post_quantum = Command::new(&keygen).arg("-pq").arg("-o").arg(probe.path().join("key")).output().unwrap();
+        if post_quantum.status.success() {
+            assert!(round_trip(&age, &keygen, &["-pq"]).starts_with("age1pq1"));
+            assert!(!round_trip(&age, &keygen, &["-pq=false"]).starts_with("age1pq1"));
+        } else {
+            assert!(!round_trip(&age, &keygen, &[]).starts_with("age1pq1"));
+        }
+    }
+
+    /// Makes a key pair with `age-keygen` and these arguments, backs up to its public key and restores with its
+    /// private one. Gives the public key.
+    fn round_trip(age: &Path, keygen: &Path, arguments: &[&str]) -> String {
         let keys = tempfile::tempdir().unwrap();
         let identity = keys.path().join("identity");
-        let made = Command::new(&keygen).arg("-o").arg(&identity).output().unwrap();
+        let made = Command::new(keygen).args(arguments).arg("-o").arg(&identity).output().unwrap();
         assert!(made.status.success());
         let public = String::from_utf8(made.stderr).unwrap().trim().trim_start_matches("Public key: ").to_owned();
         assert!(crate::settings::is_age_recipient(&public), "{public}");
@@ -461,7 +476,7 @@ mod tests {
             database: &database,
             folder: &backups,
             recipients: std::slice::from_ref(&public),
-            age: &age,
+            age,
             today: date("2026-12-19"),
             log: Log::kept(),
         }
@@ -471,10 +486,11 @@ mod tests {
         assert!(sealed.starts_with(b"age-encryption.org/v1"));
         assert!(!sealed.windows(15).any(|w| w == b"SQLite format 3"));
 
-        let plain = Command::new(&age).arg("-d").arg("-i").arg(&identity).arg(&written).output().unwrap();
+        let plain = Command::new(age).arg("-d").arg("-i").arg(&identity).arg(&written).output().unwrap();
         assert!(plain.status.success());
         let restored = restore(&mut plain.stdout.as_slice(), &database, "roundtrip").unwrap();
         assert_eq!(restored.runs, 1);
         assert!(restored.aside.is_some());
+        public
     }
 }
