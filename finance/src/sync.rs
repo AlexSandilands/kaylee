@@ -110,7 +110,12 @@ impl Sync<'_> {
              WHERE id = ?1",
             params![
                 run_id,
-                Timestamp::now().to_string(),
+                // The run's start and how long it took: the real time, and the fake one in tests.
+                jiff::SignedDuration::try_from(started.elapsed())
+                    .ok()
+                    .and_then(|took| self.now.checked_add(took).ok())
+                    .unwrap_or(self.now)
+                    .to_string(),
                 outcome,
                 failure.map(|failure| failure.code.clone()),
                 failure.and_then(|failure| failure.request_id.clone()),

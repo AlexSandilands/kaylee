@@ -242,6 +242,14 @@ finance_status() {
     run_status kaylee-finance-sync@regular.service sync 12
     run_status kaylee-finance-sync@reread.service reread 36
     run_status kaylee-finance-backup.service backup 36
+    if ! system_is_enabled "$FINANCE_SERVE"; then
+        echo "   tools:    off; the read service is not set up (kaylee setup finance)"
+    elif system_is_active "$FINANCE_SERVE"; then
+        echo "   tools:    the read service is running"
+    else
+        echo "   tools:    the read service is not running"
+        problems+=("$FINANCE_SERVE is not running, so the finance tools get no answers. Why: journalctl -u $FINANCE_SERVE -n 20")
+    fi
     key_expiry_status
     funnel_status
     echo "   log:      journalctl -u 'kaylee-finance-*'"
@@ -343,7 +351,7 @@ To set it up again: kaylee setup. To remove the rest, run what applies:
 
 Kaylee Finance is not stopped by this. To stop it, and then to delete the bank data and its backups too:
 
-    sudo /usr/bin/systemctl disable --now ${FINANCE_TIMERS[*]}
+    sudo /usr/bin/systemctl disable --now ${FINANCE_TIMERS[*]} $FINANCE_SERVE
     sudo /usr/bin/rm -r /var/lib/kaylee-finance $FINANCE_KEY
 EOF
     return "$failed"

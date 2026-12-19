@@ -8,12 +8,15 @@ mod backup;
 mod db;
 mod error;
 mod log;
+mod query;
 mod redbark;
 mod secret;
+mod serve;
 mod settings;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod text;
 
 use std::{
     fs::File,
@@ -46,11 +49,15 @@ usage: kaylee-finance check        one request to Redbark: the key works, and ho
        kaylee-finance backup       an encrypted copy of the database, to the age keys in finance.toml
        kaylee-finance restore      put back a plain database read from stdin, once it checks out:
                                    age -d -i IDENTITY FILE | kaylee-finance restore
+       kaylee-finance serve        answer the owner's questions over /run/kaylee-finance/query.sock, read only
        kaylee-finance settings     check /etc/kaylee/finance.toml, and say what it asks for (no names)
        kaylee-finance version";
 
 /// Where the database is when systemd does not say (`StateDirectory=kaylee-finance`).
 const STATE: &str = "/var/lib/kaylee-finance";
+/// Where the socket goes when systemd does not say (`RuntimeDirectory=kaylee-finance`), and its name.
+const RUNTIME: &str = "/run/kaylee-finance";
+const SOCKET: &str = "query.sock";
 
 /// The release this was built from, or "dev". `packaging/PKGBUILD` sets it.
 pub const VERSION: &str = match option_env!("KAYLEE_VERSION") {
@@ -81,6 +88,7 @@ fn main() -> ExitCode {
             _ => return usage(),
         },
         ["backup"] => backup(),
+        ["serve"] => serve(),
         ["restore"] => restore(),
         ["settings"] => Settings::load(Path::new(settings::PATH), 0).map(|settings| println!("{}", settings.summary())),
         ["sync", ref flags @ ..] => match sync_kind(flags) {
@@ -225,6 +233,30 @@ fn restore() -> Result<()> {
         None => println!("There was no database before."),
     }
     Ok(())
+}
+
+/// `serve`: the read service, until it is stopped. No key, and nothing it does writes the database.
+fn serve() -> Result<()> {
+    let settings = Settings::load(Path::new(settings::PATH), 0)?;
+    if settings.serve.owner_uid.is_none() {
+        return Err(Failure::setup("set [serve] owner_uid in finance.toml to your user's number (id -u)"));
+    }
+    let state = state();
+    let folder = std::env::var_os("RUNTIME_DIRECTORY")
+        .and_then(|dirs| dirs.to_str().and_then(|dirs| dirs.split(':').next()).map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(RUNTIME));
+    let service = std::sync::Arc::new(serve::Serve {
+        database: state.join("finance.db"),
+        backups: state.join("backups"),
+        settings: PathBuf::from(settings::PATH),
+        settings_owner: 0,
+        log: Log::to_stderr(),
+    });
+    runtime().block_on(async {
+        let listener = serve::bind(&folder.join(SOCKET))?;
+        eprintln!("answering on {}", folder.join(SOCKET).display());
+        service.run(listener).await
+    })
 }
 
 /// `sync.lock` in the state folder, held until the run ends.

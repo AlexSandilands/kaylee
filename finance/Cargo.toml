@@ -10,10 +10,10 @@ description = "Kaylee Finance: reads bank data from Redbark into a local databas
 [dependencies]
 # Reading from Redbark: HTTPS GET only, see src/redbark/client.rs
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }
 url = "2"
 
-# The database and the settings
+# The database, the settings, and the read service's socket
 rusqlite = { version = "0.44", features = ["backup", "bundled", "serialize"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

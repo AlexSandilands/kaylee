@@ -20,6 +20,9 @@ FINANCE_SETTINGS="$ETC/finance.toml"
 # Kaylee Finance's timers, and where its Redbark key is, encrypted. Both belong to root.
 FINANCE_TIMERS=(kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer)
 FINANCE_KEY=/etc/credstore.encrypted/redbark-api-key
+# The read service behind Kaylee's finance tools, and the socket it answers on.
+FINANCE_SERVE=kaylee-finance-serve.service
+FINANCE_SOCKET=/run/kaylee-finance/query.sock
 # The backup unit runs exactly this one. Only the tests change it here.
 AGE="${KAYLEE_TEST_AGE:-/usr/bin/age}"
 ME="$(id -un)"
@@ -79,6 +82,7 @@ linger_state() { loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo 
 is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 # The same for system units, which belong to root: Kaylee Finance's. Reading their state needs no root.
 system_is_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
+system_is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
 finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }
 
 # last_run <unit>: "<unix time> <result> <exit status>" of its last run, or nothing if it has not run.

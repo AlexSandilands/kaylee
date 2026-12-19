@@ -61,12 +61,15 @@ case "$name $*" in
     "sudo /usr/bin/systemd-tmpfiles "*) ;;
     "kaylee-finance settings")
         [[ ! -e $FAKE/settings-wrong ]] || { echo "kaylee-finance: finance.toml: it names no [[account]]" >&2; exit 78; }
-        echo "5 accounts to sync (1 card, 1 everyday, 3 savings)." ;;
+        echo "5 accounts to sync (1 card, 1 everyday, 3 savings)."
+        [[ -e $FAKE/no-owner-uid ]] || echo "The read service answers user $(id -u)." ;;
     "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service")
         [[ ! -e $FAKE/check-fails ]] || exit 1
         printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=0\n' "$(date +%s)" >"$FAKE/show-kaylee-finance-sync@check.service" ;;
-    "sudo /usr/bin/systemctl enable --now "*) for unit in "${@:4}"; do touch "$FAKE/system-enabled-$unit"; done ;;
+    "sudo /usr/bin/systemctl enable --now "*)
+        for unit in "${@:4}"; do touch "$FAKE/system-enabled-$unit" "$FAKE/system-active-$unit"; done ;;
     "systemctl is-enabled --quiet "*) [[ -e $FAKE/system-enabled-${!#} ]] ;;
+    "systemctl is-active --quiet "*) [[ -e $FAKE/system-active-${!#} ]] ;;
     "systemctl show --timestamp=unix "*)
         cat "$FAKE/show-${!#}" 2>/dev/null || printf 'Result=success\nExecMainExitTimestamp=\nExecMainStatus=0\n' ;;
     "systemctl "*)
@@ -602,7 +605,7 @@ class Services(ScriptTest):
 
 # What `setup finance` asks, in order: the settings (as root), age (as root), whether the key is installed, the
 # check (as root) and the timers (as root). The package's hooks made the user and its folder already.
-FINANCE_ALL = ["y"] * 5
+FINANCE_ALL = ["y"] * 6
 FINANCE_TIMERS = "kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer"
 
 
@@ -632,14 +635,16 @@ class FinanceSetup(ScriptTest):
                 "sudo /usr/bin/pacman -S --needed age",
                 "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service",
                 f"sudo /usr/bin/systemctl enable --now {FINANCE_TIMERS}",
+                "sudo /usr/bin/systemctl enable --now kaylee-finance-serve.service",
             ],
         )
+        self.assertIn("Kaylee's MCP server is not set up", output)
         self.assertIn("5 accounts to sync", output)
         self.assertIn("kaylee-finance-sync@backfill.service", output)
         self.assertEqual((self.etc / "finance.toml").read_text(), (REPO / "finance/example.toml").read_text())
         # Again: nothing left to ask, and nothing runs as root.
         self.forget_calls()
-        output = self.run_script("setup finance", ["y"] * 5)
+        output = self.run_script("setup finance", ["y"] * 6)
         self.assertNotIn("[y/N] ", output)
         self.assertNotIn("systemd-creds", output)
         self.assertEqual(self.calls("sudo"), [])
@@ -677,6 +682,24 @@ class FinanceSetup(ScriptTest):
         self.run_script("setup finance", ["n"], works=False)
         self.assertEqual(self.calls("sudo"), [])
 
+    def test_the_tools_need_owner_uid_and_then_a_line_in_the_servers_settings(self):
+        self.set("no-owner-uid", "")
+        output = self.run_script("setup finance", FINANCE_ALL)
+        self.assertIn(f"owner_uid = {os.getuid()}", output)
+        self.assertIn("finance tools stay off", output)
+        self.assertNotIn("kaylee-finance-serve", " ".join(self.calls("sudo")))
+
+        (self.fake / "no-owner-uid").unlink()
+        env = self.home / ".config/kaylee/kaylee.env"
+        env.parent.mkdir(parents=True, exist_ok=True)
+        env.write_text("KAYLEE_PORT=8765\n")
+        self.run_script("setup finance", ["y", "n"])
+        self.assertNotIn("KAYLEE_FINANCE_SOCKET", env.read_text())
+        output = self.run_script("setup finance", ["y"])
+        self.assertIn("every signed-in caller of Kaylee can read your bank data", output)
+        self.assertEqual(env.read_text(), "KAYLEE_PORT=8765\n\nKAYLEE_FINANCE_SOCKET=/run/kaylee-finance/query.sock\n")
+        self.assertIn("kept   the finance setting", self.run_script("setup finance"))
+
     def test_status(self):
         self.assertIn("not in use", self.run_script("status finance"))
         self.run_script("setup finance", FINANCE_ALL)
@@ -690,6 +713,7 @@ class FinanceSetup(ScriptTest):
         self.assertIn("sync:     60 minutes ago, ok", output)
         self.assertIn(f"key:      expires {expires}", output)
         self.assertIn("All well", output)
+        self.assertIn("tools:    the read service is running", output)
         # The same in the whole status, where nothing else is set up.
         self.assertIn("== Kaylee Finance", self.run_script("status"))
 
@@ -707,6 +731,11 @@ class FinanceSetup(ScriptTest):
         self.assertIn("puts port 8790, the bank dashboard, on the internet", self.run_script("status finance", works=False))
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}}')
         self.run_script("status finance")
+
+        (self.fake / "system-active-kaylee-finance-serve.service").unlink()
+        self.assertIn("kaylee-finance-serve.service is not running", self.run_script("status finance", works=False))
+        (self.fake / "system-enabled-kaylee-finance-serve.service").unlink()
+        self.assertIn("tools:    off", self.run_script("status finance"))
 
         (self.fake / "system-enabled-kaylee-finance-backup.timer").unlink()
         self.assertIn("kaylee-finance-backup.timer is off", self.run_script("status finance", works=False))

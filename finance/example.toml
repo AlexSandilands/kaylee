@@ -13,9 +13,16 @@
 recipients = []
 #recipients = ["age1..."]
 
+[serve]
+# The read service answers questions over its socket only to programs of this user: yours, which runs Kaylee's MCP
+# server. `id -u` shows the number. The service does not start until it is set.
+#owner_uid = 1000
+
 # Only these accounts are synced. Every other one is left out, and nothing about it is fetched or stored.
 # name: the account's name or nickname in Redbark, exactly. role: everyday, savings, card or brokerage.
 # id = "acct_..." only if two accounts have the same name.
+# A card can also have: due_day and statement_day (days of the month), and pays_from (the name of the account its
+# payment comes from). A due date on a weekend or a New Zealand public holiday moves to the next business day.
 
 [[account]]
 name = "Joint Savings"
@@ -36,3 +43,6 @@ role = "savings"
 [[account]]
 name = "Visa Platinum Rewards"
 role = "card"
+#due_day = 20
+#statement_day = 25
+#pays_from = "Joint Streamline"

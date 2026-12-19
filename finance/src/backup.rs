@@ -36,7 +36,7 @@ fn name_for(date: Date) -> String {
     format!("finance-{date}.db.age")
 }
 
-fn date_of(name: &str) -> Option<Date> {
+pub fn date_of(name: &str) -> Option<Date> {
     let date = name.strip_prefix("finance-")?.strip_suffix(".db.age")?;
     // Exactly YYYY-MM-DD, so that no other file can ever match.
     (date.len() == 10 && date.bytes().all(|b| b.is_ascii_digit() || b == b'-')).then(|| date.parse().ok())?

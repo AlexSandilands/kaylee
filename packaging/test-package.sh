@@ -38,6 +38,7 @@ cat >/tmp/expected <<'EOF'
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-backup.service
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-backup.timer
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-reread.timer
+-rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-serve.service
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-sync.timer
 -rw-r--r-- root/root usr/lib/systemd/system/kaylee-finance-sync@.service
 -rw-r--r-- root/root usr/lib/sysusers.d/kaylee-finance.conf
@@ -107,8 +108,8 @@ step "systemd accepts the units"
 as_tester env XDG_RUNTIME_DIR=/tmp systemd-analyze --user verify \
     /usr/lib/systemd/user/kaylee-mcp.service /usr/lib/systemd/user/claude-rc@kaylee.service &>/tmp/verify || true
 if grep -Ei 'kaylee|claude-rc' /tmp/verify; then fail "systemd complains"; fi
-finance_units=(kaylee-finance-sync@regular.service kaylee-finance-backup.service kaylee-finance-sync.timer
-    kaylee-finance-reread.timer kaylee-finance-backup.timer)
+finance_units=(kaylee-finance-sync@regular.service kaylee-finance-backup.service kaylee-finance-serve.service
+    kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-backup.timer)
 systemd-analyze verify "${finance_units[@]/#//usr/lib/systemd/system/}" &>/tmp/verify || true
 if grep -Ei 'kaylee' /tmp/verify; then fail "systemd complains about Kaylee Finance's units"; fi
 
@@ -116,7 +117,7 @@ step "Kaylee Finance: its own user and folder, and units that keep it in"
 [[ "$(getent passwd kaylee-finance)" == *:/usr/bin/nologin ]] || fail "no kaylee-finance user, or it has a shell"
 [ "$(stat -c '%a %U' /var/lib/kaylee-finance /var/lib/kaylee-finance/backups)" = "700 kaylee-finance
 700 kaylee-finance" ] || fail "the folders: $(stat -c '%n %a %U' /var/lib/kaylee-finance /var/lib/kaylee-finance/backups)"
-for unit in kaylee-finance-sync@regular.service kaylee-finance-backup.service; do
+for unit in kaylee-finance-sync@regular.service kaylee-finance-backup.service kaylee-finance-serve.service; do
     # 2.0 at most: --threshold makes it fail above that.
     systemd-analyze security --offline=true --threshold=20 "/usr/lib/systemd/system/$unit" >/tmp/score ||
         { cat /tmp/score; fail "$unit is not hardened enough"; }
@@ -127,6 +128,23 @@ grep -l LoadCredentialEncrypted /usr/lib/systemd/system/kaylee-finance-* >/tmp/c
     fail "the Redbark key goes to the sync only, not: $(cat /tmp/credentials)"
 says "never runs as root" /usr/lib/kaylee/kaylee-finance version
 [ "$(runuser -u kaylee-finance -- /usr/lib/kaylee/kaylee-finance version)" = "$version" ] || fail "kaylee-finance version"
+
+step "Kaylee Finance's read service answers the owner's user, and nobody else"
+sed "s/^#owner_uid = .*/owner_uid = $(id -u tester)/" /usr/share/kaylee/finance.toml >/etc/kaylee/finance.toml
+install -d -m 755 -o kaylee-finance -g kaylee-finance /tmp/kaylee-finance
+runuser -u kaylee-finance -- env RUNTIME_DIRECTORY=/tmp/kaylee-finance STATE_DIRECTORY=/var/lib/kaylee-finance \
+    /usr/lib/kaylee/kaylee-finance serve &>/tmp/serve.log &
+serve=$!
+for _ in $(seq 50); do [ -S /tmp/kaylee-finance/query.sock ] && break; sleep 0.1; done
+ask='import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect("/tmp/kaylee-finance/query.sock")
+s.sendall(b"{\"query\": \"accounts\"}\n"); s.shutdown(socket.SHUT_WR)
+print(s.makefile().read(), end="")'
+[[ "$(as_tester python3 -c "$ask")" == *"the first sync has not run"* ]] || fail "the owner's user got no answer"
+[ -z "$(runuser -u nobody -- python3 -c "$ask")" ] || fail "another user got an answer"
+kill "$serve"
+grep -q "hung up on user" /tmp/serve.log || fail "the read service did not log the stranger: $(cat /tmp/serve.log)"
+rm /etc/kaylee/finance.toml
 
 step "Removes cleanly, and leaves what belongs to root's decisions"
 pacman -R --noconfirm kaylee >/dev/null

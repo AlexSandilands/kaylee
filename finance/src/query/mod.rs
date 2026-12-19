@@ -1,0 +1,226 @@
+//! The fixed questions the read service answers: for Kaylee's MCP tools over the socket, and for the dashboard.
+//!
+//! A question is a JSON object naming one `query` kind and its parameters. It never carries SQL: each kind is a
+//! function here, and each parameter is checked (dates, ranges, ids from the list of included accounts, page sizes)
+//! before it reaches a query, where it is bound and never spliced in. The database is opened read only and with
+//! `query_only`, so SQLite itself refuses any write. Every answer says how old its data is.
+
+mod accounts;
+mod cards;
+mod health;
+pub mod holidays;
+mod recurring;
+mod summary;
+mod transactions;
+
+use std::{path::Path, time::Duration};
+
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+
+use crate::{db, settings::Settings, sync::HOME_ZONE, text};
+
+/// The longest range one question may cover, in days, both ends counted.
+pub const MOST_DAYS: i32 = 366;
+/// The most transactions in one answer.
+pub const MOST_ROWS: usize = 500;
+/// The longest question the socket reads.
+pub const MAX_QUESTION: usize = 16 * 1024;
+/// With no good sync for this long, every answer says its data is stale.
+pub const STALE_HOURS: i64 = 12;
+
+/// What a question is answered from.
+pub struct Ctx<'a> {
+    pub conn: &'a Connection,
+    pub settings: &'a Settings,
+    pub now: Timestamp,
+    /// The folder of the encrypted backups, for `health`.
+    pub backups: &'a Path,
+}
+
+impl Ctx<'_> {
+    /// Today in New Zealand.
+    pub fn today(&self) -> Date {
+        self.now.to_zoned_datetime(zone()).date()
+    }
+}
+
+pub fn zone() -> TimeZone {
+    TimeZone::get(HOME_ZONE).unwrap_or(TimeZone::UTC)
+}
+
+/// Why a question got no answer. The words are ours; a database error names tables and columns, never values.
+#[derive(Debug, PartialEq)]
+pub struct Refused(pub String);
+
+pub type Answer<T = Map<String, Value>> = Result<T, Refused>;
+
+impl From<rusqlite::Error> for Refused {
+    fn from(error: rusqlite::Error) -> Refused {
+        Refused(format!("the database could not be read: {error}"))
+    }
+}
+
+pub fn refuse<T>(why: impl Into<String>) -> Answer<T> {
+    Err(Refused(why.into()))
+}
+
+/// The query kinds there are. The MCP tools and the dashboard ask only these.
+pub const KINDS: &[&str] = &["accounts", "balances", "cards", "health", "subscriptions", "summary", "transactions"];
+
+/// Opens the database read only, with `query_only` too. SQLite still needs to make its shared-memory file beside a
+/// database in WAL mode, which is why the folder stays writable for the service.
+pub fn open_read_only(path: &Path) -> Answer<Connection> {
+    if !path.exists() {
+        return refuse("there is no data yet: the first sync has not run");
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != db::latest() {
+        return refuse(format!(
+            "the database is at version {version} and this release reads version {}: the next sync updates it",
+            db::latest()
+        ));
+    }
+    Ok(conn)
+}
+
+/// Answers one question, given as JSON.
+pub fn answer(ctx: &Ctx, question: &Value) -> Answer {
+    let Value::Object(fields) = question else {
+        return refuse("a question is a JSON object");
+    };
+    let mut params = fields.clone();
+    let kind = match params.remove("query") {
+        Some(Value::String(kind)) if KINDS.contains(&kind.as_str()) => kind,
+        _ => return refuse(format!("a question names its query, one of: {}", KINDS.join(", "))),
+    };
+    let params = Value::Object(params);
+    let mut data = match kind.as_str() {
+        "accounts" => accounts::accounts(ctx, parse(params)?)?,
+        "balances" => accounts::balances(ctx, parse(params)?)?,
+        "cards" => cards::cards(ctx, parse(params)?)?,
+        "health" => health::health(ctx, parse(params)?)?,
+        "subscriptions" => recurring::subscriptions(ctx, parse(params)?)?,
+        "summary" => summary::summary(ctx, parse(params)?)?,
+        _ => transactions::transactions(ctx, parse(params)?)?,
+    };
+    let as_of = last_good_sync(ctx.conn)?;
+    let stale = as_of.is_none_or(|at| ctx.now.duration_since(at).as_hours() >= STALE_HOURS);
+    data.insert("as_of".into(), json!(as_of.map(|at| at.to_string())));
+    data.insert("stale".into(), json!(stale));
+    Ok(data)
+}
+
+/// A question with no parameters.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nothing {}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Answer<T> {
+    serde_json::from_value(params).map_err(|why| Refused(format!("the parameters: {why}")))
+}
+
+/// When the newest sync that worked, at least in part, ended.
+pub fn last_good_sync(conn: &Connection) -> Answer<Option<Timestamp>> {
+    let at: Option<String> =
+        conn.query_row("SELECT max(finished_at) FROM sync_runs WHERE outcome IN ('ok', 'partial')", [], |row| {
+            row.get(0)
+        })?;
+    Ok(at.and_then(|at| at.parse().ok()))
+}
+
+/// `from` and `to`, both `YYYY-MM-DD` and both counted, at most `MOST_DAYS` apart.
+pub fn range(from: &str, to: &str) -> Answer<(Date, Date)> {
+    let day = |text: &str, name: &str| match (text.len(), text.parse::<Date>()) {
+        (10, Ok(day)) => Ok(day),
+        _ => refuse(format!("{name} must be a date like 2026-12-01")),
+    };
+    let (from, to) = (day(from, "from")?, day(to, "to")?);
+    if to < from {
+        return refuse("to is before from");
+    }
+    if (to - from).get_days() + 1 > MOST_DAYS {
+        return refuse(format!("a question covers at most {MOST_DAYS} days; ask again for each part"));
+    }
+    Ok((from, to))
+}
+
+/// An account Kaylee syncs, as answers show it.
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub nickname: Option<String>,
+    pub role: String,
+    pub kind: Option<String>,
+    pub currency: Option<String>,
+}
+
+impl Account {
+    pub fn brief(&self) -> Value {
+        json!({ "id": self.id, "name": self.name, "role": self.role })
+    }
+}
+
+/// The included accounts: everyday first, then savings, cards and brokerage.
+pub fn included(conn: &Connection) -> Answer<Vec<Account>> {
+    let mut query = conn.prepare(
+        "SELECT id, name, nickname, role, type, currency FROM accounts WHERE included = 1
+         ORDER BY CASE role WHEN 'everyday' THEN 0 WHEN 'savings' THEN 1 WHEN 'card' THEN 2 ELSE 3 END, name, id",
+    )?;
+    let rows = query.query_map([], |row| {
+        Ok(Account {
+            id: row.get(0)?,
+            name: text::clean(&row.get::<_, String>(1)?),
+            nickname: text::clean_opt(row.get::<_, Option<String>>(2)?.as_deref()),
+            role: row.get(3)?,
+            kind: text::clean_opt(row.get::<_, Option<String>>(4)?.as_deref()),
+            currency: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The accounts a question names, or all included ones if it names none. An id that is not one of them is refused.
+pub fn chosen(conn: &Connection, ids: &[String]) -> Answer<Vec<Account>> {
+    let all = included(conn)?;
+    if ids.is_empty() {
+        return Ok(all);
+    }
+    if ids.len() > 50 {
+        return refuse("name at most 50 accounts");
+    }
+    let mut picked = Vec::new();
+    for (number, id) in ids.iter().enumerate() {
+        match all.iter().find(|account| account.id == *id) {
+            Some(account) if !picked.iter().any(|taken: &Account| taken.id == account.id) => {
+                picked.push(account.clone())
+            }
+            Some(_) => {}
+            None => {
+                return refuse(format!(
+                    "account number {} is not an included account; kaylee_finance_accounts lists their ids",
+                    number + 1
+                ));
+            }
+        }
+    }
+    Ok(picked)
+}
+
+/// The ids, as JSON for `json_each`, so a list is bound as one parameter.
+pub fn ids_json(accounts: &[Account]) -> String {
+    Value::from(accounts.iter().map(|account| account.id.as_str()).collect::<Vec<_>>()).to_string()
+}
+
+pub fn into_map(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => unreachable!("answers are built as objects"),
+    }
+}

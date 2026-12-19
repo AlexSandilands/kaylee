@@ -494,6 +494,48 @@ enable_finance_timers() {
         /usr/bin/systemctl enable --now "${missing[@]}"
 }
 
+# The read service answers only the user that owner_uid in the settings names, and Kaylee's MCP server asks it
+# when its own settings name the socket.
+start_finance_tools() {
+    local summary
+    summary="$("$LIB/kaylee-finance" settings 2>/dev/null)" || return 1
+    if [[ "$summary" != *"The read service answers user $(id -u)."* ]]; then
+        if [[ "$summary" == *"The read service answers user "* ]]; then
+            echo "note   owner_uid in $FINANCE_SETTINGS is not your user, so the finance tools would get no answers"
+        fi
+        printf '\nFor Kaylee'\''s finance tools, add this to %s, then run this again:\n\n' "$FINANCE_SETTINGS"
+        printf '    [serve]\n    owner_uid = %s\n\nwith: sudoedit %s\n' "$(id -u)" "$FINANCE_SETTINGS"
+        return 1
+    fi
+    if system_is_enabled "$FINANCE_SERVE"; then
+        echo "ok     the read service for Kaylee's finance tools"
+    else
+        as_root "The read service answers Kaylee's finance tools: only your user, and only reading." \
+            /usr/bin/systemctl enable --now "$FINANCE_SERVE" || return 1
+    fi
+    add_finance_setting
+}
+
+add_finance_setting() {
+    local line="KAYLEE_FINANCE_SOCKET=$FINANCE_SOCKET"
+    if [[ ! -e "$MCP_ENV" ]]; then
+        echo "note   Kaylee's MCP server is not set up. Once it is, run this again for its finance tools"
+        return 0
+    fi
+    if grep -q '^KAYLEE_FINANCE_SOCKET=' "$MCP_ENV"; then
+        echo "kept   the finance setting in $MCP_ENV"
+        return 0
+    fi
+    printf '\nWith this line, every signed-in caller of Kaylee can read your bank data, but never move money:\n\n%s\n\n' \
+        "$line"
+    if ! confirm "Add it at the end of $MCP_ENV?"; then
+        echo "Not added. The finance tools stay off until it is there."
+        return 0
+    fi
+    printf '\n%s\n' "$line" >>"$MCP_ENV"
+    echo "done   added the finance setting to $MCP_ENV. To turn the tools on: kaylee restart mcp"
+}
+
 setup_finance() {
     step "Kaylee Finance"
     [[ -x "$LIB/kaylee-finance" ]] || fail "$LIB/kaylee-finance is missing; this package has no Kaylee Finance"
@@ -508,6 +550,7 @@ setup_finance() {
     else
         echo "Nothing syncs until the timers are on. Run this again for them."
     fi
+    start_finance_tools || echo "Kaylee's finance tools stay off until then."
     echo
     echo "To check it later: kaylee status. More in $FINANCE_DOCS"
 }

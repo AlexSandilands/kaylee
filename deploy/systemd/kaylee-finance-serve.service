@@ -1,0 +1,65 @@
+# Kaylee Finance's read service: answers fixed questions about the bank data over /run/kaylee-finance/query.sock,
+# for Kaylee's MCP server and its kaylee_finance_* tools. It answers only the user named by owner_uid in
+# /etc/kaylee/finance.toml, opens the database read only, holds no key and has no network.
+[Unit]
+Description=Kaylee Finance: the read service for Kaylee's finance tools
+Documentation=file:///usr/share/doc/kaylee/docs/finance.md
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=kaylee-finance
+Group=kaylee-finance
+ExecStart=/usr/lib/kaylee/kaylee-finance serve
+Restart=on-failure
+RestartSec=5
+# A wrong setting does not get better by restarting.
+RestartPreventExitStatus=78
+# SQLite makes its shared-memory file beside a database in WAL mode even to read it, so the folder stays writable.
+# The database itself is opened read only, with query_only. The backups are only looked at.
+StateDirectory=kaylee-finance
+StateDirectoryMode=0700
+ReadOnlyPaths=/var/lib/kaylee-finance/backups
+# The socket is open to every user, in a folder every user can enter: who may ask is checked on each connection.
+RuntimeDirectory=kaylee-finance
+RuntimeDirectoryMode=0755
+MemoryMax=512M
+TasksMax=64
+
+# Hardening, as for the backup. Not PrivateUsers=: in a user namespace of its own, the service would see every
+# caller as "nobody", and could not tell the owner from anyone else.
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+DevicePolicy=closed
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

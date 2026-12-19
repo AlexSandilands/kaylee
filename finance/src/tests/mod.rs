@@ -4,6 +4,8 @@
 mod fake;
 mod fixtures;
 mod leak;
+mod query;
+mod serve;
 mod sync;
 
 use std::time::Duration;
