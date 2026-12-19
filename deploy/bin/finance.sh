@@ -31,10 +31,16 @@ EOF
 }
 
 restore() {
-    local file="$1" restore="$LIB/kaylee-finance restore" units=("${FINANCE_TIMERS[@]}")
+    local file="$1" restore="$LIB/kaylee-finance restore" units=("${FINANCE_TIMERS[@]}") again again_words="timers"
     # Shown inside a command, so only plain characters, and nothing that a shell would expand.
     [[ "$file" =~ ^/[A-Za-z0-9._/-]+\.age$ ]] ||
         fail "give the backup's full path, like /var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
+    # Step 1 stops the read service too, so step 3 starts it again if setup turned it on.
+    again=("${units[@]}")
+    if system_is_enabled "$FINANCE_SERVE"; then
+        again+=("$FINANCE_SERVE")
+        again_words="timers and the read service"
+    fi
     cat <<EOF
 To put back $file, run these three steps in a terminal here.
 The database in use now is moved aside, never deleted, and nothing is replaced until the copy checks out.
@@ -49,9 +55,9 @@ The database in use now is moved aside, never deleted, and nothing is replaced u
 
     sudo -v && bash -c 'sudo cat "\$1" | age -d -i <(systemd-ask-password -n "age identity:") | sudo -u kaylee-finance $restore' - $file
 
-3. Start the timers again, and check:
+3. Start the $again_words again, and check:
 
-    sudo /usr/bin/systemctl start ${units[*]}
+    sudo /usr/bin/systemctl start ${again[*]}
     kaylee status
 
 The database that was in use stays in /var/lib/kaylee-finance as finance.db.before-restore-<time>.

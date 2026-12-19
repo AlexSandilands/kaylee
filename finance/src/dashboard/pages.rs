@@ -318,6 +318,9 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
             out.push_str("</div>\n");
         }
         let holdings = list(&account["holdings"]);
+        if holdings.is_empty() && !account["day"].is_null() {
+            out.push_str("<p class=\"note\">It held nothing.</p>\n");
+        }
         if !holdings.is_empty() {
             out.push_str(
                 "<div class=\"scroll\"><table class=\"rows\"><thead><tr><th scope=\"col\">Holding</th>\
@@ -492,10 +495,11 @@ fn subscription_row(item: &Value, today: Date) -> String {
             .map_or(String::new(), |last| format!("Stopped, last {}", esc(&day(last, today)))),
     };
     format!(
-        "<tr><th scope=\"row\">{}<div class=\"muted\">{}, {}</div>{}</th><td class=\"num\">{}</td>\
+        "<tr><th scope=\"row\">{}<div class=\"muted\">{}{}, {}</div>{}</th><td class=\"num\">{}</td>\
          <td class=\"date\">{next}</td><td class=\"num\">{}</td></tr>\n",
         esc(text(item, "payee")),
         esc(&cadence(text(item, "cadence"))),
+        if item["amount"] == "varies" { ", amount varies" } else { "" },
         esc(text(item, "account_name")),
         changes.join(" "),
         money(item, "typical_amount", currency).map_or(String::new(), |typical| amount(typical, currency)),

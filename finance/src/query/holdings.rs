@@ -57,22 +57,22 @@ pub fn holdings(ctx: &Ctx, ask: Holdings) -> Answer {
 
 /// The newest snapshot of one account on or before `to`, with its totals.
 fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
-    let day: Option<String> = ctx
+    // The newest read, which may have found nothing: then the account is empty, not as it was before.
+    let read: Option<(String, String)> = ctx
         .conn
         .query_row(
-            "SELECT max(day) FROM holdings_snapshots WHERE account_id = ?1 AND day <= ?2",
+            "SELECT day, fetched_at FROM holdings_reads WHERE account_id = ?1 AND day <= ?2 ORDER BY day DESC LIMIT 1",
             params![account.id, to.to_string()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?
-        .flatten();
+        .optional()?;
+    let (day, fetched_at) = read.unzip();
     let mut holdings = Vec::new();
     let mut totals: BTreeMap<String, (i64, i64)> = BTreeMap::new();
-    let mut fetched_at = None;
     if let Some(day) = &day {
         let mut query = ctx.conn.prepare(
             "SELECT symbol, name, exchange, currency, quantity, average_price, current_price, market_value,
-                    unrealized_pnl, value_currency, fetched_at
+                    unrealized_pnl, value_currency
              FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2
              ORDER BY market_value IS NULL, market_value DESC, symbol",
         )?;
@@ -84,7 +84,6 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
             };
             let value: Option<i64> = row.get(7)?;
             let pnl: Option<i64> = row.get(8)?;
-            fetched_at = Some(row.get::<_, String>(10)?);
             Ok((
                 value_currency.clone().zip(value).map(|(currency, value)| (currency, value, pnl.unwrap_or(0))),
                 json!({

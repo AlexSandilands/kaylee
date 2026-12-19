@@ -61,7 +61,7 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
     for account in included(ctx.conn)? {
         if account.role == "brokerage" {
             let fetched: Option<String> = ctx.conn.query_row(
-                "SELECT max(fetched_at) FROM holdings_snapshots WHERE account_id = ?1",
+                "SELECT max(fetched_at) FROM holdings_reads WHERE account_id = ?1",
                 [&account.id],
                 |row| row.get(0),
             )?;

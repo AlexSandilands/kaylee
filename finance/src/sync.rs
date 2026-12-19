@@ -255,6 +255,11 @@ impl Sync<'_> {
             for holding in &holdings {
                 insert_holding(&tx, holding, today, self.now)?;
             }
+            tx.execute(
+                "INSERT INTO holdings_reads (account_id, day, fetched_at, holdings) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (account_id, day) DO UPDATE SET fetched_at = excluded.fetched_at, holdings = excluded.holdings",
+                params![id.as_str(), today.to_string(), self.now.to_string(), holdings.len() as i64],
+            )?;
             let (new, changed) = upsert_trades(&tx, &trades, self.now)?;
             tx.commit()?;
             counts.holdings += holdings.len() as u32;

@@ -24,6 +24,16 @@ CREATE TABLE holdings_snapshots (
     PRIMARY KEY (account_id, day, holding_id)
 ) STRICT;
 
+-- Each day an account's holdings were read, even when it held nothing: an empty answer is news too, so the
+-- question shows the account empty rather than an older day's positions, and health sees that it was read.
+CREATE TABLE holdings_reads (
+    account_id TEXT NOT NULL REFERENCES accounts (id),
+    day        TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    holdings   INTEGER NOT NULL,
+    PRIMARY KEY (account_id, day)
+) STRICT;
+
 -- Upserted on Redbark's id, like posted transactions. Never deleted.
 CREATE TABLE trades (
     id              TEXT PRIMARY KEY,

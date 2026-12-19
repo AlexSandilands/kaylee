@@ -3,7 +3,9 @@
 //!
 //! Payments are grouped by payee (letters only, so dates and reference numbers in a description do not split a
 //! group) and currency. A group is recurring when at least 80% of the gaps between its payments fit one cadence, and
-//! at least 80% of its amounts are within 20% of their median. Transfers between included accounts never count.
+//! at least 80% of its amounts are within 20% of their median. Weekly and fortnightly ones must be nearly the same
+//! each time (80% within 2%): a varying amount every week is shopping, such as groceries or fuel, not a bill. Monthly
+//! and rarer ones may vary, as a power bill does, and say so. Transfers between included accounts never count.
 
 use std::collections::BTreeMap;
 
@@ -82,6 +84,13 @@ fn recurring(rows: &[&Row], today: Date) -> Option<Value> {
     if middle_size <= 0 || !most(near, sizes.len()) {
         return None;
     }
+    let fixed = most(
+        sizes.iter().filter(|size| (**size - middle_size).abs().saturating_mul(50) <= middle_size).count(),
+        sizes.len(),
+    );
+    if !fixed && cadence.per_year > 12 {
+        return None;
+    }
     let last = rows.last()?;
     let typical = median(&mut sizes.split_off(sizes.len().saturating_sub(3)));
     let next = last.date.checked_add((cadence.step)()).ok()?;
@@ -107,6 +116,7 @@ fn recurring(rows: &[&Row], today: Date) -> Option<Value> {
         "cadence": cadence.name,
         "currency": currency,
         "typical_amount": money(typical, currency),
+        "amount": if fixed { "fixed" } else { "varies" },
         "last_amount": money(last.amount.saturating_neg(), currency),
         "previous_amount": previous_amount,
         "annual_cost": money(typical.saturating_mul(cadence.per_year), currency),
@@ -230,5 +240,36 @@ mod tests {
     fn payees_group_without_numbers() {
         assert_eq!(key("STREAMFLIX 0312 AUCKLAND NZ ref 9"), "streamflix auckland nz ref");
         assert_eq!(key("1234"), "");
+    }
+
+    fn payments(amounts: &[i64], days_apart: i32) -> Vec<Row> {
+        let start = jiff::civil::date(2026, 1, 5);
+        amounts
+            .iter()
+            .enumerate()
+            .map(|(at, amount)| Row {
+                id: format!("txn_{at}"),
+                account: "acct_1".into(),
+                date: start.checked_add(Span::new().days(days_apart * at as i32)).unwrap(),
+                amount: -amount,
+                currency: "nzd".into(),
+                description: None,
+                merchant: Some("Payee".into()),
+                category: "uncategorised".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn weekly_spending_that_varies_is_shopping_but_a_monthly_bill_may_vary() {
+        let today = jiff::civil::date(2026, 3, 1);
+        let shop = payments(&[15_000, 15_400, 14_800, 15_900, 15_200, 15_600], 7);
+        assert!(recurring(&shop.iter().collect::<Vec<_>>(), today).is_none());
+        let plan = payments(&[1_299; 6], 7);
+        let plan = recurring(&plan.iter().collect::<Vec<_>>(), today).unwrap();
+        assert_eq!((plan["cadence"].as_str(), plan["amount"].as_str()), (Some("weekly"), Some("fixed")));
+        let power = payments(&[18_000, 21_000, 19_500, 17_200], 30);
+        let power = recurring(&power.iter().collect::<Vec<_>>(), jiff::civil::date(2026, 5, 1)).unwrap();
+        assert_eq!((power["cadence"].as_str(), power["amount"].as_str()), (Some("monthly"), Some("varies")));
     }
 }

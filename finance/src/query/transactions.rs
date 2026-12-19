@@ -143,7 +143,7 @@ pub fn transactions(ctx: &Ctx, ask: Transactions) -> Answer {
     let mut rows: Vec<Row> = found.collect::<Result<_, _>>()?;
     let next = (rows.len() > limit).then(|| {
         rows.truncate(limit);
-        rows.last().map(|last| format!("{}~{}", last.date, last.id))
+        rows.last().map(|last| format!("{}~{}", last.date, hex(&last.id)))
     });
 
     let pending = if ask.include_pending && after.is_none() {
@@ -167,10 +167,38 @@ pub fn transactions(ctx: &Ctx, ask: Transactions) -> Answer {
     })))
 }
 
-/// `DATE~ID`, as the last page ended. Checked, as it comes back from the caller.
+/// `DATE~ID`, as the last page ended, with the id in hex: Redbark's ids may hold any character the sync accepts,
+/// and every one must come back. Checked, as it comes back from the caller.
 fn read_cursor(cursor: &str) -> Option<(String, String)> {
     let (date, id) = cursor.split_once('~')?;
-    let id_ok =
-        (1..=120).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    (date.len() == 10 && date.parse::<Date>().is_ok() && id_ok).then(|| (date.to_owned(), id.to_owned()))
+    // The sync keeps ids of 1 to 200 bytes.
+    if !(2..=400).contains(&id.len()) || id.len() % 2 != 0 || date.len() != 10 || date.parse::<Date>().is_err() {
+        return None;
+    }
+    let bytes = (0..id.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(id.get(at..at + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    Some((date.to_owned(), String::from_utf8(bytes).ok()?))
+}
+
+fn hex(id: &str) -> String {
+    id.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cursor_brings_back_any_id_the_sync_keeps() {
+        for id in ["txn_1", "plaid:abc.def=", "ü-ñ", &"x".repeat(200)] {
+            let cursor = format!("2026-12-18~{}", hex(id));
+            assert_eq!(read_cursor(&cursor), Some(("2026-12-18".into(), id.to_owned())), "{id}");
+        }
+        for wrong in ["2026-12-18~", "2026-12-18~abc", "2026-12-18~zz", "2026-1-18~6162", "6162", "2026-12-18~ff"] {
+            assert_eq!(read_cursor(wrong), None, "{wrong}");
+        }
+        assert_eq!(read_cursor(&format!("2026-12-18~{}", "ab".repeat(201))), None);
+    }
 }

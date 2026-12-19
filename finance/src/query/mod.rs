@@ -31,6 +31,8 @@ pub const MOST_ROWS: usize = 500;
 pub const MAX_QUESTION: usize = 16 * 1024;
 /// With no good sync for this long, every answer says its data is stale.
 pub const STALE_HOURS: i64 = 12;
+/// Holdings are read once a day, so their answer is stale only after two.
+pub const HOLDINGS_STALE_HOURS: i64 = 48;
 
 /// What a question is answered from.
 pub struct Ctx<'a> {
@@ -112,8 +114,15 @@ pub fn answer(ctx: &Ctx, question: &Value) -> Answer {
         "summary" => summary::summary(ctx, parse(params)?)?,
         _ => transactions::transactions(ctx, parse(params)?)?,
     };
-    let as_of = last_good_sync(ctx.conn)?;
-    let stale = as_of.is_none_or(|at| ctx.now.duration_since(at).as_hours() >= STALE_HOURS);
+    // Holdings come from their own daily run, and the bank data from the regular and reread runs: neither makes
+    // the other look fresh.
+    let (kinds, hours) = if kind == "holdings" {
+        (&["holdings"][..], HOLDINGS_STALE_HOURS)
+    } else {
+        (&["regular", "reread"][..], STALE_HOURS)
+    };
+    let as_of = last_good_sync(ctx.conn, kinds)?;
+    let stale = as_of.is_none_or(|at| ctx.now.duration_since(at).as_hours() >= hours);
     data.insert("as_of".into(), json!(as_of.map(|at| at.to_string())));
     data.insert("stale".into(), json!(stale));
     Ok(data)
@@ -128,12 +137,14 @@ fn parse<T: DeserializeOwned>(params: Value) -> Answer<T> {
     serde_json::from_value(params).map_err(|why| Refused(format!("the parameters: {why}")))
 }
 
-/// When the newest sync that worked, at least in part, ended.
-pub fn last_good_sync(conn: &Connection) -> Answer<Option<Timestamp>> {
-    let at: Option<String> =
-        conn.query_row("SELECT max(finished_at) FROM sync_runs WHERE outcome IN ('ok', 'partial')", [], |row| {
-            row.get(0)
-        })?;
+/// When the newest sync of these kinds that worked, at least in part, ended.
+pub fn last_good_sync(conn: &Connection, kinds: &[&str]) -> Answer<Option<Timestamp>> {
+    let at: Option<String> = conn.query_row(
+        "SELECT max(finished_at) FROM sync_runs
+         WHERE outcome IN ('ok', 'partial') AND kind IN (SELECT value FROM json_each(?1))",
+        [Value::from(kinds.to_vec()).to_string()],
+        |row| row.get(0),
+    )?;
     Ok(at.and_then(|at| at.parse().ok()))
 }
 

@@ -253,7 +253,7 @@ give again; Redbark has about 7 years.
    database, `integrity_check` and `foreign_key_check`, and a version this release knows. Only then does it move the
    database in use aside, as `finance.db.before-restore-<time>` with its WAL files, and put the copy in its place. An
    older copy is migrated as usual. Nothing is deleted.
-3. Start the timers again.
+3. Start the timers again, and the read service if it was on.
 
 A test runs the whole round trip through the real `age` in CI, with a key pair it makes and throws away.
 
@@ -299,12 +299,15 @@ change anything at a bank, and all are marked read only.
 | `kaylee_finance_health` | The last good syncs, recent runs, stale accounts, the key's expiry and the newest backup |
 
 - **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
-- **Every answer has `as_of`**, when the newest sync that worked ended, and `stale`, true after 12 hours without one.
+- **Every answer has `as_of`**, when the newest regular or reread sync that worked ended, and `stale`, true after 12
+  hours without one. For holdings both come from the holdings run instead, stale after 48 hours.
 - **Ranges** are New Zealand days, both ends counted, at most 366 days.
 - **Transfers** between included accounts (the same amount out of one and into another, at most 3 days apart) are
   left out of spending and of subscriptions, and counted apart.
 - **Estimates say so.** Subscriptions are found from the transactions: payments to the same payee at a steady weekly
-  to yearly cadence and a steady amount (four weekly or fortnightly ones, three monthly or quarterly, two yearly). A card's due date comes from `due_day` in `finance.toml`, moved
+  to yearly cadence and a steady amount (four weekly or fortnightly ones, three monthly or quarterly, two yearly).
+  Weekly and fortnightly ones must be nearly the same each time, so the weekly shop is not one; a monthly or rarer
+  bill may vary, like power, and says `"amount": "varies"`. A card's due date comes from `due_day` in `finance.toml`, moved
   to the next working day past weekends and New Zealand's public holidays (Matariki is known to 2035). Its statement
   balance is estimated from the balance and the transactions since `statement_day`, as Redbark has no statements.
 - **Text** from the bank, such as descriptions and merchant names, has control and hidden characters taken out and is

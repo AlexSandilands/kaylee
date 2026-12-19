@@ -136,7 +136,7 @@ async fn transactions_filtered_and_paged() {
         "include_pending": true });
     let answer = asker.ask(pending.clone());
     assert_eq!(names(&answer["pending"], "merchant"), ["Fuel Stop", "Corner Cafe"]);
-    pending["cursor"] = json!("2026-12-18~txn_x");
+    pending["cursor"] = json!("2026-12-18~74786e5f78");
     assert_eq!(asker.ask(pending)["pending"], Value::Null);
 
     // Amounts either way, and the direction.
@@ -277,9 +277,17 @@ async fn subscriptions_from_two_years_of_payments() {
     assert_eq!(streamflix["account_name"], "Joint Streamline");
     let cloud = found.iter().find(|item| item["payee"] == "Cloud Storage Inc").unwrap();
     assert_eq!((cloud["currency"].as_str(), cloud["annual_cost"].as_str()), (Some("usd"), Some("59.88")));
+    assert_eq!(streamflix["amount"], "fixed");
     let payees = names(&answer["subscriptions"], "payee");
-    // Transfers, income, and an account that is not synced.
-    for never in ["Transfer to savings", "Transfer from everyday", "Employer Ltd", "Interest", "Business supplier"] {
+    // Transfers, income, an account that is not synced, and weekly shopping whose amount varies.
+    for never in [
+        "Fresh Grocer",
+        "Transfer to savings",
+        "Transfer from everyday",
+        "Employer Ltd",
+        "Interest",
+        "Business supplier",
+    ] {
         assert!(!payees.contains(&never.to_owned()), "{never} in {payees:?}");
     }
 }

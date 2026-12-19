@@ -762,10 +762,16 @@ class FinanceSetup(ScriptTest):
         self.assertIn(f"sudo cat \"$1\" | age -d -i <(systemd-ask-password", output)
         self.assertIn(f"sudo -u kaylee-finance {self.lib}/kaylee-finance restore' - {backup}", output)
         self.assertIn(f"sudo /usr/bin/systemctl stop {FINANCE_TIMERS}", output)
+        self.assertIn(f"Start the timers again, and check:\n\n    sudo /usr/bin/systemctl start {FINANCE_TIMERS}\n", output)
+        # With the read service on, step 1 stops it, so step 3 starts it again.
+        self.set("system-enabled-kaylee-finance-serve.service", "")
+        output = self.run_script(f"finance restore {backup}")
+        self.assertIn(f"sudo /usr/bin/systemctl start {FINANCE_TIMERS} kaylee-finance-serve.service\n", output)
         for wrong in ("finance restore backups/x.age", "finance restore /x/$(id).age", "finance restore", "finance x"):
             self.run_script(wrong, works=False)
         self.assertEqual(self.calls("sudo"), [])
-        self.assertEqual(self.calls("systemctl"), [])
+        # It only asks systemd; it changes nothing.
+        self.assertEqual({call.split()[1] for call in self.calls("systemctl")}, {"is-enabled"})
 
 
 class Supervisor(unittest.TestCase):

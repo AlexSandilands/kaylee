@@ -248,3 +248,40 @@ async fn the_log_of_a_holdings_run_names_no_holding_amount_or_account() {
         assert!(!log.contains(secret), "{secret} is in the log: {log}");
     }
 }
+
+#[tokio::test]
+async fn an_account_that_holds_nothing_is_shown_empty_and_still_counts_as_read() {
+    let world = with_brokerage().await;
+    world.sync(RunKind::Holdings).await.unwrap();
+    // Everything sold: the next day Redbark lists nothing.
+    world.fake.with(|data| data.holdings.clear());
+    world.sync_at(RunKind::Holdings, "2026-12-20T22:00:00Z").await.unwrap();
+    let later = "2026-12-20T23:00:00Z";
+    let answer = ask(&world, json!({ "query": "holdings" }), later).unwrap();
+    let account = &answer["accounts"][0];
+    assert_eq!(account["day"], "2026-12-21");
+    assert_eq!((account["holdings"].clone(), account["totals"].clone()), (json!([]), json!([])));
+    // The older day is still there for the history.
+    let history = account["history"].as_array().unwrap();
+    assert!(history.iter().all(|point| point["date"] == "2026-12-19"), "{history:?}");
+    // Read an hour ago, so not stale, though it holds nothing.
+    let problems = ask(&world, json!({ "query": "health" }), later).unwrap()["problems"].to_string();
+    assert!(!problems.contains("IBKR"), "{problems}");
+}
+
+#[tokio::test]
+async fn the_holdings_run_and_the_bank_runs_each_date_only_their_own_answers() {
+    let world = with_brokerage().await;
+    world.sync(RunKind::Holdings).await.unwrap();
+    let accounts = ask(&world, json!({ "query": "accounts" }), NOW).unwrap();
+    assert_eq!((accounts["as_of"].clone(), accounts["stale"].clone()), (json!(null), json!(true)));
+    let holdings = ask(&world, json!({ "query": "holdings" }), NOW).unwrap();
+    assert_eq!(holdings["stale"], false);
+    assert!(holdings["as_of"].is_string());
+
+    // A day and a half on, the bank data is stale; the holdings, read daily, not yet.
+    world.sync(RunKind::Regular).await.unwrap();
+    let later = "2026-12-20T10:00:00Z";
+    assert_eq!(ask(&world, json!({ "query": "accounts" }), later).unwrap()["stale"], true);
+    assert_eq!(ask(&world, json!({ "query": "holdings" }), later).unwrap()["stale"], false);
+}
