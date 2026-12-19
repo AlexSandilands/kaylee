@@ -390,7 +390,8 @@ for anything on any untagged device signed in as the owner, such as another user
 network it routes. That includes this host, where tailscaled serves the port to every program from the host's own
 address. So the login alone is not enough, and only the devices listed are let in; never list this host, so the
 dashboard cannot be opened from it at all. What is left is anything running on a listed device, and root here, which
-can read the database anyway. A device that is gone, or a changed address, only shuts the dashboard.
+can read the database anyway. A changed address only shuts the dashboard. Take a device out of `devices` when it
+leaves the tailnet: its address could later go to another device of yours.
 
 **The pages** are drawn on the host, with no fonts, images or scripts from anywhere else. One small script of its own
 does the tooltips and "Hide amounts"; it fetches nothing. Every answer has a strict Content Security Policy

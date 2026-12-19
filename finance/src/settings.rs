@@ -244,8 +244,13 @@ impl Settings {
             None => "The read service is off: [serve] owner_uid is not set.".into(),
         };
         let dashboard = match self.dashboard.allowed() {
-            Some(_) => " The dashboard is on, for one Tailscale login.",
-            None => " The dashboard is off: [dashboard] is not set.",
+            Some(allowed) => {
+                format!(
+                    " The dashboard is on, for one Tailscale login from {} device address(es).",
+                    allowed.devices.len()
+                )
+            }
+            None => " The dashboard is off: [dashboard] is not set.".into(),
         };
         format!(
             "{} accounts to sync ({}). The Redbark key expires: {expiry}. Backups are encrypted to {} age key(s). \

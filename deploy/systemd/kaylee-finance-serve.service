@@ -1,7 +1,7 @@
 # Kaylee Finance's read service: answers fixed questions about the bank data over /run/kaylee-finance/query.sock,
 # for Kaylee's MCP server and its kaylee_finance_* tools, and draws the dashboard on dashboard.sock beside it for
 # `tailscale serve`. It answers only the user named by owner_uid in /etc/kaylee/finance.toml, and the dashboard only
-# tailscaled, for the Tailscale login in [dashboard]. It opens the database read only, holds no key and has no network.
+# tailscaled, for the Tailscale login and devices in [dashboard]. It opens the database read only, holds no key and has no network.
 [Unit]
 Description=Kaylee Finance: the read service for Kaylee's finance tools
 Documentation=file:///usr/share/doc/kaylee/docs/finance.md

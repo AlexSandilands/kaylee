@@ -785,6 +785,10 @@ class FinanceSetup(ScriptTest):
         self.set("serve", '{"Services": {"svc:money": {"TCP": {"443": '
                  '{"TCPForward": "unix:run/kaylee-finance/./dashboard.sock"}}}}}')
         self.assertIn("forwards raw TCP on port 443", self.run_script("status finance", works=False))
+        # /var/run is a link to /run, which tailscaled follows.
+        self.set("serve", '{"TCP": {"443": {"TCPForward": "unix:/var/run/kaylee-finance/dashboard.sock"}}}')
+        if os.path.realpath("/var/run") == "/run":
+            self.assertIn("forwards raw TCP on port 443", self.run_script("status finance", works=False))
         self.set("serve", '{}')
 
         # This host's own addresses must not be among the dashboard's devices: tailscaled serves the port to every
@@ -799,6 +803,9 @@ class FinanceSetup(ScriptTest):
         self.assertNotIn("fd7a:115c:a1e0::99 is among", output)
         settings.write_text(dashboard.replace('"::ffff:100.70.0.1",', ""))
         self.assertNotIn("among the dashboard's devices", self.run_script("status finance"))
+        # Settings it cannot read are said, not passed over in silence.
+        settings.write_text(dashboard.replace("devices = [", "devices = [[", 1))
+        self.assertIn("could not be read here", self.run_script("status finance"))
         settings.write_text(original)
 
         (self.fake / "system-active-kaylee-finance-serve.service").unlink()

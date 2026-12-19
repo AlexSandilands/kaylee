@@ -248,9 +248,10 @@ import json, sys
 served = json.load(sys.stdin)
 import os.path
 def ours(target):
-    # unix:PATH, which tailscaled opens from /, so a path written another way is the same socket.
+    # unix:PATH, which tailscaled opens from /, following links: /var/run is /run.
     path = str(target or "").removeprefix("unix:")
-    return str(target or "").startswith("unix:") and os.path.normpath(os.path.join("/", path)) == sys.argv[1]
+    real = os.path.realpath
+    return str(target or "").startswith("unix:") and real(os.path.join("/", path)) == real(sys.argv[1])
 configs = [("bg", served)] + [("fg", one) for one in (served.get("Foreground") or {}).values()]
 for how, config in configs:
     funnel = config.get("AllowFunnel") or {}
@@ -284,16 +285,20 @@ take_off() {
 # owner's login. So this host must not be among the devices the dashboard lets in.
 devices_status() {
     command -v tailscale >/dev/null || return 0
-    local address
+    local found address
     # shellcheck disable=SC2046 # one argument for each address
-    for address in $(/usr/bin/python3 -Ic '
+    if ! found="$(/usr/bin/python3 -Ic '
 import ipaddress, sys, tomllib
 with open(sys.argv[1], "rb") as settings:
     devices = (tomllib.load(settings).get("dashboard") or {}).get("devices") or []
 plain = lambda text: (lambda a: getattr(a, "ipv4_mapped", None) or a)(ipaddress.ip_address(text))
 listed = {plain(device) for device in devices}
 print(" ".join(address for address in sys.argv[2:] if plain(address) in listed))' "$FINANCE_SETTINGS" $(tailscale ip 2>/dev/null) \
-        2>/dev/null); do
+        2>/dev/null)"; then
+        notes+=("the dashboard's devices in $FINANCE_SETTINGS could not be read here, so whether this host is among them is not checked")
+        return
+    fi
+    for address in $found; do
         problems+=("this host's own tailnet address $address is among the dashboard's devices in $FINANCE_SETTINGS, so any user here could open it. Take it out with sudoedit")
     done
 }

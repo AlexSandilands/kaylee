@@ -75,8 +75,9 @@ Each rule keeps a security property in one place, where a reviewer can see it.
   `finance.rs` is its only caller there. A test checks that every parameter a tool sends is a field the service takes.
 - **`finance/src/dashboard/` draws pages from `query/` answers only**, in the read service's process, never from SQL of
   its own. It listens on a socket that only tailscaled, as root, may use (`Door`). Its `guard` checks every request
-  before a page is drawn: the Tailscale headers, and the host, the login and the devices in `[dashboard]`. Every bit of bank text goes through `html::esc`; the snapshot tests in `finance/src/tests/dashboard.rs`
-  keep a hostile description from ever coming out as markup (`UPDATE_SNAPSHOTS=1` rewrites them after a change).
+  before a page is drawn: the Tailscale headers, and the host, the login and the devices in `[dashboard]`. Every bit
+  of bank text goes through `html::esc`; the snapshot tests in `finance/src/tests/dashboard.rs` keep a hostile
+  description from ever coming out as markup (`UPDATE_SNAPSHOTS=1` rewrites them after a change).
 - **Refusals are sentences for the caller**: `crate::refuse` and `crate::Result` from `error.rs`. They say what happened
   and who can change it. Do not pass on raw errors from T3, Aboard or IMAP without saying what they mean.
 - **Settings come from `config.rs`** only. A new one goes there, in `example.env`, and on the page that uses it.
