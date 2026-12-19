@@ -35,6 +35,7 @@ case "$name $*" in
     "loginctl show-user "*) cat "$FAKE/linger" ;;
     "tailscale status --self --json") echo '{"Self": {"DNSName": "box.example.ts.net."}}' ;;
     "tailscale serve status --json") cat "$FAKE/serve" 2>/dev/null || echo '{}' ;;
+    "tailscale ip") cat "$FAKE/ip" 2>/dev/null ;;
     # What really runs as root is only what changes nothing outside the test's folder.
     "sudo /usr/bin/install "*) exec "$@" ;;
     "sudo /usr/bin/loginctl enable-linger "*) echo yes >"$FAKE/linger" ;;
@@ -755,10 +756,57 @@ class FinanceSetup(ScriptTest):
         self.assertIn(f"the Redbark key expired on {yesterday}", output)
         settings.write_text(settings.read_text().replace(yesterday, soon))
 
-        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:8790": true}}')
-        self.assertIn("puts port 8790, the bank dashboard, on the internet", self.run_script("status finance", works=False))
+        # Funnel on any port, sending a path there to the dashboard, puts it on the internet.
+        dashboard = '{"Proxy": "unix:/run/kaylee-finance/dashboard.sock"}'
+        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}, "Web": {"box.example.ts.net:443": '
+                 '{"Handlers": {"/mcp": {"Proxy": "http://127.0.0.1:8765"}, "/money": ' + dashboard + '}}}}')
+        output = self.run_script("status finance", works=False)
+        self.assertIn("on port 443. Take it off: sudo /usr/bin/tailscale funnel --https=443 --set-path=/money off", output)
+        # The dashboard served to the tailnet alone, beside Funnel on 443, is as it should be.
+        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}, "Web": {"box.example.ts.net:8790": '
+                 '{"Handlers": {"/": ' + dashboard + '}}}}')
+        self.assertNotIn("on the internet", self.run_script("status finance"))
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}}')
         self.run_script("status finance")
+        # A raw TCP forward lets callers write Tailscale's headers themselves, on the tailnet or through Funnel.
+        tcp = '{"TCP": {"8790": {"TCPForward": "unix:/run/kaylee-finance/dashboard.sock"}}}'
+        self.set("serve", tcp)
+        output = self.run_script("status finance", works=False)
+        self.assertIn("forwards raw TCP on port 8790 to the bank dashboard", output)
+        self.assertIn("sudo /usr/bin/tailscale serve --tcp=8790 off", output)
+        # The same, run in a terminal rather than in the background, is found too.
+        self.set("serve", '{"Foreground": {"a1b2": ' + tcp + '}}')
+        output = self.run_script("status finance", works=False)
+        self.assertIn("forwards raw TCP on port 8790", output)
+        self.assertIn("Stop the `tailscale serve` or `funnel` running in a terminal", output)
+        self.set("serve", '{}')
+
+        # A Tailscale Service, and the socket's path written another way, are found too.
+        self.set("serve", '{"Services": {"svc:money": {"TCP": {"443": '
+                 '{"TCPForward": "unix:run/kaylee-finance/./dashboard.sock"}}}}}')
+        self.assertIn("forwards raw TCP on port 443", self.run_script("status finance", works=False))
+        # /var/run is a link to /run, which tailscaled follows.
+        self.set("serve", '{"TCP": {"443": {"TCPForward": "unix:/var/run/kaylee-finance/dashboard.sock"}}}')
+        if os.path.realpath("/var/run") == "/run":
+            self.assertIn("forwards raw TCP on port 443", self.run_script("status finance", works=False))
+        self.set("serve", '{}')
+
+        # This host's own addresses must not be among the dashboard's devices: tailscaled serves the port to every
+        # user here from them.
+        self.set("ip", "100.70.0.1\nfd7a:115c:a1e0::99")
+        original = settings.read_text()
+        dashboard = original.replace("[dashboard]", '[dashboard]\nlogin = "me@example.com"\ndevices = [\n  '
+                                     '"100.101.102.103",\n  "::ffff:100.70.0.1",\n]', 1)
+        settings.write_text(dashboard)
+        output = self.run_script("status finance", works=False)
+        self.assertIn("own tailnet address 100.70.0.1 is among the dashboard's devices", output)
+        self.assertNotIn("fd7a:115c:a1e0::99 is among", output)
+        settings.write_text(dashboard.replace('"::ffff:100.70.0.1",', ""))
+        self.assertNotIn("among the dashboard's devices", self.run_script("status finance"))
+        # Settings it cannot read are said, not passed over in silence.
+        settings.write_text(dashboard.replace("devices = [", "devices = [[", 1))
+        self.assertIn("could not be read here", self.run_script("status finance"))
+        settings.write_text(original)
 
         (self.fake / "system-active-kaylee-finance-serve.service").unlink()
         self.assertIn("kaylee-finance-serve.service is not running", self.run_script("status finance", works=False))

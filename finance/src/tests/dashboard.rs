@@ -1,7 +1,7 @@
-//! The dashboard: only the owner's login, through Tailscale from the tailnet and never through Funnel, gets a page;
-//! every answer has the strict headers; nothing but GET and HEAD is answered; and the pages, drawn from made-up data
-//! at a fixed time, match their snapshots in `snapshots/`. `UPDATE_SNAPSHOTS=1 cargo test dashboard` writes them
-//! again, to be read before they are committed.
+//! The dashboard: only Tailscale may open its socket; only the owner's login, through Tailscale from the tailnet and
+//! never through Funnel, gets a page; every answer has the strict headers; nothing but GET and HEAD is answered; and
+//! the pages, drawn from made-up data at a fixed time, match their snapshots in `snapshots/`.
+//! `UPDATE_SNAPSHOTS=1 cargo test dashboard` writes them again, to be read before they are committed.
 
 use std::{collections::HashMap, os::unix::fs::MetadataExt, path::PathBuf, sync::Arc};
 
@@ -20,14 +20,19 @@ use crate::{
 
 const HOST: &str = "host.tail-test.ts.net";
 const LOGIN: &str = "owner@example.com";
+/// The owner's phone, in both of its spellings.
+const DEVICES: &str = "devices = [\"100.101.102.103\", \"fd7a:115c:a1e0::1\"]";
 
 fn settings_text(dashboard: bool) -> String {
     let cards = fixtures::SETTINGS.replace(
         "role = \"card\"",
         "role = \"card\"\ndue_day = 20\nstatement_day = 25\npays_from = \"Joint Streamline\"",
     );
-    let dashboard =
-        if dashboard { format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n") } else { String::new() };
+    let dashboard = if dashboard {
+        format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n{DEVICES}\n")
+    } else {
+        String::new()
+    };
     format!("[serve]\nowner_uid = 1000\n{dashboard}{cards}{}", fixtures::BROKERAGE_SETTING)
 }
 
@@ -118,16 +123,17 @@ async fn start(dashboard: bool) -> Site {
         settings_owner: std::fs::metadata("/proc/self").unwrap().uid(),
         log: log.clone(),
     });
+    // On a port here, so that reqwest can send the headers; the socket has its own test below.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(dashboard::run(serve, listener));
+    tokio::spawn(async move { axum::serve(listener, dashboard::app(serve)).await });
     Site { address, log, world, settings }
 }
 
-/// What Tailscale sends with a request from the owner's phone on the tailnet.
+/// What Tailscale sends over the socket with a request from the owner's phone on the tailnet.
 fn owner() -> Vec<(&'static str, String)> {
     vec![
-        ("host", format!("{HOST}:8790")),
+        ("x-forwarded-host", format!("{HOST}:8790")),
         ("x-forwarded-for", "100.101.102.103".into()),
         ("tailscale-user-login", LOGIN.into()),
         ("tailscale-user-name", "Owner".into()),
@@ -175,13 +181,19 @@ async fn only_the_owner_through_tailscale_sees_a_page() {
         ("from the internet", with(&[("x-forwarded-for", Some("160.79.104.10"))])),
         ("from this machine", with(&[("x-forwarded-for", Some("127.0.0.1"))])),
         ("from no address", with(&[("x-forwarded-for", None)])),
+        // Tailscale sends the owner's login for anything on any of the owner's devices, and for any program on this
+        // host, from its own address: only the devices in the settings are let in.
+        ("from another of the owner's devices", with(&[("x-forwarded-for", Some("100.70.0.1"))])),
+        ("from another device in IPv6", with(&[("x-forwarded-for", Some("fd7a:115c:a1e0::99"))])),
+        ("from another device, spelt as IPv6", with(&[("x-forwarded-for", Some("::ffff:100.70.0.1"))])),
         ("from two addresses", {
             let mut headers = owner();
             headers.push(("x-forwarded-for", "100.64.0.9".into()));
             headers
         }),
-        ("for another host", with(&[("host", Some("other.tail-test.ts.net:8790"))])),
-        ("for the address alone", with(&[("host", Some("127.0.0.1:8790"))])),
+        ("for another host", with(&[("x-forwarded-host", Some("other.tail-test.ts.net:8790"))])),
+        ("for the address alone", with(&[("x-forwarded-host", Some("127.0.0.1:8790"))])),
+        ("named only in Host", with(&[("x-forwarded-host", None), ("host", Some(HOST))])),
         ("from another login", with(&[("tailscale-user-login", Some("someone@example.com"))])),
         ("from no login", with(&[("tailscale-user-login", None)])),
         ("from a tagged device", with(&[("tailscale-user-login", Some(""))])),
@@ -194,8 +206,10 @@ async fn only_the_owner_through_tailscale_sees_a_page() {
         }
     }
     // Tailscale's address in IPv6, and the host without the port, are the owner too.
-    let other_spelling = with(&[("x-forwarded-for", Some("fd7a:115c:a1e0::1")), ("host", Some(HOST))]);
+    let other_spelling = with(&[("x-forwarded-for", Some("fd7a:115c:a1e0::1")), ("x-forwarded-host", Some(HOST))]);
     assert_eq!(site.get("/health", &other_spelling).await.0, StatusCode::OK);
+    let mapped = with(&[("x-forwarded-for", Some("::ffff:100.101.102.103"))]);
+    assert_eq!(site.get("/health", &mapped).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -315,6 +329,49 @@ async fn the_pages_match_their_snapshots() {
     assert_safe(&health);
     assert!(health.contains("There is no backup"));
     snapshot("health", &health);
+}
+
+/// Tailscale reaches the dashboard over a socket that is the service's alone, and anyone but the user it was bound
+/// for is hung up on: here that is this test's user, as tailscaled's root cannot be had in a test.
+#[tokio::test]
+async fn only_tailscales_user_may_open_the_socket() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let site = start(true).await;
+    let serve = Arc::new(Serve {
+        database: site.world.folder.path().join("finance.db"),
+        backups: site.world.folder.path().join("backups"),
+        settings: site.settings.clone(),
+        settings_owner: std::fs::metadata("/proc/self").unwrap().uid(),
+        log: Log::kept(),
+    });
+    let me = std::fs::metadata("/proc/self").unwrap().uid();
+    let ask = |path: PathBuf| async move {
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut request = "GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n".to_owned();
+        for (name, value) in owner() {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        // A refused caller may find the socket already shut when it writes.
+        let _ = stream.write_all(request.as_bytes()).await;
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer).await;
+        answer
+    };
+
+    let path = site.world.folder.path().join(dashboard::SOCKET);
+    let door = dashboard::bind(&path, me).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    tokio::spawn(dashboard::run(serve.clone(), door));
+    let answer = ask(path).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("There is no backup"));
+
+    let other = site.world.folder.path().join("other.sock");
+    tokio::spawn(dashboard::run(serve, dashboard::bind(&other, me + 1).unwrap()));
+    assert_eq!(ask(other).await, "");
 }
 
 /// Not a check: serves the made-up data on 127.0.0.1:8799 as if every request came from the owner through Tailscale,

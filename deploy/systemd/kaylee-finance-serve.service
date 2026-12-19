@@ -1,7 +1,7 @@
 # Kaylee Finance's read service: answers fixed questions about the bank data over /run/kaylee-finance/query.sock,
-# for Kaylee's MCP server and its kaylee_finance_* tools, and draws the dashboard on 127.0.0.1:8790 for
+# for Kaylee's MCP server and its kaylee_finance_* tools, and draws the dashboard on dashboard.sock beside it for
 # `tailscale serve`. It answers only the user named by owner_uid in /etc/kaylee/finance.toml, and the dashboard only
-# the Tailscale login in [dashboard]. It opens the database read only, holds no key and reaches nothing but loopback.
+# tailscaled, for the Tailscale login and devices in [dashboard]. It opens the database read only, holds no key and has no network.
 [Unit]
 Description=Kaylee Finance: the read service for Kaylee's finance tools
 Documentation=file:///usr/share/doc/kaylee/docs/finance.md
@@ -22,7 +22,8 @@ RestartPreventExitStatus=78
 StateDirectory=kaylee-finance
 StateDirectoryMode=0700
 ReadOnlyPaths=/var/lib/kaylee-finance/backups
-# The socket is open to every user, in a folder every user can enter: who may ask is checked on each connection.
+# query.sock is open to every user, in a folder every user can enter: who may ask is checked on each connection.
+# dashboard.sock is the service's own (0600), so only root's tailscaled can open it, and that is checked too.
 RuntimeDirectory=kaylee-finance
 RuntimeDirectoryMode=0755
 MemoryMax=512M
@@ -39,10 +40,10 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
-# The dashboard listens on loopback, where tailscaled hands it the owner's requests. Nothing else gets through:
-# no other address, in or out, so even a flaw in it could not send the bank data anywhere.
+# Both sockets are files, which work across network namespaces, so it needs no network at all: even a flaw in it
+# could not send the bank data anywhere.
+PrivateNetwork=yes
 IPAddressDeny=any
-IPAddressAllow=localhost
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -58,7 +59,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RemoveIPC=yes
 DevicePolicy=closed
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources

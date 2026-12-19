@@ -35,6 +35,12 @@ pub fn clean(text: &str) -> String {
 
 pub const MAX_CHARS: usize = 200;
 
+/// An id or symbol from Redbark, kept and given out as it is, so it must not need cleaning: 1 to 200 bytes, and no
+/// control, invisible or direction-changing character.
+pub fn usable_id(id: &str) -> bool {
+    (1..=200).contains(&id.len()) && !id.chars().any(|c| c.is_control() || is_hidden(c))
+}
+
 /// Characters that show nothing, or change the direction of the text around them.
 fn is_hidden(c: char) -> bool {
     matches!(c,

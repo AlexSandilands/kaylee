@@ -20,7 +20,7 @@ on the tailnet only.
    its own query parameters. It
    follows no redirects, and checks Redbark's page links the same way. A test reads the file to keep it so.
 4. **The answers only read.** The read service opens the database read only and with `query_only`, so SQLite itself
-   refuses a write. Its only network is loopback, where it draws the dashboard: it can reach no other address.
+   refuses a write. It has no network at all: it answers on two sockets, the tools' and the dashboard's.
 
 ## The key
 
@@ -32,7 +32,8 @@ key by `systemd-creds`, and systemd gives it to the sync's unit alone, in memory
   with no IP pin. Write the expiry date in `finance.toml` (below): Redbark gives no way to read it back with these
   scopes.
 - **In the code** it is a `Secret` whose `Debug` says only that it is hidden, and its header is marked sensitive.
-  Errors keep Redbark's error code and request id, and nothing else from an answer. The log has counts, codes and
+  Errors keep Redbark's error code and request id, and nothing else from an answer; one that holds `rbk_` is dropped,
+  as a key echoed back would look like a request id. The log has counts, codes and
   durations, never an amount, a description, an account name or the key. A test runs syncs with a made-up key against
   a fake Redbark that echoes it back, and looks for it in the log, the errors, a panic and the database's files.
 - **CI fails** on anything in the repo that looks like a Redbark key.
@@ -175,8 +176,8 @@ Times are New Zealand time. The timers catch up on a run missed while the host w
 **Only `kaylee-finance-sync@.service` gets the key** (`LoadCredentialEncrypted=redbark-api-key`). All units are hardened:
 the service user, no capabilities, a read-only system with only `/var/lib/kaylee-finance` writable, no home folders,
 private `/tmp` and devices, a system call filter, no memory that is both writable and executable, and a umask of 0077.
-The sync may use the network; the backup has none at all, and the read service only loopback (`IPAddressAllow=localhost`
-after `IPAddressDeny=any`), for the dashboard. `systemd-analyze security` scores them 1.1, 0.3 and 1.1; the package's
+The sync may use the network; the backup and the read service have none at all (`PrivateNetwork=yes`, and only Unix
+sockets). `systemd-analyze security` scores them 1.1, 0.3 and 0.4; the package's
 test fails above 2.0. The read service alone keeps the real user ids
 (`PrivateUsers` is off), as it must see which user is asking.
 
@@ -223,8 +224,10 @@ kaylee finance restore FILE         the steps to put a backup back
 
 `kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread,
 the holdings run (once `finance.toml` has a brokerage) and the backup last ran and whether they worked, when the key expires, and whether the read service runs. It is a problem if one of them failed, if no
-sync ran for 12 hours or no backup or holdings run for 36, if a timer is off, if the key has expired, or if Tailscale Funnel serves
-port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
+sync ran for 12 hours or no backup or holdings run for 36, if a timer is off, or if the key has expired. For the
+dashboard, it is a problem if Tailscale Funnel serves it on any port, or Tailscale forwards raw TCP to its socket
+(in the background, in a terminal or as a Tailscale Service), or this host's own address is among its `devices`. It
+reads only what systemd and Tailscale say, and the settings, never the database.
 
 ## Backups
 
@@ -314,7 +317,8 @@ change anything at a bank, and all are marked read only.
   to the next working day past weekends and New Zealand's public holidays (Matariki is known to 2035). Its statement
   balance is estimated from the balance and the transactions since `statement_day`, as Redbark has no statements.
 - **Text** from the bank, such as descriptions and merchant names, has control and hidden characters taken out and is
-  cut to 200 characters. Claude is told it is data from outsiders.
+  cut to 200 characters. Ids with such characters fail the run, as they are given out as they are. Claude is told,
+  in the instructions and in a `notice` with every answer, that it is data from outsiders.
 
 ### The read service
 
@@ -352,32 +356,42 @@ The read service also draws three pages, for the owner to look at in a browser o
 It asks the same fixed questions as the tools, in the same process, so it reads what they read and nothing else.
 "Hide amounts" blurs every amount, for showing the screen to someone; the browser remembers it.
 
-**Turn it on** with both settings in `finance.toml`'s `[dashboard]`, then put it on the tailnet:
+**Turn it on** with all three settings in `finance.toml`'s `[dashboard]`: `host`, `login`, and `devices`, the tailnet
+addresses of the devices to open it on (`tailscale ip` on each, or the admin console). Then put it on the tailnet:
 
 ```sh
-sudo tailscale serve --bg --https=8790 http://127.0.0.1:8790
+sudo tailscale serve --bg --https=8790 unix:/run/kaylee-finance/dashboard.sock
 ```
 
-It is then at `https://host.tailnet-name.ts.net:8790/`. Never `tailscale funnel` this port: that would put it on the
-internet, and `kaylee status` says so. Without both settings it refuses every request. They are read for each
-request, so no restart is needed. To turn it off, `sudo tailscale serve --https=8790 off`.
+It is then at `https://host.tailnet-name.ts.net:8790/`. This needs a Tailscale that can serve a Unix socket (`tailscale
+serve --help` mentions `unix:`). Never put it behind `tailscale funnel`, on this port or any other: that would put it
+on the internet, and `kaylee status` says so. Never point `--tcp` or `--tls-terminated-tcp` at the socket either:
+Tailscale would pass the bytes through, and the caller could write the headers below itself. Without all three settings
+it refuses every request. They are read for each request, so no restart is needed. To turn it off, `sudo tailscale serve --https=8790 off`.
 
-**Who sees it.** It listens on `127.0.0.1:8790` only, and answers a request only when:
+**Who sees it.** It listens on `/run/kaylee-finance/dashboard.sock`, which only its own user may open (0600), and
+hangs up on any caller but root, which is tailscaled. It has no port, and the read service has no network at all. It
+answers a request only when:
 
 - it came through `tailscale serve`, not Funnel (no `Tailscale-Funnel-Request`), from one tailnet address
-  (`X-Forwarded-For` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, and only one);
-- it was sent to `host`, with or without the port;
+  (`X-Forwarded-For` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, and only one) that is one of `devices`;
+- it was sent to `host`, with or without the port (`X-Forwarded-Host`: over a socket, Tailscale sends
+  `Host: localhost`);
 - Tailscale says it is from `login` (`Tailscale-User-Login`). Tailscale sets this header itself for a person signed in
   on the tailnet, and never for a tagged device, so a shared server cannot open it.
 
 Anyone else gets the same bare 403, which tells them nothing; the log says why it refused. Only GET and HEAD are answered: nothing in it
 changes anything, even in the database.
 
-**What it does not stop.** Tailscale sets these headers, but a program on the host, running as any user, could
-connect to `127.0.0.1:8790` and send them itself: the host name and login are no secret. For agents and anything else
-running as the owner that adds nothing, as they can already ask the read service. A program running as another account
-on the host, which the read service would refuse, could read the dashboard this way. So the host is trusted, as for
-the rest of Kaylee ([security](security.md)), and so is every account on it.
+**Why the socket, and why `devices`.** The guard believes Tailscale's headers, and the host name and login are no
+secret. On a port, any user on the host could connect and send those headers itself, and read what the read service
+would refuse them; only root can open the socket. But Tailscale's login belongs to a device, not a person: it is sent
+for anything on any untagged device signed in as the owner, such as another user, a container or a VM on it, or a
+network it routes. That includes this host, where tailscaled serves the port to every program from the host's own
+address. So the login alone is not enough, and only the devices listed are let in; never list this host, so the
+dashboard cannot be opened from it at all. What is left is anything running on a listed device, and root here, which
+can read the database anyway. A changed address only shuts the dashboard. Take a device out of `devices` when it
+leaves the tailnet: its address could later go to another device of yours.
 
 **The pages** are drawn on the host, with no fonts, images or scripts from anywhere else. One small script of its own
 does the tooltips and "Hide amounts"; it fetches nothing. Every answer has a strict Content Security Policy

@@ -177,7 +177,9 @@ impl Account {
         }
         let view: View = read(&value, "an account")?;
         let id = AccountId::new(&view.id).ok_or_else(|| Failure::shape("an account id is not acct_ and letters"))?;
-        let currency = view.currency.map(|currency| currency.to_ascii_lowercase());
+        // Given out as it is, so it must be a currency code. One that is not is dropped rather than failing the run:
+        // every account is listed, even those the settings leave out.
+        let currency = view.currency.as_deref().and_then(|text| currency(text).ok());
         Ok(Account {
             id,
             connection: view.connection,
@@ -289,7 +291,7 @@ impl Transaction {
             direction: Option<String>,
         }
         let view: View = read(&value, "a transaction")?;
-        if view.id.is_empty() || view.id.len() > 200 {
+        if !crate::text::usable_id(&view.id) {
             return Err(Failure::shape("a transaction has no usable id"));
         }
         let pending = match view.status.as_str() {
@@ -365,7 +367,7 @@ impl Holding {
             unrealized_pnl: Option<Money>,
         }
         let view: View = read(&value, "a holding")?;
-        if view.id.is_empty() || view.id.len() > 200 || view.symbol.is_empty() || view.symbol.len() > 200 {
+        if !crate::text::usable_id(&view.id) || !crate::text::usable_id(&view.symbol) {
             return Err(Failure::shape("a holding has no usable id or symbol"));
         }
         let quantity =
@@ -441,7 +443,7 @@ impl Trade {
             description: Option<String>,
         }
         let view: View = read(&value, "a trade")?;
-        if view.id.is_empty() || view.id.len() > 200 || view.symbol.is_empty() || view.symbol.len() > 200 {
+        if !crate::text::usable_id(&view.id) || !crate::text::usable_id(&view.symbol) {
             return Err(Failure::shape("a trade has no usable id or symbol"));
         }
         let quantity = decimal(&view.quantity).ok_or_else(|| Failure::shape("a trade's quantity is not a decimal"))?;
@@ -558,6 +560,29 @@ mod tests {
         let said = Transaction::read(value).unwrap_err().to_string();
         assert!(!said.contains("SECRET"), "{said}");
         assert!(said.contains("a transaction from Redbark is not as documented"), "{said}");
+    }
+
+    #[test]
+    fn an_id_that_would_hide_or_reorder_text_is_refused() {
+        let with = |id: &str| {
+            json!({ "id": id, "account": "acct_A", "status": "posted", "date": "2026-12-01",
+                "amount": { "amount": -4250, "currency": "NZD" } })
+        };
+        assert!(Transaction::read(with("plaid:abc.def= 1")).is_ok());
+        for bad in ["", "txn\u{202E}1", "txn\n1", "txn\u{E0041}", &"x".repeat(201)] {
+            let said = Transaction::read(with(bad)).unwrap_err().to_string();
+            assert!(said.contains("no usable id"), "{bad:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn an_accounts_currency_is_a_code_or_nothing() {
+        let with = |currency: &str| {
+            Account::read(json!({ "id": "acct_A", "name": "A", "currency": currency })).unwrap().currency
+        };
+        assert_eq!(with("NZD"), Some("nzd".into()));
+        assert_eq!(with("NZ\u{202E}"), None);
+        assert_eq!(with("<script>"), None);
     }
 
     #[test]

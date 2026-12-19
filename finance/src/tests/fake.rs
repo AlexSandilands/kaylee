@@ -36,6 +36,8 @@ pub enum Fault {
     Truncated,
     /// An error whose message and code echo the Authorization header, as a broken server might.
     EchoKey(u16),
+    /// An error that echoes the bare key as its request id, in the header alone, where it looks like one.
+    EchoKeyAsRequestId(u16),
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +172,15 @@ async fn answer(State(data): State<Arc<Mutex<Data>>>, method: Method, uri: Uri, 
                 return Response::builder()
                     .status(200)
                     .body(Body::from("{\"object\":\"list\",\"data\":[{\"id\""))
+                    .unwrap();
+            }
+            Fault::EchoKeyAsRequestId(status) => {
+                let body = json!({ "error": { "type": "api_error", "code": "internal_error", "message": "",
+                    "param": null, "doc_url": "" } });
+                return Response::builder()
+                    .status(status)
+                    .header("request-id", authorization.trim_start_matches("Bearer "))
+                    .body(Body::from(body.to_string()))
                     .unwrap();
             }
             Fault::EchoKey(status) => {
