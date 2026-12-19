@@ -224,8 +224,10 @@ kaylee finance restore FILE         the steps to put a backup back
 
 `kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread,
 the holdings run (once `finance.toml` has a brokerage) and the backup last ran and whether they worked, when the key expires, and whether the read service runs. It is a problem if one of them failed, if no
-sync ran for 12 hours or no backup or holdings run for 36, if a timer is off, if the key has expired, or if Tailscale Funnel serves
-port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
+sync ran for 12 hours or no backup or holdings run for 36, if a timer is off, or if the key has expired. For the
+dashboard, it is a problem if Tailscale Funnel serves it on any port, or Tailscale forwards raw TCP to its socket
+(either way, in the background or in a terminal), or `host_addresses` lacks an address `tailscale ip` gives. It reads
+only what systemd and Tailscale say, never the database.
 
 ## Backups
 
@@ -354,7 +356,8 @@ The read service also draws three pages, for the owner to look at in a browser o
 It asks the same fixed questions as the tools, in the same process, so it reads what they read and nothing else.
 "Hide amounts" blurs every amount, for showing the screen to someone; the browser remembers it.
 
-**Turn it on** with both settings in `finance.toml`'s `[dashboard]`, then put it on the tailnet:
+**Turn it on** with all three settings in `finance.toml`'s `[dashboard]` (`host`, `login`, and `host_addresses`, every
+address `tailscale ip` gives), then put it on the tailnet:
 
 ```sh
 sudo tailscale serve --bg --https=8790 unix:/run/kaylee-finance/dashboard.sock
@@ -362,15 +365,16 @@ sudo tailscale serve --bg --https=8790 unix:/run/kaylee-finance/dashboard.sock
 
 It is then at `https://host.tailnet-name.ts.net:8790/`. This needs a Tailscale that can serve a Unix socket (`tailscale
 serve --help` mentions `unix:`). Never put it behind `tailscale funnel`, on this port or any other: that would put it
-on the internet, and `kaylee status` says so. Without both settings it refuses every request. They are read for each
-request, so no restart is needed. To turn it off, `sudo tailscale serve --https=8790 off`.
+on the internet, and `kaylee status` says so. Never point `--tcp` or `--tls-terminated-tcp` at the socket either:
+Tailscale would pass the bytes through, and the caller could write the headers below itself. Without all three settings
+it refuses every request. They are read for each request, so no restart is needed. To turn it off, `sudo tailscale serve --https=8790 off`.
 
 **Who sees it.** It listens on `/run/kaylee-finance/dashboard.sock`, which only its own user may open (0600), and
 hangs up on any caller but root, which is tailscaled. It has no port, and the read service has no network at all. It
 answers a request only when:
 
 - it came through `tailscale serve`, not Funnel (no `Tailscale-Funnel-Request`), from one tailnet address
-  (`X-Forwarded-For` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, and only one);
+  (`X-Forwarded-For` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, and only one), but not one of `host_addresses`;
 - it was sent to `host`, with or without the port (`X-Forwarded-Host`: over a socket, Tailscale sends
   `Host: localhost`);
 - Tailscale says it is from `login` (`Tailscale-User-Login`). Tailscale sets this header itself for a person signed in
@@ -379,9 +383,12 @@ answers a request only when:
 Anyone else gets the same bare 403, which tells them nothing; the log says why it refused. Only GET and HEAD are answered: nothing in it
 changes anything, even in the database.
 
-**Why the socket.** The guard believes Tailscale's headers, and the host name and login are no secret. On a port, any
-user on the host could connect and send those headers itself, and read what the read service would refuse them. Only
-root can open the socket, and root can read the database anyway.
+**Why the socket, and why `host_addresses`.** The guard believes Tailscale's headers, and the host name and login are
+no secret. On a port, any user on the host could connect and send those headers itself, and read what the read service
+would refuse them; only root can open the socket. But tailscaled also listens on this host's own tailnet addresses, for
+programs on the host, and it sends their requests with the owner's login, as the host is the owner's device. So any
+user here could open `https://host.tailnet-name.ts.net:8790/` and pass as the owner. Their requests come from one of
+the host's own addresses, which is why those are refused. That leaves root, which can read the database anyway.
 
 **The pages** are drawn on the host, with no fonts, images or scripts from anywhere else. One small script of its own
 does the tooltips and "Hide amounts"; it fetches nothing. Every answer has a strict Content Security Policy

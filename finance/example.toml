@@ -22,9 +22,13 @@ recipients = []
 # The dashboard, on port 8790 of this machine's tailnet address, answers only the login below, through Tailscale:
 # sudo tailscale serve --bg --https=8790 unix:/run/kaylee-finance/dashboard.sock
 # host: this machine's name on the tailnet (`tailscale status --json | jq -r .Self.DNSName`, without the last dot).
-# login: your Tailscale login, as the admin console shows it. Without both, the dashboard is off.
+# login: your Tailscale login, as the admin console shows it.
+# host_addresses: every address `tailscale ip` gives. Tailscale serves the port on them to programs on this machine,
+# with your login, so the dashboard refuses them: any user here could ask that way.
+# Without all three, the dashboard is off.
 #host = "host.tailnet-name.ts.net"
 #login = "you@example.com"
+#host_addresses = ["100.101.102.103", "fd7a:115c:a1e0::1"]
 
 # Only these accounts are synced. Every other one is left out, and nothing about it is fetched or stored.
 # name: the account's name or nickname in Redbark, exactly. role: everyday, savings, card or brokerage.

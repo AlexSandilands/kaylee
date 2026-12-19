@@ -35,6 +35,7 @@ case "$name $*" in
     "loginctl show-user "*) cat "$FAKE/linger" ;;
     "tailscale status --self --json") echo '{"Self": {"DNSName": "box.example.ts.net."}}' ;;
     "tailscale serve status --json") cat "$FAKE/serve" 2>/dev/null || echo '{}' ;;
+    "tailscale ip") cat "$FAKE/ip" 2>/dev/null ;;
     # What really runs as root is only what changes nothing outside the test's folder.
     "sudo /usr/bin/install "*) exec "$@" ;;
     "sudo /usr/bin/loginctl enable-linger "*) echo yes >"$FAKE/linger" ;;
@@ -755,9 +756,7 @@ class FinanceSetup(ScriptTest):
         self.assertIn(f"the Redbark key expired on {yesterday}", output)
         settings.write_text(settings.read_text().replace(yesterday, soon))
 
-        self.set("serve", '{"AllowFunnel": {"box.example.ts.net:8790": true}}')
-        self.assertIn("the bank dashboard on the internet, on port 8790", self.run_script("status finance", works=False))
-        # Funnel on another port, sending a path there to the dashboard, is caught too.
+        # Funnel on any port, sending a path there to the dashboard, puts it on the internet.
         dashboard = '{"Proxy": "unix:/run/kaylee-finance/dashboard.sock"}'
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}, "Web": {"box.example.ts.net:443": '
                  '{"Handlers": {"/mcp": {"Proxy": "http://127.0.0.1:8765"}, "/money": ' + dashboard + '}}}}')
@@ -769,6 +768,31 @@ class FinanceSetup(ScriptTest):
         self.assertNotIn("on the internet", self.run_script("status finance"))
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}}')
         self.run_script("status finance")
+        # A raw TCP forward lets callers write Tailscale's headers themselves, on the tailnet or through Funnel.
+        tcp = '{"TCP": {"8790": {"TCPForward": "unix:/run/kaylee-finance/dashboard.sock"}}}'
+        self.set("serve", tcp)
+        output = self.run_script("status finance", works=False)
+        self.assertIn("forwards raw TCP on port 8790 to the bank dashboard", output)
+        self.assertIn("sudo /usr/bin/tailscale serve --tcp=8790 off", output)
+        # The same, run in a terminal rather than in the background, is found too.
+        self.set("serve", '{"Foreground": {"a1b2": ' + tcp + '}}')
+        output = self.run_script("status finance", works=False)
+        self.assertIn("forwards raw TCP on port 8790", output)
+        self.assertIn("Stop the `tailscale serve` or `funnel` running in a terminal", output)
+        self.set("serve", '{}')
+
+        # Once the dashboard is set, every address of this host must be among those it refuses.
+        self.set("ip", "100.70.0.1\nfd7a:115c:a1e0::99")
+        original = settings.read_text()
+        settings.write_text(original + '\n[dashboard]\nhost = "box.example.ts.net"\nlogin = "me@example.com"\n'
+                            'host_addresses = ["100.70.0.1"]\n')
+        output = self.run_script("status finance", works=False)
+        self.assertIn("address fd7a:115c:a1e0::99 is not in host_addresses", output)
+        self.assertNotIn("address 100.70.0.1 is", output)
+        settings.write_text(original.replace("[dashboard]", '[dashboard]\nhost_addresses = ["100.70.0.1", '
+                                             '"fd7a:115c:a1e0::99"]\nlogin = "me@example.com"'))
+        self.assertNotIn("host_addresses", self.run_script("status finance"))
+        settings.write_text(original)
 
         (self.fake / "system-active-kaylee-finance-serve.service").unlink()
         self.assertIn("kaylee-finance-serve.service is not running", self.run_script("status finance", works=False))

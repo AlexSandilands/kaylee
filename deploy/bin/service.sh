@@ -163,7 +163,6 @@ mail_status() {
 
 # Kaylee Finance's units are system units of its own user. Their state and times can be read without root; the
 # database cannot, and is not read here.
-FINANCE_PORT=8790
 FINANCE_DASHBOARD=/run/kaylee-finance/dashboard.sock
 
 ago() {
@@ -238,25 +237,53 @@ key_expiry_status() {
     fi
 }
 
-# Tailscale Funnel would put the dashboard on the internet. It belongs on the tailnet only. Funnel takes other ports
-# than 8790, so every port Funnel is on is looked at for a handler that goes to the dashboard's socket.
+# The dashboard believes Tailscale's headers, so only Tailscale's web serving to the tailnet may reach its socket.
+# Funnel, on any port, would put it on the internet. A raw TCP forward (`--tcp`, `--tls-terminated-tcp`) would let
+# the caller write the headers itself. Each is found in the background config and in any foreground one.
 funnel_status() {
     command -v tailscale >/dev/null || return 0
-    # The port and the path, so that only the dashboard comes off: Kaylee's own server may share the port.
-    local found port path
+    local found how port path
     found="$(tailscale serve status --json 2>/dev/null | /usr/bin/python3 -Ic '
 import json, sys
 served = json.load(sys.stdin)
-for name, on in (served.get("AllowFunnel") or {}).items():
-    handlers = ((served.get("Web") or {}).get(name) or {}).get("Handlers") or {}
-    paths = [path for path, h in handlers.items() if sys.argv[2] in str(h.get("Proxy", ""))]
-    if on and (paths or name.endswith(":" + sys.argv[1])):
-        print(name.rpartition(":")[2], (paths or ["/"])[0])
-        break' "$FINANCE_PORT" "$FINANCE_DASHBOARD" 2>/dev/null || true)"
-    if [[ -n "$found" ]]; then
-        read -r port path <<<"$found"
-        problems+=("Tailscale Funnel puts the bank dashboard on the internet, on port $port. Take it off: sudo /usr/bin/tailscale funnel --https=$port --set-path=$path off")
-    fi
+socket = sys.argv[1]
+configs = [("bg", served)] + [("fg", one) for one in (served.get("Foreground") or {}).values()]
+for how, config in configs:
+    funnel = config.get("AllowFunnel") or {}
+    for name, web in (config.get("Web") or {}).items():
+        for path, handler in (web.get("Handlers") or {}).items():
+            if socket in str(handler.get("Proxy", "")) and funnel.get(name):
+                print(how, "funnel", name.rpartition(":")[2], path)
+    for port, handler in (config.get("TCP") or {}).items():
+        if socket in str(handler.get("TCPForward", "")):
+            print(how, "tcp", port, "-")' "$FINANCE_DASHBOARD" 2>/dev/null || true)"
+    while read -r how kind port path; do
+        [[ -n "$how" ]] || continue
+        if [[ "$kind" == funnel ]]; then
+            problems+=("Tailscale Funnel puts the bank dashboard on the internet, on port $port. $(take_off "$how" \
+                "sudo /usr/bin/tailscale funnel --https=$port --set-path=$(printf %q "$path") off")")
+        else
+            problems+=("Tailscale forwards raw TCP on port $port to the bank dashboard, so callers could send Tailscale's headers themselves. $(take_off "$how" \
+                "sudo /usr/bin/tailscale serve --tcp=$port off (or --tls-terminated-tcp=$port off)")")
+        fi
+    done <<<"$found"
+}
+
+take_off() {
+    if [[ "$1" == fg ]]; then echo "Stop the \`tailscale serve\` or \`funnel\` running in a terminal."; else echo "Take it off: $2"; fi
+}
+
+# Tailscale serves the dashboard's port on this host's own tailnet addresses too, to any program here, with the
+# owner's login. The dashboard refuses those addresses, so they must be the ones in its settings.
+host_addresses_status() {
+    command -v tailscale >/dev/null || return 0
+    grep -Eq '^[[:space:]]*login[[:space:]]*=' "$FINANCE_SETTINGS" 2>/dev/null || return 0
+    local address
+    for address in $(tailscale ip 2>/dev/null); do
+        if ! grep -Eq "^[[:space:]]*host_addresses[[:space:]]*=.*\"$address\"" "$FINANCE_SETTINGS"; then
+            problems+=("this host's tailnet address $address is not in host_addresses in $FINANCE_SETTINGS, so any user here could open the dashboard through it. Add every address \`tailscale ip\` gives, with sudoedit")
+        fi
+    done
 }
 
 finance_status() {
@@ -287,6 +314,7 @@ finance_status() {
     fi
     key_expiry_status
     funnel_status
+    host_addresses_status
     echo "   log:      journalctl -u 'kaylee-finance-*'"
     echo
 }

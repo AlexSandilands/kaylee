@@ -5,7 +5,8 @@
 //! fixed questions as Kaylee's tools, over a database opened read only. Every request must come through Tailscale
 //! from the owner's login on the tailnet, never through Funnel, and every page is sent with a strict
 //! Content-Security-Policy and `no-store`. Tailscale's headers are believed because nothing but tailscaled, as root,
-//! can connect: on a port, any user on the host could have sent them.
+//! can connect: on a port, any user on the host could have sent them. tailscaled also serves the port on this host's
+//! own tailnet addresses, to any program here, with the owner's login, so requests from those are refused.
 
 mod charts;
 mod html;
@@ -125,7 +126,7 @@ pub fn app(serve: Arc<Serve>) -> Router {
 
 /// Why a request was refused: said in the log, never to the caller.
 fn refusal(headers: &HeaderMap, settings: &Settings) -> Option<&'static str> {
-    let Some((host, login)) = settings.dashboard.allowed() else {
+    let Some(allowed) = settings.dashboard.allowed() else {
         return Some("the dashboard is off");
     };
     let one = |name: &str| {
@@ -138,19 +139,32 @@ fn refusal(headers: &HeaderMap, settings: &Settings) -> Option<&'static str> {
     if headers.contains_key("tailscale-funnel-request") {
         return Some("through Funnel");
     }
-    let from = one("x-forwarded-for").and_then(|text| text.trim().parse::<IpAddr>().ok());
-    if !from.is_some_and(|address| TAILNET.iter().any(|range| within(address, *range))) {
+    let Some(from) = one("x-forwarded-for").and_then(|text| text.trim().parse::<IpAddr>().ok()) else {
         return Some("not from the tailnet");
+    };
+    if !is_tailnet_address(from) {
+        return Some("not from the tailnet");
+    }
+    // Tailscale serves the port on this host's own addresses too, for its programs, under the owner's login: any
+    // user here could ask that way.
+    if allowed.host_addresses.iter().any(|own| own.to_canonical() == from.to_canonical()) {
+        return Some("from this host");
     }
     // Over a socket Tailscale sends `Host: localhost`, and the name the browser asked for here.
     let asked = one("x-forwarded-host").map(str::to_ascii_lowercase);
+    let host = allowed.host;
     if asked.as_deref() != Some(host) && asked != Some(format!("{host}:{PORT}")) {
         return Some("for another host");
     }
-    if one("tailscale-user-login") != Some(login) {
+    if one("tailscale-user-login") != Some(allowed.login) {
         return Some("not the owner's login");
     }
     None
+}
+
+/// One of the addresses Tailscale gives to devices.
+pub fn is_tailnet_address(address: IpAddr) -> bool {
+    TAILNET.iter().any(|range| within(address, *range))
 }
 
 fn within(address: IpAddr, (first, length): (IpAddr, u32)) -> bool {

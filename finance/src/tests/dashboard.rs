@@ -1,7 +1,7 @@
 //! The dashboard: only Tailscale may open its socket; only the owner's login, through Tailscale from the tailnet and
-//! never through Funnel, gets a page; every answer has the strict headers; nothing but GET and HEAD is answered; and the pages, drawn from made-up data
-//! at a fixed time, match their snapshots in `snapshots/`. `UPDATE_SNAPSHOTS=1 cargo test dashboard` writes them
-//! again, to be read before they are committed.
+//! never through Funnel, gets a page; every answer has the strict headers; nothing but GET and HEAD is answered; and
+//! the pages, drawn from made-up data at a fixed time, match their snapshots in `snapshots/`.
+//! `UPDATE_SNAPSHOTS=1 cargo test dashboard` writes them again, to be read before they are committed.
 
 use std::{collections::HashMap, os::unix::fs::MetadataExt, path::PathBuf, sync::Arc};
 
@@ -20,6 +20,7 @@ use crate::{
 
 const HOST: &str = "host.tail-test.ts.net";
 const LOGIN: &str = "owner@example.com";
+const OWN: &str = "host_addresses = [\"100.70.0.1\", \"fd7a:115c:a1e0::99\"]";
 
 fn settings_text(dashboard: bool) -> String {
     let cards = fixtures::SETTINGS.replace(
@@ -27,7 +28,7 @@ fn settings_text(dashboard: bool) -> String {
         "role = \"card\"\ndue_day = 20\nstatement_day = 25\npays_from = \"Joint Streamline\"",
     );
     let dashboard =
-        if dashboard { format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n") } else { String::new() };
+        if dashboard { format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n{OWN}\n") } else { String::new() };
     format!("[serve]\nowner_uid = 1000\n{dashboard}{cards}{}", fixtures::BROKERAGE_SETTING)
 }
 
@@ -176,6 +177,10 @@ async fn only_the_owner_through_tailscale_sees_a_page() {
         ("from the internet", with(&[("x-forwarded-for", Some("160.79.104.10"))])),
         ("from this machine", with(&[("x-forwarded-for", Some("127.0.0.1"))])),
         ("from no address", with(&[("x-forwarded-for", None)])),
+        // Tailscale serves the port on the host's own addresses too, to any program on it, with the owner's login.
+        ("from this host", with(&[("x-forwarded-for", Some("100.70.0.1"))])),
+        ("from this host in IPv6", with(&[("x-forwarded-for", Some("fd7a:115c:a1e0::99"))])),
+        ("from this host, spelt as IPv6", with(&[("x-forwarded-for", Some("::ffff:100.70.0.1"))])),
         ("from two addresses", {
             let mut headers = owner();
             headers.push(("x-forwarded-for", "100.64.0.9".into()));

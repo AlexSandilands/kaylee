@@ -177,7 +177,9 @@ impl Account {
         }
         let view: View = read(&value, "an account")?;
         let id = AccountId::new(&view.id).ok_or_else(|| Failure::shape("an account id is not acct_ and letters"))?;
-        let currency = view.currency.map(|currency| currency.to_ascii_lowercase());
+        // Given out as it is, so it must be a currency code. One that is not is dropped rather than failing the run:
+        // every account is listed, even those the settings leave out.
+        let currency = view.currency.as_deref().and_then(|text| currency(text).ok());
         Ok(Account {
             id,
             connection: view.connection,
@@ -571,6 +573,16 @@ mod tests {
             let said = Transaction::read(with(bad)).unwrap_err().to_string();
             assert!(said.contains("no usable id"), "{bad:?}: {said}");
         }
+    }
+
+    #[test]
+    fn an_accounts_currency_is_a_code_or_nothing() {
+        let with = |currency: &str| {
+            Account::read(json!({ "id": "acct_A", "name": "A", "currency": currency })).unwrap().currency
+        };
+        assert_eq!(with("NZD"), Some("nzd".into()));
+        assert_eq!(with("NZ\u{202E}"), None);
+        assert_eq!(with("<script>"), None);
     }
 
     #[test]

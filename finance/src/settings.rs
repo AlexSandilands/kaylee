@@ -6,7 +6,7 @@
 //! fetched. A file that someone else could have written is refused, as the approved project list is. The path is
 //! fixed; no setting or environment variable moves it.
 
-use std::{fs, os::unix::fs::MetadataExt, path::Path};
+use std::{fs, net::IpAddr, os::unix::fs::MetadataExt, path::Path};
 
 use jiff::civil::Date;
 use serde::Deserialize;
@@ -63,12 +63,30 @@ pub struct DashboardSettings {
     /// The owner's Tailscale login, which Tailscale sends with each request from the owner's devices. Only that login
     /// sees the dashboard.
     pub login: Option<String>,
+    /// This host's own tailnet addresses (`tailscale ip`). Tailscale also listens on them for programs on this host,
+    /// and sends their requests with the owner's login, so a request from one of them is refused.
+    #[serde(default)]
+    pub host_addresses: Vec<IpAddr>,
+}
+
+/// Who may see the dashboard, once all of `[dashboard]` is set.
+pub struct Allowed<'a> {
+    pub host: &'a str,
+    pub login: &'a str,
+    pub host_addresses: &'a [IpAddr],
 }
 
 impl DashboardSettings {
-    /// Both, or the dashboard is off.
-    pub fn allowed(&self) -> Option<(&str, &str)> {
-        Some((self.host.as_deref()?, self.login.as_deref()?))
+    /// All three, or the dashboard is off.
+    pub fn allowed(&self) -> Option<Allowed<'_>> {
+        if self.host_addresses.is_empty() {
+            return None;
+        }
+        Some(Allowed {
+            host: self.host.as_deref()?,
+            login: self.login.as_deref()?,
+            host_addresses: &self.host_addresses,
+        })
     }
 }
 
@@ -194,8 +212,14 @@ impl Settings {
             return Err("owner_uid may not be 0: the read service never answers root".into());
         }
         let dashboard = &settings.dashboard;
-        if dashboard.host.is_some() != dashboard.login.is_some() {
-            return Err("[dashboard] needs both host and login, or neither".into());
+        let set = [dashboard.host.is_some(), dashboard.login.is_some(), !dashboard.host_addresses.is_empty()];
+        if set.contains(&true) && set.contains(&false) {
+            return Err("[dashboard] needs host, login and host_addresses, or none of them".into());
+        }
+        if !dashboard.host_addresses.iter().all(|address| crate::dashboard::is_tailnet_address(*address)) {
+            return Err(
+                "[dashboard] host_addresses must be this host's tailnet addresses, as `tailscale ip` gives them".into(),
+            );
         }
         if dashboard.host.as_deref().is_some_and(|host| !is_tailnet_name(host)) {
             return Err("[dashboard] host must be the host's name on the tailnet, like host.tailnet-name.ts.net".into());
@@ -281,17 +305,33 @@ role = "card"
             ("[[account]]\nname = \"A\"\nrole = \"card\"\nstatement_day = 0\n", "1 to 31"),
             ("[[account]]\nname = \"A\"\nrole = \"card\"\npays_from = \"B\"\n", "pays_from must be"),
             ("[[account]]\nname = \"A\"\nrole = \"card\"\npays_from = \"A\"\n", "pays_from must be"),
-            ("[dashboard]\nhost = \"host.tail1.ts.net\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n", "both host"),
             (
-                "[dashboard]\nhost = \"example.com\"\nlogin = \"a@b\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "[dashboard]\nhost = \"host.tail1.ts.net\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "or none of them",
+            ),
+            (
+                "[dashboard]\nhost = \"host.tail1.ts.net\"\nlogin = \"a@b\"\n\
+                 [[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "or none of them",
+            ),
+            (
+                "[dashboard]\nhost = \"host.tail1.ts.net\"\nlogin = \"a@b\"\n\
+                 host_addresses = [\"127.0.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "this host's tailnet addresses",
+            ),
+            (
+                "[dashboard]\nhost = \"example.com\"\nlogin = \"a@b\"\n\
+                 host_addresses = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
                 "on the tailnet",
             ),
             (
-                "[dashboard]\nhost = \"Host.tail1.ts.net\"\nlogin = \"a@b\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "[dashboard]\nhost = \"Host.tail1.ts.net\"\nlogin = \"a@b\"\n\
+                 host_addresses = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
                 "on the tailnet",
             ),
             (
-                "[dashboard]\nhost = \"host.tail1.ts.net\"\nlogin = \"a b\"\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
+                "[dashboard]\nhost = \"host.tail1.ts.net\"\nlogin = \"a b\"\n\
+                 host_addresses = [\"100.70.0.1\"]\n[[account]]\nname = \"A\"\nrole = \"card\"\n",
                 "a Tailscale login",
             ),
             ("[dashboard]\nport = 80\n", "unknown field"),
