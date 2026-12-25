@@ -279,7 +279,7 @@ fn trade(row: &Row, account: &str) -> Result<Trade> {
     let currency = row.currency("currency")?;
     let price = row.decimal("tradePrice")?;
     let quantity = row.decimal("quantity")?;
-    let fees_currency = match row.optional("ibCommissionCurrency") {
+    let fees_currency = match row.ticked("ibCommissionCurrency")? {
         Some(_) => row.currency("ibCommissionCurrency")?,
         None => currency.clone(),
     };
@@ -301,7 +301,7 @@ fn trade(row: &Row, account: &str) -> Result<Trade> {
             currency: fees_currency,
         },
         trade_date: row.day("tradeDate")?,
-        settlement_date: match row.optional("settleDateTarget") {
+        settlement_date: match row.ticked("settleDateTarget")? {
             Some(_) => Some(row.day("settleDateTarget")?),
             None => None,
         },
@@ -314,11 +314,11 @@ fn trade(row: &Row, account: &str) -> Result<Trade> {
 /// The money a trade moved. A currency conversion can have it in `proceeds` alone, with `netCash` empty or 0.
 fn total(row: &Row, currency: &str) -> Result<i64> {
     let net = row.amount_if_known("netCash", currency)?;
-    let converts = row.optional("assetCategory") == Some("CASH");
+    let converts = row.ticked("assetCategory")? == Some("CASH");
     match net {
         Some(net) if net != 0 => Ok(net),
         // For any other trade the proceeds are before fees, so they are not what it moved.
-        _ if converts && row.optional("proceeds").is_some() => Ok(row.amount("proceeds", currency)?.amount),
+        _ if converts => Ok(row.amount("proceeds", currency)?.amount),
         net => net.ok_or_else(|| row.wrong("netCash")),
     }
 }

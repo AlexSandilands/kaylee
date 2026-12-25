@@ -46,12 +46,12 @@ const POSITIONS: &str = r#"
 
 const TRADES: &str = r#"
 <SymbolSummary symbol="VTI" currency="USD" quantity="0.5" levelOfDetail="SYMBOL_SUMMARY" />
-<Trade accountId="U1234567" currency="USD" symbol="VTI" description="VANGUARD TOTAL STOCK MKT ETF" conid="12340041"
+<Trade accountId="U1234567" assetCategory="STK" currency="USD" symbol="VTI" description="VANGUARD TOTAL STOCK MKT ETF" conid="12340041"
   tradeDate="2026-12-10" settleDateTarget="2026-12-11" transactionID="7001" buySell="BUY" quantity="0.5"
   tradePrice="279.12345" netCash="-140.561725" ibCommission="-1.00001" ibCommissionCurrency="USD" taxes="0"
   levelOfDetail="EXECUTION" />
 <Order symbol="VTI" currency="USD" quantity="0.5" levelOfDetail="ORDER" />
-<Trade accountId="U1234567" currency="NZD" symbol="FNZ" description="SMART NZ TOP 50 ETF" conid="12340042"
+<Trade accountId="U1234567" assetCategory="STK" currency="NZD" symbol="FNZ" description="SMART NZ TOP 50 ETF" conid="12340042"
   tradeDate="20261112" settleDateTarget="" transactionID="7000" buySell="SELL" quantity="-20" tradePrice="6.4"
   netCash="126.5" ibCommission="-1.5" ibCommissionCurrency="" taxes="0" levelOfDetail="EXECUTION" />"#;
 
@@ -395,6 +395,11 @@ async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved()
         (report().replace("fromDate=\"2025-12-19\"", "fromDate=\"2026-12-19\""), "do not fit together"),
         (report().replace("2026-12-18", "2026-12-28"), "in the future"),
         (report().replace("<OpenPositions>", "<OpenPositions/><OpenPositions>"), "a section twice"),
+        (report().replacen(" ibCommissionCurrency=\"USD\"", "", 1), "lacks the field ibCommissionCurrency"),
+        (
+            report().replacen(" assetCategory=\"STK\" currency=\"USD\" symbol", " currency=\"USD\" symbol", 1),
+            "lacks the field assetCategory",
+        ),
         (report().replace("<OpenPosition ", "<Position "), "Open Positions has rows of a kind"),
         (day(POSITIONS, TRADES, &CASH.replace("NZD", "NZDD"), MOVEMENTS, VALUES), "currency in IBKR's Cash Report"),
         (
@@ -596,9 +601,16 @@ async fn a_currency_conversion_has_its_amount_and_may_have_no_commission() {
         format!(
             "<Trade currency=\"USD\" assetCategory=\"CASH\" symbol=\"NZD.USD\" tradeDate=\"2026-12-1{id}\" \
              transactionID=\"{id}\" buySell=\"SELL\" quantity=\"-1000\" tradePrice=\"0.58\" proceeds=\"580\" \
-             netCash=\"{net}\" ibCommission=\"\" ibCommissionCurrency=\"\" levelOfDetail=\"EXECUTION\" />"
+             netCash=\"{net}\" settleDateTarget=\"\" ibCommission=\"\" ibCommissionCurrency=\"\" levelOfDetail=\"EXECUTION\" />"
         )
     };
+    // Without the proceeds its amount is not known, and 0 would be wrong.
+    for (proceeds, why) in [("", "lacks the field proceeds"), ("proceeds=\"\"", "the field proceeds in")] {
+        let trade = conversion("1", "0").replace("proceeds=\"580\"", proceeds);
+        flex.gives(wrap(&statement("2025-12-19", &sections(POSITIONS, &trade, CASH, MOVEMENTS, VALUES))));
+        let said = flex.sync(&world, NOW).await.unwrap_err().to_string();
+        assert!(said.contains(why), "{said}");
+    }
     let trades = format!("{}{}{}", conversion("1", "0"), conversion("2", ""), conversion("3", "579"));
     flex.gives(wrap(&statement("2025-12-19", &sections(POSITIONS, &trades, CASH, MOVEMENTS, VALUES))));
     flex.sync(&world, NOW).await.unwrap();
