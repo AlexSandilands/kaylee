@@ -422,13 +422,53 @@ async fn a_query_moved_back_to_the_first_account_reads_what_was_missed_meanwhile
     flex.sync(&world, "2027-03-18T22:00:00Z").await.unwrap();
     asked();
     // Back to the first, last read on 18 December: 92 days before 20 March, and 10 more.
-    flex.gives(first("2027-03-08", "2027-03-19"));
+    flex.then("/GetStatement", 200, first("2027-03-08", "2027-03-19"));
+    flex.gives(first("2026-12-08", "2027-03-19"));
     flex.sync(&world, "2027-03-19T22:00:00Z").await.unwrap();
     assert_eq!(asked(), ["12", "102"]);
     // A report that covers enough already, as IBKR gave the query's own period, is not asked for twice.
     flex.gives(second(first("2026-03-22", "2027-03-21")));
     flex.sync(&world, "2027-03-21T22:00:00Z").await.unwrap();
     assert_eq!(asked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_report_that_would_leave_a_gap_is_refused_until_the_query_is_put_right() {
+    let (world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    let now = "2027-03-19T22:00:00Z";
+    let from = |day: &str| {
+        let report = report().replace("fromDate=\"2025-12-19\"", &format!("fromDate=\"{day}\""));
+        report.replace("toDate=\"2026-12-18\"", "toDate=\"2027-03-19\"").replace("2026-12-18", "2027-03-19")
+    };
+    for _ in 0..2 {
+        flex.gives(from("2027-03-08"));
+        let failure = flex.sync(&world, now).await.unwrap_err();
+        assert!(failure.kind == Kind::Setup && failure.to_string().contains("Last 365 Calendar Days"), "{failure}");
+        // Nothing was saved, so the next run still asks for all of it.
+        assert!(flex.seen().iter().any(|(_, query)| query.ends_with("&p=102")));
+        assert_eq!(world.count("SELECT count(*) FROM holdings_reads"), 1);
+    }
+    flex.gives(from("2026-12-09"));
+    flex.sync(&world, now).await.unwrap();
+    // After more than a year away, a year is all that IBKR gives.
+    let later = from("2028-01-01").replace("2027-03-19", "2028-12-29");
+    flex.gives(later);
+    flex.sync(&world, "2028-12-29T22:00:00Z").await.unwrap();
+    assert_eq!(world.count("SELECT count(*) FROM holdings_reads"), 3);
+}
+
+#[tokio::test]
+async fn an_account_put_back_in_the_settings_is_not_fresh_before_it_is_read_again() {
+    let (mut world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    let with = std::mem::replace(&mut world.settings, Settings::parse(fixtures::SETTINGS).unwrap());
+    world.sync(RunKind::Regular).await.unwrap();
+    world.settings = with;
+    let answer = ask(&world, json!({ "query": "holdings" }), NOW);
+    assert_eq!((&answer["as_of"], &answer["stale"]), (&json!(null), &json!(true)));
+    flex.sync(&world, NOW).await.unwrap();
+    assert_eq!(ask(&world, json!({ "query": "holdings" }), NOW)["stale"], false);
 }
 
 #[tokio::test]
@@ -552,6 +592,7 @@ async fn neither_the_token_nor_the_account_reaches_the_log_an_error_or_the_datab
     for (from, to) in [
         ("VTI CASH DIVIDEND", format!("ref {TOKEN}.")),
         ("queryName=\"k\"", format!("queryName=\"{TOKEN}\"")),
+        ("levelOfDetail=\"DETAIL\"", format!("levelOfDetail=\"DETAIL\" x{TOKEN}=\"1\"")),
         ("VTI TAX", format!("&#{};{}", u32::from(TOKEN.as_bytes()[0]), &TOKEN[1..])),
     ] {
         flex.gives(report().replace(from, &to));

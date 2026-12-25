@@ -6,9 +6,9 @@ from [Interactive Brokers](#an-account-at-interactive-brokers) (IBKR), without R
 nothing in it can move money, trade, or change anything at the bank or the broker.
 
 It is its own program, `kaylee-finance`, in `finance/` in the repo, and runs as its own system user. The MCP server
-never holds the Redbark key or IBKR's token, and never talks to either. Its [finance tools](#kaylees-finance-tools) only ask a
-read service on the host a fixed set of questions. The same service draws a [dashboard](#the-dashboard) for the owner,
-on the tailnet only.
+never holds the Redbark key or IBKR's token, and never talks to either. Its [finance tools](#kaylees-finance-tools)
+only ask a read service on the host a fixed set of questions. The same service draws a [dashboard](#the-dashboard) for
+the owner, on the tailnet only.
 
 ## Read only, in layers
 
@@ -89,9 +89,10 @@ query_id = "123456"          # the Flex query's number, as IBKR shows it
 token_expires_on = "2027-12-19"  # for the warnings 30 days before
 ```
 
-One account at most can have `source = "ibkr"`. Each other `[[account]]` must match exactly one account in Redbark, or the run stops and names the entry's number (never the
-account's name). An account taken out of the file keeps what was saved, and is no longer read. The role must agree
-with Redbark: an account Redbark lists as a brokerage must have `role = "brokerage"`, and only such an account may.
+One account at most can have `source = "ibkr"`. Each other `[[account]]` must match exactly one account in Redbark, or
+the run stops and names the entry's number (never the account's name). An account taken out of the file keeps what was
+saved, and is no longer read. The role must agree with Redbark: an account Redbark lists as a brokerage must have
+`role = "brokerage"`, and only such an account may.
 
 ## What a sync does
 
@@ -186,14 +187,15 @@ since the newest report and 10 more, as IBKR corrects trades and dividends for s
 before anything is written, and then saved in one database transaction. Holdings and cash are one snapshot for the
 report's day. Trades, cash movements and daily values are saved by IBKR's id or by day, so none is counted twice.
 Prices and quantities are kept exactly, and amounts are rounded to whole minor units. Nothing is converted here: only
-the account's value is in its base currency, as IBKR converted it. Nothing keeps IBKR's account number: the account gets an id
-made from it and a random key that stays in the database. A number that IBKR writes inside a description stays there.
-A query moved to another account reads what that one lacks, up to a year.
+the account's value is in its base currency, as IBKR converted it. Nothing keeps IBKR's account number: the account
+gets an id made from it and a random key that stays in the database. A number that IBKR writes inside a description
+stays there. A query moved to another account reads what that one lacks, up to a year. A report that starts after the
+last one ended is refused, as it would leave a gap: the query's period is then too short.
 
 **The token** is treated as [the key](#the-key) is: encrypted by `systemd-creds`, for `kaylee-finance-ibkr.service`
 alone, never in a file, a prompt or the log. It can only fetch Flex reports, but those show the whole account. IBKR
-takes it in the URL, so a URL is never logged and never in an error, and a report that has the token in it is refused. **If it leaks**, make a new one in IBKR: that ends
-the one before.
+takes it in the URL, so a URL is never logged and never in an error, and a report that has the token in it is refused.
+**If it leaks**, make a new one in IBKR: that ends the one before.
 
 **Pacing.** IBKR allows a token 10 requests a minute, so they are 10 seconds apart. A report that is not ready is asked
 for again every 30 seconds, up to the run's 30 minutes. The next day's run picks up what this one missed.
@@ -249,13 +251,13 @@ has no install script. Agents run as the owner, so they can read neither the ban
 Times are New Zealand time. The timers catch up on a run missed while the host was off, a few minutes late at random.
 
 **Only `kaylee-finance-sync@.service` gets the Redbark key** (`LoadCredentialEncrypted=redbark-api-key`), and only
-`kaylee-finance-ibkr.service` gets IBKR's token (`ibkr-flex-token`). All units are hardened:
-the service user, no capabilities, a read-only system with only `/var/lib/kaylee-finance` writable, no home folders,
-private `/tmp` and devices, a system call filter, no memory that is both writable and executable, and a umask of 0077.
-The two that sync may use the network; the backup has none at all, and the read service only loopback (`IPAddressAllow=localhost`
-after `IPAddressDeny=any`), for the dashboard. `systemd-analyze security` scores the syncs 1.1, the backup 0.3 and the read service 1.1; the package's
-test fails above 2.0. The read service alone keeps the real user ids
-(`PrivateUsers` is off), as it must see which user is asking.
+`kaylee-finance-ibkr.service` gets IBKR's token (`ibkr-flex-token`). All units are hardened: the service user, no
+capabilities, a read-only system with only `/var/lib/kaylee-finance` writable, no home folders, private `/tmp` and
+devices, a system call filter, no memory that is both writable and executable, and a umask of 0077. The two that sync
+may use the network; the backup has none at all, and the read service only loopback (`IPAddressAllow=localhost` after
+`IPAddressDeny=any`), for the dashboard. `systemd-analyze security` scores the syncs 1.1, the backup 0.3 and the read
+service 1.1; the package's test fails above 2.0. The read service alone keeps the real user ids (`PrivateUsers` is
+off), as it must see which user is asking.
 
 ### Setting it up
 
@@ -305,7 +307,8 @@ kaylee finance restore FILE         the steps to put a backup back
 the holdings and IBKR runs (once `finance.toml` has such an account) and the backup last ran and whether they worked,
 when the key and the token expire, and whether the read service runs. It is a problem if one of them failed, if no
 sync ran for 12 hours or no backup, holdings or IBKR run for 36, if a timer is off, if the key or the token has
-expired, or if Tailscale Funnel serves port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
+expired, or if Tailscale Funnel serves port 8790, which would put the dashboard on the internet. It reads only what
+systemd says, never the database.
 
 ## Backups
 
@@ -347,7 +350,8 @@ A test runs the whole round trip through the real `age` in CI, with a key pair i
 
 ## Commands of `kaylee-finance`
 
-The units run these. By hand they would need the key or the token, which only their own units get, so use `kaylee finance`.
+The units run these. By hand they would need the key or the token, which only their own units get, so use
+`kaylee finance`.
 
 ```sh
 kaylee-finance run regular|reread|backfill|holdings|check
@@ -367,10 +371,10 @@ kaylee-finance serve                the read service, on /run/kaylee-finance/que
 kaylee-finance version
 ```
 
-They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key`, IBKR's token from `ibkr-flex-token` there, and the database from `$STATE_DIRECTORY`
-(`/var/lib/kaylee-finance` without it), and refuse to run as root. Exit codes: 78 for the settings or the folders,
-a plan without holdings, or a Flex query that lacks something,
-77 when Redbark refuses the key or IBKR the token, 75 when another sync holds the lock (the unit counts that as done), 1 for the rest.
+They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key`, IBKR's token from `ibkr-flex-token` there, and the
+database from `$STATE_DIRECTORY` (`/var/lib/kaylee-finance` without it), and refuse to run as root. Exit codes: 78 for
+the settings or the folders, a plan without holdings, or a Flex query that lacks something, 77 when Redbark refuses
+the key or IBKR the token, 75 when another sync holds the lock (the unit counts that as done), 1 for the rest.
 
 ## Kaylee's finance tools
 
@@ -391,9 +395,10 @@ change anything at a bank, and all are marked read only.
 - **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
   An amount filter is read in each transaction's own currency, to its decimals: 500 is 500 yen or 500 dollars.
 - **Every answer has `as_of`**, when the newest regular or reread sync that worked ended, and `stale`, true after 12
-  hours without one. For holdings both come from the holdings run or the IBKR run instead, the older of the two if there are both,
-  stale after 48 hours. Each account's `day` is the day its holdings are of. An IBKR account that was never read, or whose
-  newest report is more than 6 days old, makes the answer stale too, however lately it was fetched.
+  hours without one. For holdings both come from the holdings run or the IBKR run instead, the older of the two if
+  there are both, stale after 48 hours. Each account's `day` is the day its holdings are of. An IBKR account that was
+  never read, or whose newest report is more than 6 days old, makes the answer stale too, however lately it was
+  fetched.
 - **Ranges** are New Zealand days, both ends counted, at most 366 days.
 - **Transfers** between included accounts (the same amount out of one and into another, at most 3 days apart) are
   left out of spending and of subscriptions, and counted apart.
@@ -433,9 +438,9 @@ private, though: leave them out of scheduled tasks that can also send or publish
 The read service also draws three pages, for the owner to look at in a browser on their own devices:
 
 - **Overview**: cash less card balances, each card's due date and whether the account that pays it has enough, each
-  account's balance with its last 90 days, each brokerage account's worth and gain per currency with its last 90
-  days, its holdings and recent trades, an IBKR account's whole value, cash and dividends, money in and out for 12 months, spending by category this month beside the
-  three before, and the subscriptions.
+  account's balance with its last 90 days, each brokerage account's worth and gain per currency with its last 90 days,
+  its holdings and recent trades, an IBKR account's whole value, cash and dividends, money in and out for 12 months,
+  spending by category this month beside the three before, and the subscriptions.
 - **Transactions**: a search by dates, account, words, amount and direction, pending ones too, 100 a page.
 - **Health**: the same as `kaylee_finance_health`.
 
@@ -490,11 +495,11 @@ Everything here was built and tested against a fake Redbark, shaped by Redbark's
   else fails the run), or the sign of `fees` and `total_amount`. An account's `category` is taken as `brokerage` or
   `banking`, as documented.
 
-Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that each
-key goes to its own unit only, the units' scores, that the read service answers the owner and hangs up on anyone else, and that the dashboard is shut until it is set
-up and then answers only the owner's login; and the program's tests passed inside the same system call filter
-as its units. A real sync with a real key under systemd, the credential, the timers and a restore drill are the
-owner's to try.
+Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that each key goes
+to its own unit only, the units' scores, that the read service answers the owner and hangs up on anyone else, and that
+the dashboard is shut until it is set up and then answers only the owner's login; and the program's tests passed
+inside the same system call filter as its units. A real sync with a real key under systemd, the credential, the timers
+and a restore drill are the owner's to try.
 
 ## Not checked against the real IBKR
 

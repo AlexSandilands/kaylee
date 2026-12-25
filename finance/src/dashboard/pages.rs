@@ -20,6 +20,8 @@ const HOME: &str = "nzd";
 /// The transactions on one page of the search.
 const PAGE: usize = 100;
 const CATEGORIES: usize = 8;
+/// The newest trades and cash movements shown for an account.
+const TRADES: usize = 10;
 
 type Drawn = Result<String, Refused>;
 
@@ -300,7 +302,6 @@ fn accounts_list(ctx: &Ctx, accounts: &Map<String, Value>, today: Date) -> Drawn
 /// and its recent trades. One read from IBKR also has its whole value, its cash, and its dividends and fees.
 fn investments(ctx: &Ctx, today: Date) -> Drawn {
     const DAYS: i64 = 90;
-    const TRADES: usize = 10;
     let from = today.checked_sub((DAYS - 1).days()).map_err(|_| Refused("a date out of range".into()))?;
     let answer = ask(ctx, json!({ "query": "holdings", "from": from.to_string(), "to": today.to_string() }))?;
     let mut out = String::from(
@@ -413,26 +414,32 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
         let trades = list(&account["trades"]);
         if !trades.is_empty() {
             let rows: String = trades.iter().take(TRADES).map(|trade| trade_row(trade, today)).collect();
-            out.push_str(&recent("Recent trades", trades.len(), TRADES, &rows));
+            out.push_str(&recent("Recent trades", trades.len(), account["more_trades"] == true, &rows));
         }
         let movements = list(&account["cash_movements"]);
         if !movements.is_empty() {
             let rows: String = movements.iter().take(TRADES).map(|movement| movement_row(movement, today)).collect();
-            out.push_str(&recent("Dividends, fees and deposits", movements.len(), TRADES, &rows));
+            out.push_str(&recent(
+                "Dividends, fees and deposits",
+                movements.len(),
+                account["more_cash_movements"] == true,
+                &rows,
+            ));
         }
         out.push_str("</article>\n");
     }
     Ok(out)
 }
 
-/// The newest rows of a list, folded away.
-fn recent(title: &str, there: usize, shown: usize, rows: &str) -> String {
+/// The newest rows of a list, folded away. `more` says that the answer left some out, so its count is not all.
+fn recent(title: &str, there: usize, more: bool, rows: &str) -> String {
+    let plus = if more { "+" } else { "" };
     format!(
         "<details><summary>{} ({}{})</summary><div class=\"scroll\"><table class=\"rows\">\
          <tbody>{rows}</tbody></table></div></details>\n",
         esc(title),
-        there.min(shown),
-        if there > shown { format!(" of {there} in 90 days") } else { String::new() },
+        there.min(TRADES),
+        if there > TRADES { format!(" of {there}{plus} in 90 days") } else { String::new() },
     )
 }
 
@@ -871,6 +878,13 @@ pub fn health(ctx: &Ctx) -> Drawn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_was_cut_short_says_that_there_are_more() {
+        assert!(recent("Trades", 3, false, "").contains("Trades (3)"));
+        assert!(recent("Trades", 12, false, "").contains("Trades (10 of 12 in 90 days)"));
+        assert!(recent("Trades", 500, true, "").contains("Trades (10 of 500+ in 90 days)"));
+    }
 
     #[test]
     fn a_card_is_covered_only_when_both_amounts_are_in_one_currency() {

@@ -210,10 +210,11 @@ fn read(body: Vec<u8>, token: &FlexToken) -> Result<Answer, Retry> {
         "FlexQueryResponse" => {
             // What a report says is saved and shown, so the token must not be in it.
             let has = |text: &str| token.is_in(text);
-            if xml
-                .descendants()
-                .any(|node| node.attributes().any(|field| has(field.value())) || node.text().is_some_and(has))
-            {
+            let inside = |node: roxmltree::Node| {
+                node.attributes().any(|field| has(field.value())) || node.text().is_some_and(has)
+            };
+            // As it came, which has the names too, and as it is read, where a character can be written as a number.
+            if has(&text) || xml.descendants().any(inside) {
                 return Err(bad("IBKR's report has the token in it, so it is not saved"));
             }
             drop(xml);

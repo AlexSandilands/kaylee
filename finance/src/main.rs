@@ -3,7 +3,8 @@
 //!
 //! It never moves money: Redbark has no endpoint for that, the key may only hold read scopes (checked on every run),
 //! and the client can only send GET to a short list of paths (`src/redbark/client.rs`). IBKR's token can only fetch
-//! reports (`src/ibkr/client.rs`). It runs as its own system user, and each key goes to the one unit that uses it. `docs/finance.md` in the repo explains the design.
+//! reports (`src/ibkr/client.rs`). It runs as its own system user, and each key goes to the one unit that uses it.
+//! `docs/finance.md` in the repo explains the design.
 
 mod backup;
 mod dashboard;

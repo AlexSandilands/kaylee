@@ -160,10 +160,11 @@ pub fn last_good_sync(conn: &Connection, kinds: &[&str]) -> Answer<Option<Timest
 fn last_holdings_sync(ctx: &Ctx) -> Answer<Option<Timestamp>> {
     let conn = ctx.conn;
     let mut query = conn.prepare("SELECT DISTINCT source FROM accounts WHERE included = 1 AND role = 'brokerage'")?;
-    let mut sources: Vec<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
-    // Only its first run that works adds this account, and until then its holdings are missing.
+    let sources: Vec<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    // In the settings, but not read since it was put there, so its holdings are missing. An earlier run may have
+    // worked for an account that was taken out again.
     if ctx.settings.ibkr_account().is_some() && !sources.iter().any(|source| source == "ibkr") {
-        sources.push("ibkr".into());
+        return Ok(None);
     }
     let ended =
         sources.iter().map(|source| last_good_sync(conn, &[if source == "ibkr" { "ibkr" } else { "holdings" }]));

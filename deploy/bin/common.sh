@@ -91,6 +91,7 @@ system_is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
 finance_has_ibkr() { (($(finance_count source ibkr) > 0)); }
 # finance_count <setting> <value>: how often finance.toml has that line. TOML takes either kind of quote.
 finance_count() {
+    [[ -r "$FINANCE_SETTINGS" ]] || { echo 0; return; }
     grep -Ec "^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']$2[\"']" "$FINANCE_SETTINGS" 2>/dev/null || true
 }
 finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }

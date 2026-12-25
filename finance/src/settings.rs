@@ -1,6 +1,6 @@
-//! `/etc/kaylee/finance.toml`: which accounts to sync, when the Redbark key and the IBKR token expire, whom the backups are encrypted
-//! to, the cards' due dates, which user the read service answers, and who may see the dashboard. It holds no secrets.
-//! `finance/example.toml` is the example the package installs.
+//! `/etc/kaylee/finance.toml`: which accounts to sync, when the Redbark key and the IBKR token expire, whom the
+//! backups are encrypted to, the cards' due dates, which user the read service answers, and who may see the
+//! dashboard. It holds no secrets. `finance/example.toml` is the example the package installs.
 //!
 //! The file belongs to root and is changed with `sudoedit`, so nothing running as the owner's user can widen what is
 //! fetched. A file that someone else could have written is refused, as the approved project list is. The path is

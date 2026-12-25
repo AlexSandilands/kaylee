@@ -779,10 +779,12 @@ class FinanceSetup(ScriptTest):
         settings = (REPO / "finance/example.toml").read_text()
         for line in ("[ibkr]", 'query_id = "123456"', 'source = "ibkr"'):
             self.assertIn(f"#{line}\n", settings)
-        settings = settings.replace('#[[account]]\n#name = "IBKR"\n#role = "brokerage"\n#source', '[[account]]\nname = "IBKR"\nrole = "brokerage"\nsource')
+        start = settings.index('#[[account]]\n#name = "IBKR"')
+        settings = settings[:start] + settings[start:].replace("#", "")
         settings = settings.replace("#[ibkr]", "[ibkr]").replace("#query_id", "query_id")
         settings = settings.replace('#token_expires_on = "2027-12-19"', f'token_expires_on = "{expires}"')
-        (self.etc / "finance.toml").write_text(settings.replace('#key_expires_on = "2027-12-19"', 'key_expires_on = "2099-01-01"'))
+        settings = settings.replace('#key_expires_on = "2027-12-19"', 'key_expires_on = "2099-01-01"')
+        (self.etc / "finance.toml").write_text(settings)
 
     def test_an_account_at_ibkr_is_set_up_too(self):
         command = (
@@ -856,7 +858,10 @@ class FinanceSetup(ScriptTest):
         token = "/etc/credstore.encrypted/ibkr-flex-token"
         self.run_script("setup rc", RC_ALL)
         self.forget_calls()
-        self.assertNotIn("ibkr", self.run_script("remove", ["y"]))
+        # Without any finance settings.
+        output = self.run_script("remove", ["y"])
+        self.assertNotIn("ibkr", output)
+        self.assertNotIn("error", output)
         self.with_ibkr()
         output = self.run_script("remove", ["y"])
         self.assertIn(f"disable --now {FINANCE_TIMERS} kaylee-finance-ibkr.timer kaylee-finance-serve.service", output)
@@ -864,7 +869,9 @@ class FinanceSetup(ScriptTest):
         # Out of the settings, but with its timer still on.
         (self.etc / "finance.toml").unlink()
         self.set("system-enabled-kaylee-finance-ibkr.timer", "")
-        self.assertIn(token, self.run_script("remove", ["y"]))
+        output = self.run_script("remove", ["y"])
+        self.assertIn(token, output)
+        self.assertNotIn("error", output)
         (self.fake / "system-enabled-kaylee-finance-ibkr.timer").unlink()
         backup = "/var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
         self.assertIn("start kaylee-finance-ibkr.service", self.run_script("finance ibkr"))

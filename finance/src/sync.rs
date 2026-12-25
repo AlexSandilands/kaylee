@@ -8,10 +8,10 @@
 //!   posted rows that Redbark no longer returns with `vanished_at`. Nothing is ever deleted from `transactions`.
 //! - The backfill reads month by month, back to as far as Redbark goes.
 //! - Every run is a row in `sync_runs`, written first, so a run that died shows as one that never finished.
-//! - Brokerage accounts read from Redbark have no balances or transactions in Redbark. The daily holdings run reads their holdings, as
-//!   one snapshot a day, and their trades, upserted on Redbark's id like posted transactions. The other runs leave
-//!   them out. An account with `source = "ibkr"` is not Redbark's: `ibkr/sync.rs` reads it, with the functions here
-//!   that record a run and save holdings and trades.
+//! - Brokerage accounts read from Redbark have no balances or transactions in Redbark. The daily holdings run reads
+//!   their holdings, as one snapshot a day, and their trades, upserted on Redbark's id like posted transactions. The
+//!   other runs leave them out. An account with `source = "ibkr"` is not Redbark's: `ibkr/sync.rs` reads it, with the
+//!   functions here that record a run and save holdings and trades.
 //!
 //! It never logs an amount, a description or an account name: only counts, codes and durations.
 
@@ -472,8 +472,8 @@ impl Sync<'_> {
     }
 }
 
-/// The accounts to read from Redbark that the settings name, each matched to exactly one account in Redbark. Refusals name the entry's
-/// number in finance.toml, not the account, so that names stay out of the journal.
+/// The accounts to read from Redbark that the settings name, each matched to exactly one account in Redbark. Refusals
+/// name the entry's number in finance.toml, not the account, so that names stay out of the journal.
 pub fn choose<'a, 's>(
     settings: &'s [AccountSetting],
     found: &'a [Account],

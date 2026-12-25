@@ -96,10 +96,11 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 
 ## Tests
 
-The tests run the real code against fakes of what is outside: a fake AuthKit, T3, Aboard and mail app in Rust, and fake
-commands for the scripts. Put a test next to the fakes it needs: `tests/` for the server over HTTP, `t3/tests/` for T3,
-`mail/tests.rs` for mail, `projects/tests.rs` for approvals, `finance/src/tests/` for the syncs against a fake Redbark and a fake IBKR and for the read service, `tests/finance.rs` for the tools against a fake service, and a `mod tests` at the end of a file for a small unit
-such as `limit.rs` or `mail/text.rs`.
+The tests run the real code against fakes of what is outside: a fake AuthKit, T3, Aboard and mail app in Rust, and
+fake commands for the scripts. Put a test next to the fakes it needs: `tests/` for the server over HTTP, `t3/tests/`
+for T3, `mail/tests.rs` for mail, `projects/tests.rs` for approvals, `finance/src/tests/` for the syncs against a fake
+Redbark and a fake IBKR and for the read service, `tests/finance.rs` for the tools against a fake service, and a
+`mod tests` at the end of a file for a small unit such as `limit.rs` or `mail/text.rs`.
 
 **Worth adding:**
 

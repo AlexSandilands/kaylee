@@ -59,19 +59,26 @@ impl FlexSync<'_> {
         if needed > days && covered(&report) < needed {
             report = self.fetch(query, needed).await?;
         }
+        // Saving a report that starts after the last one ended would leave a gap that no later run looks for.
+        let last = newest(self.conn, Some(&report.account))?;
+        if last.is_some_and(|last| (report.from - last).get_days() > 1) && too_short(&report, needed) {
+            return Err(Failure::setup(
+                "IBKR's report starts after the last one ended, so it was not saved. Set the Flex query's period to \
+                 Last 365 Calendar Days",
+            ));
+        }
         self.save(name, &report, counts)
     }
 
     async fn fetch(&mut self, query: &str, days: i32) -> Result<Report> {
         let key: Vec<u8> = self.conn.query_row("SELECT key FROM account_id_key", [], |row| row.get(0))?;
         let report = Report::read(&self.client.report(query, days).await?, &key)?;
-        let covered = covered(&report);
         self.log.line(format!("ibkr: a report from {} to {}, of positions on {}", report.from, report.to, report.day));
-        // Weekends and holidays at either end can take off a few days.
-        if covered + 7 < days {
+        if too_short(&report, days) {
             self.log.line(format!(
-                "warning: asked IBKR for {days} days and got {covered}. Set the Flex query's period to Last 365 \
-                 Calendar Days, unless the account is newer than that"
+                "warning: asked IBKR for {days} days and got {}. Set the Flex query's period to Last 365 \
+                 Calendar Days, unless the account is newer than that",
+                covered(&report)
             ));
         }
         Ok(report)
@@ -134,6 +141,11 @@ impl FlexSync<'_> {
 /// How many days a report covers.
 fn covered(report: &Report) -> i32 {
     (report.to - report.from).get_days() + 1
+}
+
+/// Whether a report covers less than was asked for. Weekends and holidays at either end can take off a few days.
+fn too_short(report: &Report, days: i32) -> bool {
+    covered(report) + 7 < days
 }
 
 /// The day of the newest report saved, of one IBKR account or of the one now included.

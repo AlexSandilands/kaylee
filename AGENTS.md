@@ -40,7 +40,8 @@ in Rust that starts T3 threads and Aboard tasks, reads and files mail, and reads
 ## Layout
 
 - `mcp/kaylee/`: the MCP server (`src/`), the root script `kaylee`, and `example.env` with every setting.
-- `finance/`: `kaylee-finance`, which reads bank data from Redbark, and a brokerage account from IBKR, into a local database. Its own crate.
+- `finance/`: `kaylee-finance`, which reads bank data from Redbark, and a brokerage account from IBKR, into a local
+  database. Its own crate.
 - `deploy/bin/`: the scripts behind `kaylee setup`, `status`, `restart`, `remove`, `finance` and Remote Control;
   `deploy/systemd/` and `deploy/share/` the units and the files setup copies; `deploy/finance/` Kaylee Finance's user
   and folders; `deploy/test/` their tests.

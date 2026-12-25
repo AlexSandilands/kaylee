@@ -1,6 +1,7 @@
 # Once a day: the brokerage account from Interactive Brokers. IBKR makes a day's report after the US market has closed,
 # during its night. 21:20 in New Zealand is 3:20 or 5:20 in New York, and between two bank syncs. A report that is not
-# there yet comes with the next day's run. `kaylee setup finance` turns this on only if finance.toml has such an account.
+# there yet comes with the next day's run. `kaylee setup finance` turns this on only if finance.toml has such an
+# account.
 [Unit]
 Description=Kaylee Finance: read the brokerage account from Interactive Brokers, daily
 Documentation=file:///usr/share/doc/kaylee/docs/finance.md
