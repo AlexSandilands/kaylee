@@ -3,6 +3,8 @@
 
 -- Which service an account is read from. Each one's runs include and leave out only their own accounts.
 ALTER TABLE accounts ADD COLUMN source TEXT NOT NULL DEFAULT 'redbark' CHECK (source IN ('redbark', 'ibkr'));
+-- The Flex query an IBKR account was read with. With another one in the settings, it may no longer be the account.
+ALTER TABLE accounts ADD COLUMN flex_query TEXT;
 
 -- IBKR's prices have more digits than the currency. The INTEGER columns hold them rounded; these hold all of it.
 ALTER TABLE holdings_snapshots ADD COLUMN average_price_exact TEXT;

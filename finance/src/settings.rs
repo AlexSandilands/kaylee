@@ -286,6 +286,11 @@ impl Settings {
         account.map(|account| account.name.as_str())
     }
 
+    /// The number of the Flex query that account is read with.
+    pub fn flex_query(&self) -> Option<&str> {
+        self.ibkr_account().and(self.ibkr.query_id.as_deref())
+    }
+
     /// What `kaylee-finance settings` prints: counts and roles, never an account's name, so it is safe in a log.
     pub fn summary(&self) -> String {
         let mut roles = std::collections::BTreeMap::<&str, usize>::new();

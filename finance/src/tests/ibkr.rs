@@ -472,6 +472,40 @@ async fn an_account_put_back_in_the_settings_is_not_fresh_before_it_is_read_agai
 }
 
 #[tokio::test]
+async fn a_few_days_missing_at_the_most_that_ibkr_gives_are_a_gap_too() {
+    let (world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    let from = |day: &str| {
+        let report = report().replace("fromDate=\"2025-12-19\"", &format!("fromDate=\"{day}\""));
+        report.replace("2026-12-18", "2027-12-17")
+    };
+    // 358 of 365 days, but 19 to 24 December could still be had.
+    flex.gives(from("2026-12-25"));
+    let failure = flex.sync(&world, "2027-12-17T22:00:00Z").await.unwrap_err();
+    assert!(failure.to_string().contains("starts after the last one ended"), "{failure}");
+    flex.gives(from("2026-12-19"));
+    flex.sync(&world, "2027-12-17T22:00:00Z").await.unwrap();
+}
+
+#[tokio::test]
+async fn another_query_in_the_settings_is_not_answered_with_the_account_of_the_one_before() {
+    let (mut world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    let other = SETTING.replace("987654", "123123").replace("Interactive Brokers", "Another");
+    world.settings = Settings::parse(&format!("{}{other}", fixtures::SETTINGS)).unwrap();
+    let holdings = |world: &World| ask(world, json!({ "query": "holdings" }), NOW);
+    let unread = "the IBKR account has not been read yet";
+    assert_eq!((&holdings(&world)["as_of"], &holdings(&world)["stale"]), (&json!(null), &json!(true)));
+    assert!(ask(&world, json!({ "query": "health" }), NOW)["problems"].to_string().contains(unread));
+    // The next bank run leaves the one before out.
+    world.sync(RunKind::Regular).await.unwrap();
+    assert_eq!((&holdings(&world)["accounts"], &holdings(&world)["stale"]), (&json!([]), &json!(true)));
+    flex.sync(&world, NOW).await.unwrap();
+    let answer = holdings(&world);
+    assert_eq!((&answer["accounts"][0]["name"], &answer["stale"]), (&json!("Another"), &json!(false)));
+}
+
+#[tokio::test]
 async fn the_base_currency_comes_from_each_day_or_the_account_and_is_never_guessed() {
     let (world, flex) = world().await;
     let with = |values: &str, more: &str| {

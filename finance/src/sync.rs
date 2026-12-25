@@ -404,10 +404,10 @@ impl Sync<'_> {
     /// The chosen accounts, included; any other account the database has is no longer included, and keeps its rows.
     fn save_accounts(&self, chosen: &[(&Account, &AccountSetting)]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        // An IBKR account is its own run's to include, unless the settings no longer have one.
+        // An IBKR account is its own run's to include. It is left out here once the settings have none, or another query.
         tx.execute(
-            "UPDATE accounts SET included = 0 WHERE source = 'redbark' OR ?1",
-            [self.settings.ibkr_account().is_none()],
+            "UPDATE accounts SET included = 0 WHERE source = 'redbark' OR flex_query IS NOT ?1",
+            [self.settings.flex_query()],
         )?;
         for (account, setting) in chosen {
             tx.execute(

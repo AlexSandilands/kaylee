@@ -4,7 +4,7 @@
 //!
 //! Like the Redbark runs, it is a row in `sync_runs`, and never logs an amount, a symbol or an account.
 
-use jiff::{Timestamp, civil::Date};
+use jiff::{Timestamp, ToSpan, civil::Date};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -42,7 +42,7 @@ impl FlexSync<'_> {
     }
 
     async fn work(&mut self, counts: &mut Counts) -> Result<()> {
-        let (Some(name), Some(query)) = (self.settings.ibkr_account(), self.settings.ibkr.query_id.as_deref()) else {
+        let (Some(name), Some(query)) = (self.settings.ibkr_account(), self.settings.flex_query()) else {
             return Err(Failure::setup("finance.toml has no account with source = \"ibkr\""));
         };
         let today = self.now.to_zoned_datetime(query::zone()).date();
@@ -60,14 +60,18 @@ impl FlexSync<'_> {
             report = self.fetch(query, needed).await?;
         }
         // Saving a report that starts after the last one ended would leave a gap that no later run looks for.
-        let last = newest(self.conn, Some(&report.account))?;
-        if last.is_some_and(|last| (report.from - last).get_days() > 1) && too_short(&report, needed) {
+        // Days before the most that IBKR gives are lost either way, and there only a report much too short is refused.
+        let earliest = report.to.checked_sub((MOST_DAYS - 1).days()).unwrap_or(report.to);
+        let leaves_gap = newest(self.conn, Some(&report.account))?.is_some_and(|last| {
+            (report.from - last).get_days() > 1 && (last >= earliest || too_short(&report, needed))
+        });
+        if leaves_gap {
             return Err(Failure::setup(
                 "IBKR's report starts after the last one ended, so it was not saved. Set the Flex query's period to \
                  Last 365 Calendar Days",
             ));
         }
-        self.save(name, &report, counts)
+        self.save(name, query, &report, counts)
     }
 
     async fn fetch(&mut self, query: &str, days: i32) -> Result<Report> {
@@ -84,17 +88,18 @@ impl FlexSync<'_> {
         Ok(report)
     }
 
-    fn save(&self, name: &str, report: &Report, counts: &mut Counts) -> Result<()> {
+    fn save(&self, name: &str, query: &str, report: &Report, counts: &mut Counts) -> Result<()> {
         let (id, day, now) = (&report.account, report.day.to_string(), stamp(self.now));
         let tx = self.conn.unchecked_transaction()?;
         // The query now covers another account: the one before keeps its rows, and is no longer included.
         tx.execute("UPDATE accounts SET included = 0 WHERE source = 'ibkr' AND id <> ?1", [id])?;
         tx.execute(
-            "INSERT INTO accounts (id, name, currency, included, role, source, raw_json, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, 1, 'brokerage', 'ibkr', '{}', ?4, ?4)
+            "INSERT INTO accounts (id, name, currency, included, role, source, flex_query, raw_json, first_seen,
+                last_seen)
+             VALUES (?1, ?2, ?3, 1, 'brokerage', 'ibkr', ?5, '{}', ?4, ?4)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, currency = excluded.currency, included = 1,
-                last_seen = excluded.last_seen",
-            params![id, name, report.base_currency, now],
+                flex_query = excluded.flex_query, last_seen = excluded.last_seen",
+            params![id, name, report.base_currency, now, query],
         )?;
 
         tx.execute("DELETE FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2", params![id, day])?;

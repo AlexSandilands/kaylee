@@ -163,13 +163,20 @@ fn last_holdings_sync(ctx: &Ctx) -> Answer<Option<Timestamp>> {
     let sources: Vec<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
     // In the settings, but not read since it was put there, so its holdings are missing. An earlier run may have
     // worked for an account that was taken out again.
-    if ctx.settings.ibkr_account().is_some() && !sources.iter().any(|source| source == "ibkr") {
+    if ibkr_unread(ctx)? {
         return Ok(None);
     }
     let ended =
         sources.iter().map(|source| last_good_sync(conn, &[if source == "ibkr" { "ibkr" } else { "holdings" }]));
     // None, for one that has never worked, is the smallest.
     Ok(ended.collect::<Answer<Vec<_>>>()?.into_iter().min().flatten())
+}
+
+/// Whether the settings have an IBKR account that has not been read with the query they name.
+fn ibkr_unread(ctx: &Ctx) -> Answer<bool> {
+    let Some(query) = ctx.settings.flex_query() else { return Ok(false) };
+    let read = "SELECT EXISTS (SELECT 1 FROM accounts WHERE source = 'ibkr' AND included = 1 AND flex_query = ?1)";
+    Ok(!ctx.conn.query_row(read, [query], |row| row.get::<_, bool>(0))?)
 }
 
 /// The day of an IBKR account's newest report, if that is too long ago. IBKR can go on giving an old report, which was

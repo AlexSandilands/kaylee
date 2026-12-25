@@ -189,7 +189,8 @@ report's day. Trades, cash movements and daily values are saved by IBKR's id or 
 Prices and quantities are kept exactly, and amounts are rounded to whole minor units. Nothing is converted here: only
 the account's value is in its base currency, as IBKR converted it. Nothing keeps IBKR's account number: the account
 gets an id made from it and a random key that stays in the database. A number that IBKR writes inside a description
-stays there. A query moved to another account reads what that one lacks, up to a year. A report that starts after the
+stays there. With another `query_id` in the settings, the account counts as not read until a run has worked with it. A
+query moved to another account reads what that one lacks, up to a year. A report that starts after the
 last one ended is refused, as it would leave a gap: the query's period is then too short.
 
 **The token** is treated as [the key](#the-key) is: encrypted by `systemd-creds`, for `kaylee-finance-ibkr.service`
@@ -305,7 +306,8 @@ kaylee finance restore FILE         the steps to put a backup back
 
 `kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread,
 the holdings and IBKR runs (once `finance.toml` has such an account) and the backup last ran and whether they worked,
-when the key and the token expire, and whether the read service runs. It is a problem if one of them failed, if no
+when the key and the token expire, and whether the read service runs, and still the version from before
+[an update](install.md#update-go-back-remove). It is a problem if one of them failed, if no
 sync ran for 12 hours or no backup, holdings or IBKR run for 36, if a timer is off, if the key or the token has
 expired, or if Tailscale Funnel serves port 8790, which would put the dashboard on the internet. It reads only what
 systemd says, never the database.

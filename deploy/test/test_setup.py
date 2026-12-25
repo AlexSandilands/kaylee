@@ -765,6 +765,13 @@ class FinanceSetup(ScriptTest):
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}}')
         self.run_script("status finance")
 
+        # An update does not restart it, and it cannot read a database that a newer sync has updated.
+        installed = int((self.lib / "kaylee-finance").stat().st_ctime)
+        for started, old in ((installed - 60, True), (installed + 60, False)):
+            self.set("show-kaylee-finance-serve.service", f"@{started}")
+            output = self.run_script("status finance")
+            self.assertEqual("sudo /usr/bin/systemctl restart kaylee-finance-serve.service" in output, old, output)
+
         (self.fake / "system-active-kaylee-finance-serve.service").unlink()
         self.assertIn("kaylee-finance-serve.service is not running", self.run_script("status finance", works=False))
         (self.fake / "system-enabled-kaylee-finance-serve.service").unlink()
@@ -846,7 +853,7 @@ class FinanceSetup(ScriptTest):
         self.ran("kaylee-finance-ibkr.service", 1)
         # TOML takes single quotes too.
         settings = self.etc / "finance.toml"
-        settings.write_text(settings.read_text().replace('"', "'"))
+        settings.write_text(settings.read_text().replace('"', "'").replace("\nsource =", "\n'source' ="))
         output = self.run_script("status finance")
         self.assertIn("ibkr:     60 minutes ago, ok", output)
         self.assertIn("token:    expires 2099-01-01", output)

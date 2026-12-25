@@ -210,7 +210,7 @@ run_status() {
 expiry_status() {
     local label="$1:" name="$2" setting="$3" day left
     printf -v label '%-9s' "$label"
-    day="$(sed -n 's/^[[:space:]]*'"$setting"'[[:space:]]*=[[:space:]]*["'\'']\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)["'\''].*/\1/p' \
+    day="$(sed -n 's/^[[:space:]]*["'\'']\{0,1\}'"$setting"'["'\'']\{0,1\}[[:space:]]*=[[:space:]]*["'\'']\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)["'\''].*/\1/p' \
         "$FINANCE_SETTINGS" 2>/dev/null | head -n 1)"
     if [[ -z "$day" ]]; then
         echo "   $label its expiry is not in $FINANCE_SETTINGS"
@@ -256,6 +256,15 @@ sys.exit(0 if any(name.endswith(":" + sys.argv[1]) and on for name, on in funnel
     fi
 }
 
+# Whether the read service started before its program was last installed. An update does not restart it.
+finance_serve_is_old() {
+    local started installed
+    started="$(systemctl show --timestamp=unix -p ExecMainStartTimestamp --value "$FINANCE_SERVE" 2>/dev/null)"
+    installed="$(stat -Lc %Z "$LIB/kaylee-finance" 2>/dev/null)"
+    started="${started#@}"
+    [[ "$started" =~ ^[0-9]+$ && "$installed" =~ ^[0-9]+$ ]] && ((started < installed))
+}
+
 finance_status() {
     local timer brokerages
     echo "== Kaylee Finance"
@@ -283,6 +292,9 @@ finance_status() {
         echo "   tools:    off; the read service is not set up (kaylee setup finance)"
     elif system_is_active "$FINANCE_SERVE"; then
         echo "   tools:    the read service is running"
+        if finance_serve_is_old; then
+            notes+=("$FINANCE_SERVE still runs the version from before the last update, and answers nothing once a sync has updated the database. To change over: sudo /usr/bin/systemctl restart $FINANCE_SERVE")
+        fi
     else
         echo "   tools:    the read service is not running"
         problems+=("$FINANCE_SERVE is not running, so the finance tools get no answers. Why: journalctl -u $FINANCE_SERVE -n 20")

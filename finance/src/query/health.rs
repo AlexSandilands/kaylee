@@ -1,13 +1,12 @@
 //! `health`: whether the data can be trusted. The last good sync of each kind, the latest runs, accounts whose
 //! balance (or, for a brokerage, whose holdings) are old, rows Redbark dropped, when the key and IBKR's token expire,
-//! and the newest backup. `problems` lists what needs the
-//! owner, in words, so a scheduled task can just pass it on.
+//! and the newest backup. `problems` lists what needs the owner, in words, so a scheduled task can just pass it on.
 
 use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
-use super::{Answer, Ctx, Nothing, STALE_HOURS, included, into_map, old_report};
+use super::{Answer, Ctx, Nothing, STALE_HOURS, ibkr_unread, included, into_map, old_report};
 use crate::{backup, sync};
 
 /// A balance older than this is stale.
@@ -75,7 +74,7 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
         {
             problems.push(format!("the last run that read IBKR failed ({code})"));
         }
-        if !included.iter().any(|account| account.source == "ibkr") {
+        if ibkr_unread(ctx)? {
             problems.push("the IBKR account has not been read yet".into());
         }
     }
