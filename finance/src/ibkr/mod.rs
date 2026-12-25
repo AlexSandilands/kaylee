@@ -102,7 +102,10 @@ impl Report {
             return Err(Failure::setup(format!("add these sections to the Flex query: {}", missing.join(", "))));
         }
         // The account a row names is not kept, so one of another account could not be found again later.
-        let mut read = SECTIONS.iter().map(|(name, _)| *name).chain(["AccountInformation"]).filter_map(section);
+        let names = || SECTIONS.iter().map(|(name, _)| *name).chain(["AccountInformation"]);
+        // Only the first would be read, and a snapshot without the rest would replace a whole one.
+        once(statement.children().filter_map(|node| names().find(|name| node.has_tag_name(*name))), "a section")?;
+        let mut read = names().filter_map(section);
         let another = |id: &str| !id.is_empty() && id != number;
         if read.any(|node| node.descendants().any(|row| row.attribute("accountId").is_some_and(another))) {
             return Err(Failure::shape("IBKR's report has a row of another account in it"));
