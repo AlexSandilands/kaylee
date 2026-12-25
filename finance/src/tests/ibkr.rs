@@ -395,7 +395,26 @@ async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved()
         (report().replace("fromDate=\"2025-12-19\"", "fromDate=\"2026-12-19\""), "do not fit together"),
         (report().replace("2026-12-18", "2026-12-28"), "in the future"),
         (report().replace("<OpenPositions>", "<OpenPositions/><OpenPositions>"), "a section twice"),
+        (report().replace("<OpenPosition ", "<Position "), "Open Positions has rows of a kind"),
         (day(POSITIONS, TRADES, &CASH.replace("NZD", "NZDD"), MOVEMENTS, VALUES), "currency in IBKR's Cash Report"),
+        (
+            day(POSITIONS, TRADES, CASH, &MOVEMENTS.replacen("\"DETAIL\"", "\"DETAILL\"", 1), VALUES),
+            "levelOfDetail in IBKR's Cash Transactions",
+        ),
+        (
+            day(POSITIONS, &TRADES.replacen("\"EXECUTION\"", "\"EXECUTE\"", 1), CASH, MOVEMENTS, VALUES),
+            "levelOfDetail in IBKR's Trades",
+        ),
+        (
+            day(
+                POSITIONS,
+                &TRADES.replacen("netCash=\"-140.561725\"", "netCash=\"\" proceeds=\"-139.56\"", 1),
+                CASH,
+                MOVEMENTS,
+                VALUES,
+            ),
+            "netCash in IBKR's Trades",
+        ),
         (report().replace("tradeDate=\"2026-12-10\"", "tradeDate=\"2026-12-28\""), "do not fit together"),
         (report().replace("reportDate=\"2026-12-17\"", "reportDate=\"2026-12-28\""), "do not fit together"),
         (

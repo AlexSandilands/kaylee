@@ -110,14 +110,19 @@ impl Report {
         if read.any(|node| node.descendants().any(|row| row.attribute("accountId").is_some_and(another))) {
             return Err(Failure::shape("IBKR's report has a row of another account in it"));
         }
-        let rows = |name: &str, row: &str, shown: &'static str| -> Vec<Row> {
-            let found = section(name).into_iter().flat_map(|node| node.children());
-            found.filter(|node| node.has_tag_name(row)).map(|node| Row { node, section: shown }).collect()
+        // A row of a kind that this does not know is refused: left out, a full section could pass for an empty one.
+        let rows = |name: &str, row: &str, others: &[&str], shown: &'static str| -> Result<Vec<Row>> {
+            let found = section(name).into_iter().flat_map(|node| node.children()).filter(|node| node.is_element());
+            let (kept, rest): (Vec<Node>, Vec<Node>) = found.partition(|node| node.has_tag_name(row));
+            if rest.iter().any(|node| !others.iter().any(|other| node.has_tag_name(*other))) {
+                return Err(Failure::shape(format!("IBKR's {shown} has rows of a kind this does not know")));
+            }
+            Ok(kept.into_iter().map(|node| Row { node, section: shown }).collect())
         };
 
         let period = Row { node: statement, section: "statement" };
         let (from, to) = (period.day("fromDate")?, period.day("toDate")?);
-        let positions = summaries(rows("OpenPositions", "OpenPosition", "Open Positions"))?;
+        let positions = summaries(rows("OpenPositions", "OpenPosition", &[], "Open Positions")?)?;
         let mut days: Vec<Date> = positions.iter().map(|row| row.day("reportDate")).collect::<Result<_>>()?;
         days.sort();
         days.dedup();
@@ -133,21 +138,22 @@ impl Report {
         let holdings = positions.iter().map(|row| holding(row, &account)).collect::<Result<Vec<_>>>()?;
         once(holdings.iter().map(|holding| &holding.id), "a position")?;
 
-        let trades = rows("Trades", "Trade", "Trades");
-        let trades: Vec<Row> = trades.into_iter().filter(|row| row.level(&["EXECUTION"])).collect();
+        let sums = ["Order", "SymbolSummary", "AssetSummary", "Lot", "WashSale"];
+        let levels = ["ORDER", "SYMBOL_SUMMARY", "ASSET_SUMMARY", "CLOSED_LOT", "WASH_SALE"];
+        let (trades, _) = of_level(rows("Trades", "Trade", &sums, "Trades")?, "EXECUTION", &levels)?;
         // Orders and summaries of trades, but not the trades themselves.
         if trades.is_empty() && section("Trades").is_some_and(|node| node.children().any(|row| row.is_element())) {
             return Err(Failure::setup("tick Executions in the options of the Flex query's Trades section"));
         }
 
-        let movements = rows("CashTransactions", "CashTransaction", "Cash Transactions");
+        let movements = rows("CashTransactions", "CashTransaction", &[], "Cash Transactions")?;
         let listed = !movements.is_empty();
-        let movements: Vec<Row> = movements.into_iter().filter(|row| row.level(&["DETAIL"])).collect();
+        let (movements, _) = of_level(movements, "DETAIL", &["SUMMARY"])?;
         if listed && movements.is_empty() {
             return Err(Failure::setup("tick Detail in the options of the Flex query's Cash Transactions section"));
         }
 
-        let cash = rows("CashReport", "CashReportCurrency", "Cash Report");
+        let cash = rows("CashReport", "CashReportCurrency", &[], "Cash Report")?;
         let listed = !cash.is_empty();
         // One row sums up the others in the base currency, and is not a currency of its own. Any other has to be one.
         let cash: Vec<Row> = cash.into_iter().filter(|row| row.optional("currency") != Some("BASE_SUMMARY")).collect();
@@ -155,7 +161,8 @@ impl Report {
             return Err(Failure::setup("turn on the breakout by currency in the Flex query's Cash Report section"));
         }
 
-        let values = rows("EquitySummaryInBase", "EquitySummaryByReportDateInBase", "Net Asset Value (NAV) in Base");
+        let values =
+            rows("EquitySummaryInBase", "EquitySummaryByReportDateInBase", &[], "Net Asset Value (NAV) in Base")?;
         // Optional: newer reports name the currency on each day's value.
         let info = statement.children().find(|node| node.has_tag_name("AccountInformation"));
         let info = info.map(|node| Row { node, section: "Account Information" });
@@ -210,9 +217,21 @@ fn once<T: std::hash::Hash + Eq>(ids: impl Iterator<Item = T>, what: &str) -> Re
     Ok(())
 }
 
+type Rows<'a, 'x> = Vec<Row<'a, 'x>>;
+
+/// The rows of one level of detail, or that do not say theirs, and those of the `others`. Any other level is refused:
+/// leaving its row out could lose something that no other row has.
+fn of_level<'a, 'x>(rows: Rows<'a, 'x>, wanted: &str, others: &[&str]) -> Result<(Rows<'a, 'x>, Rows<'a, 'x>)> {
+    let is = |row: &Row, name: &str| row.optional("levelOfDetail").is_none_or(|level| level.eq_ignore_ascii_case(name));
+    if let Some(row) = rows.iter().find(|row| !is(row, wanted) && !others.iter().any(|level| is(row, level))) {
+        return Err(row.wrong("levelOfDetail"));
+    }
+    Ok(rows.into_iter().partition(|row| is(row, wanted)))
+}
+
 /// Each position once. IBKR can list one as a summary, as its tax lots, or as both.
-fn summaries<'a, 'x>(rows: Vec<Row<'a, 'x>>) -> Result<Vec<Row<'a, 'x>>> {
-    let (kept, others): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|row| row.level(&["SUMMARY"]));
+fn summaries<'a, 'x>(rows: Rows<'a, 'x>) -> Result<Rows<'a, 'x>> {
+    let (kept, others) = of_level(rows, "SUMMARY", &["LOT"])?;
     let summed: HashSet<Option<&str>> = kept.iter().map(|row| row.optional("conid")).collect();
     if others.iter().any(|row| !summed.contains(&row.optional("conid"))) {
         return Err(Failure::setup("tick Summary in the options of the Flex query's Open Positions section"));
@@ -297,8 +316,9 @@ fn total(row: &Row, currency: &str) -> Result<i64> {
     let net = row.amount_if_known("netCash", currency)?;
     let converts = row.optional("assetCategory") == Some("CASH");
     match net {
-        Some(net) if net != 0 || !converts => Ok(net),
-        _ if row.optional("proceeds").is_some() => Ok(row.amount("proceeds", currency)?.amount),
+        Some(net) if net != 0 => Ok(net),
+        // For any other trade the proceeds are before fees, so they are not what it moved.
+        _ if converts && row.optional("proceeds").is_some() => Ok(row.amount("proceeds", currency)?.amount),
         net => net.ok_or_else(|| row.wrong("netCash")),
     }
 }
@@ -367,11 +387,6 @@ impl Row<'_, '_> {
 
     fn wrong(&self, name: &str) -> Failure {
         Failure::shape(format!("the field {name} in IBKR's {} is empty, or not in a form this knows", self.section))
-    }
-
-    /// Whether the row is of one of these levels of detail, or does not say.
-    fn level(&self, levels: &[&str]) -> bool {
-        self.optional("levelOfDetail").is_none_or(|level| levels.iter().any(|one| level.eq_ignore_ascii_case(one)))
     }
 
     fn currency(&self, name: &str) -> Result<String> {

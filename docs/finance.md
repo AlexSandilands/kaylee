@@ -515,6 +515,8 @@ report should settle:
 - The names of the sections, options and fields in the portal, and that Select All gives every field this needs.
 - Which currency each amount is in. Each is taken to be in its row's own `currency`, and the account's value in the
   base currency, which that row or Account Information names.
+- The kinds of rows in each section, and the levels of detail that they name (`levelOfDetail`). A report with one that
+  this does not know is refused.
 - How a currency conversion appears. It is taken from `proceeds` when `netCash` is empty or 0.
 - That IBKR honours `p`, the parameter that sets how many days a report covers. If it does not, the run gets the period
   that the query has, and warns if that is shorter. If it refuses the request because of `p`, the error is about the
