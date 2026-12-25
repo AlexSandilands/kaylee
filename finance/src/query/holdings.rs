@@ -37,9 +37,9 @@ pub fn holdings(ctx: &Ctx, ask: Holdings) -> Answer {
         _ => return refuse("give both from and to, or neither for the last 90 days"),
     };
     let brokerages: Vec<Account> = if ask.accounts.is_empty() {
-        chosen(ctx.conn, &[])?.into_iter().filter(|account| account.role == "brokerage").collect()
+        chosen(ctx, &[])?.into_iter().filter(|account| account.role == "brokerage").collect()
     } else {
-        let picked = chosen(ctx.conn, &ask.accounts)?;
+        let picked = chosen(ctx, &ask.accounts)?;
         if let Some(number) = picked.iter().position(|account| account.role != "brokerage") {
             return refuse(format!("account number {} is not a brokerage account", number + 1));
         }

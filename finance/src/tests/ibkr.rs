@@ -146,9 +146,8 @@ impl Flex {
     }
 
     async fn sync_within(&self, world: &World, now: &str, budget: Duration) -> Result<Report> {
-        let deadline = tokio::time::Instant::now() + budget;
         let token = FlexToken::new(&self.token).unwrap();
-        let mut client = client::Client::for_tests(&self.url, token, PACE, deadline, world.log.clone());
+        let mut client = client::Client::for_tests(&self.url, token, PACE, budget, world.log.clone());
         FlexSync {
             conn: &world.conn,
             client: &mut client,
@@ -283,8 +282,18 @@ async fn the_bank_runs_and_the_ibkr_run_leave_each_others_accounts_alone() {
     // The accounts answer is dated by the bank runs, and the holdings answer by the IBKR run.
     assert_eq!(ask(&world, json!({ "query": "accounts" }), NOW)["accounts"].as_array().unwrap().len(), 6);
 
+    // Another query, or none: at once no answer has the account, whether or not a run works after that.
+    let shown = |world: &World| ask(world, json!({ "query": "holdings" }), NOW)["accounts"].as_array().unwrap().len();
+    assert_eq!(shown(&world), 1);
+    let kept = world.settings;
+    world.settings =
+        Settings::parse(&format!("{}{}", fixtures::SETTINGS, SETTING.replace("987654", "987655"))).unwrap();
+    assert_eq!(shown(&world), 0);
+    world.settings = kept;
+    assert_eq!(shown(&world), 1);
     // Taken out of the settings: the next bank run leaves it out, and its rows stay.
     world.settings = Settings::parse(fixtures::SETTINGS).unwrap();
+    assert_eq!(shown(&world), 0);
     world.sync(RunKind::Regular).await.unwrap();
     assert_eq!(world.count(&format!("{included}'ibkr'")), 0);
     assert_eq!(world.count("SELECT count(*) FROM holdings_snapshots"), 2);
@@ -345,10 +354,10 @@ async fn a_request_ends_with_the_run_and_none_starts_after_it() {
     let url = format!("http://{}", silent.local_addr().unwrap());
     let pace = crate::redbark::Pace { timeout: Duration::from_secs(60), ..PACE };
     for (budget, code) in [(300, "timeout"), (0, "deadline")] {
-        let started = tokio::time::Instant::now();
-        let deadline = started + Duration::from_millis(budget);
         let token = FlexToken::new(TOKEN).unwrap();
-        let mut client = client::Client::for_tests(&url, token, pace, deadline, Default::default());
+        let budget = Duration::from_millis(budget);
+        let mut client = client::Client::for_tests(&url, token, pace, budget, Default::default());
+        let started = tokio::time::Instant::now();
         assert_eq!(client.report("123456", 365).await.unwrap_err().code, code);
         assert!(started.elapsed() < Duration::from_secs(20));
     }
@@ -385,6 +394,11 @@ async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved()
         (report().replace("reportDate=\"2026-12-18\"", "reportDate=\"2026-12-28\""), "do not fit together"),
         (report().replace("fromDate=\"2025-12-19\"", "fromDate=\"2026-12-19\""), "do not fit together"),
         (report().replace("2026-12-18", "2026-12-28"), "in the future"),
+        (report().replace("reportDate=\"2026-12-17\"", "reportDate=\"2026-12-28\""), "do not fit together"),
+        (
+            report().replacen("<CashTransaction accountId=\"U1234567\"", "<CashTransaction accountId=\"U7\"", 1),
+            "another account",
+        ),
         ("SECRET,1,2".into(), "set the format to XML"),
     ];
     for (report, why) in refused {

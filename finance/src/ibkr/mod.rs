@@ -93,6 +93,13 @@ impl Report {
             .attribute("accountId")
             .filter(|number| !number.is_empty())
             .ok_or_else(|| Failure::shape("IBKR's report does not say which account it is of"))?;
+        // The account a row names is not kept, so one of another account could not be found again later.
+        if statement
+            .descendants()
+            .any(|row| row.attribute("accountId").is_some_and(|id| !id.is_empty() && id != number))
+        {
+            return Err(Failure::shape("IBKR's report has a row of another account in it"));
+        }
         let account = account_id(number, key);
 
         let section = |name: &str| statement.children().find(|node| node.has_tag_name(name));
@@ -152,6 +159,10 @@ impl Report {
         let info = statement.children().find(|node| node.has_tag_name("AccountInformation"));
         let info = info.map(|node| Row { node, section: "Account Information" });
         let values = values.iter().map(|row| day_value(row, info.as_ref())).collect::<Result<Vec<_>>>()?;
+        // One before the period would do no harm, but a later one is not known yet.
+        if values.iter().any(|value| value.day > to) {
+            return Err(Failure::shape("the dates in IBKR's report do not fit together"));
+        }
         let base_currency = match values.iter().max_by_key(|value| value.day) {
             Some(newest) => newest.value.currency.clone(),
             None => base_currency(info.as_ref())?,

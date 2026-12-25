@@ -448,11 +448,12 @@ fn recent(title: &str, there: usize, more: bool, rows: &str) -> String {
     )
 }
 
+/// The broker writes amounts into the description, such as a dividend per share, so it is hidden with them.
 fn movement_row(movement: &Value, today: Date) -> String {
     let currency = text(movement, "currency");
     let symbol = movement["symbol"].as_str().map_or(String::new(), |symbol| format!(" {}", esc(symbol)));
     format!(
-        "<tr><td class=\"date\">{}</td><th scope=\"row\">{}{symbol}<div class=\"muted\">{}</div></th>\
+        "<tr><td class=\"date\">{}</td><th scope=\"row\">{}{symbol}<div class=\"muted amt\">{}</div></th>\
          <td class=\"num\">{}</td></tr>\n",
         movement["date"].as_str().and_then(html::parse_day).map_or(String::new(), |date| esc(&day(date, today))),
         esc(text(movement, "type")),

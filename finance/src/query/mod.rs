@@ -126,7 +126,7 @@ pub fn answer(ctx: &Ctx, question: &Value) -> Answer {
     };
     let mut stale = as_of.is_none_or(|at| ctx.now.duration_since(at).as_hours() >= hours);
     if kind == "holdings" {
-        for account in included(ctx.conn)? {
+        for account in included(ctx)? {
             stale |= old_report(ctx, &account)?.is_some();
         }
     }
@@ -158,16 +158,15 @@ pub fn last_good_sync(conn: &Connection, kinds: &[&str]) -> Answer<Option<Timest
 /// The same for brokerage accounts. Redbark's and IBKR's are read by runs of their own, so with both, the older of
 /// the two dates the answer.
 fn last_holdings_sync(ctx: &Ctx) -> Answer<Option<Timestamp>> {
-    let conn = ctx.conn;
-    let mut query = conn.prepare("SELECT DISTINCT source FROM accounts WHERE included = 1 AND role = 'brokerage'")?;
-    let sources: Vec<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let accounts = included(ctx)?;
+    let brokerages = accounts.iter().filter(|account| account.role == "brokerage");
     // In the settings, but not read since it was put there, so its holdings are missing. An earlier run may have
     // worked for an account that was taken out again.
     if ibkr_unread(ctx)? {
         return Ok(None);
     }
-    let ended =
-        sources.iter().map(|source| last_good_sync(conn, &[if source == "ibkr" { "ibkr" } else { "holdings" }]));
+    let ended = brokerages
+        .map(|account| last_good_sync(ctx.conn, &[if account.source == "ibkr" { "ibkr" } else { "holdings" }]));
     // None, for one that has never worked, is the smallest.
     Ok(ended.collect::<Answer<Vec<_>>>()?.into_iter().min().flatten())
 }
@@ -227,13 +226,15 @@ impl Account {
     }
 }
 
-/// The included accounts: everyday first, then savings, cards and brokerage.
-pub fn included(conn: &Connection) -> Answer<Vec<Account>> {
-    let mut query = conn.prepare(
-        "SELECT id, name, nickname, role, type, currency, source FROM accounts WHERE included = 1
+/// The included accounts: everyday first, then savings, cards and brokerage. One at IBKR only if it was read with the
+/// query that the settings name now, as another one can be of another account.
+pub fn included(ctx: &Ctx) -> Answer<Vec<Account>> {
+    let mut query = ctx.conn.prepare(
+        "SELECT id, name, nickname, role, type, currency, source FROM accounts
+         WHERE included = 1 AND (source <> 'ibkr' OR flex_query IS ?1)
          ORDER BY CASE role WHEN 'everyday' THEN 0 WHEN 'savings' THEN 1 WHEN 'card' THEN 2 ELSE 3 END, name, id",
     )?;
-    let rows = query.query_map([], |row| {
+    let rows = query.query_map([ctx.settings.flex_query()], |row| {
         Ok(Account {
             id: row.get(0)?,
             name: text::clean(&row.get::<_, String>(1)?),
@@ -248,8 +249,8 @@ pub fn included(conn: &Connection) -> Answer<Vec<Account>> {
 }
 
 /// The accounts a question names, or all included ones if it names none. An id that is not one of them is refused.
-pub fn chosen(conn: &Connection, ids: &[String]) -> Answer<Vec<Account>> {
-    let all = included(conn)?;
+pub fn chosen(ctx: &Ctx, ids: &[String]) -> Answer<Vec<Account>> {
+    let all = included(ctx)?;
     if ids.is_empty() {
         return Ok(all);
     }

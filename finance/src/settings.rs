@@ -260,6 +260,10 @@ impl Settings {
         if settings.accounts.iter().filter(|account| account.source == Source::Ibkr).count() > 1 {
             return Err("only one [[account]] can have source = \"ibkr\"".into());
         }
+        // The setup, the timers and the answers are all built around the bank accounts.
+        if settings.accounts.iter().all(|account| account.source == Source::Ibkr) {
+            return Err("no [[account]] is read from Redbark, and Kaylee Finance needs at least one that is".into());
+        }
         if settings.serve.owner_uid == Some(0) {
             return Err("owner_uid may not be 0: the read service never answers root".into());
         }
@@ -420,6 +424,10 @@ role = "card"
             ("[ibkr]\ntoken = \"1\"\n", "unknown field"),
             ("[[account]]\nname = \"A\"\nrole = \"brokerage\"\nsource = \"ibkr\"\n", "needs query_id"),
             ("[[account]]\nname = \"A\"\nrole = \"savings\"\nsource = \"ibkr\"\n", "needs role"),
+            (
+                "[ibkr]\nquery_id = \"1\"\n[[account]]\nname = \"A\"\nrole = \"brokerage\"\nsource = \"ibkr\"\n",
+                "at least one",
+            ),
             (
                 "[ibkr]\nquery_id = \"1\"\n[[account]]\nname = \"A\"\nrole = \"brokerage\"\nsource = \"ibkr\"\n\
                  [[account]]\nname = \"B\"\nrole = \"brokerage\"\nsource = \"ibkr\"\n",

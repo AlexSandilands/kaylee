@@ -57,10 +57,15 @@ impl Client {
         Client::build(fixed(REQUEST), fixed(STATEMENTS[0]), token, Pace::REAL, deadline, log)
     }
 
+    /// The budget starts once the client is there: making one reads the root certificates, which a busy machine does
+    /// slowly.
     #[cfg(test)]
-    pub fn for_tests(base: &str, token: FlexToken, pace: Pace, deadline: Instant, log: Log) -> Client {
+    pub fn for_tests(base: &str, token: FlexToken, pace: Pace, budget: Duration, log: Log) -> Client {
         let at = |path: &str| Url::parse(&format!("{base}{path}")).unwrap();
-        Client::build(at("/SendRequest"), at("/GetStatement"), token, pace, deadline, log).unwrap()
+        let mut client =
+            Client::build(at("/SendRequest"), at("/GetStatement"), token, pace, Instant::now(), log).unwrap();
+        client.deadline = Instant::now() + budget;
+        client
     }
 
     fn build(

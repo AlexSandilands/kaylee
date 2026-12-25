@@ -89,7 +89,7 @@ query_id = "123456"          # the Flex query's number, as IBKR shows it
 token_expires_on = "2027-12-19"  # for the warnings 30 days before
 ```
 
-One account at most can have `source = "ibkr"`. Each other `[[account]]` must match exactly one account in Redbark, or
+One account at most can have `source = "ibkr"`, and at least one other must come from Redbark. Each other `[[account]]` must match exactly one account in Redbark, or
 the run stops and names the entry's number (never the account's name). An account taken out of the file keeps what was
 saved, and is no longer read. The role must agree with Redbark: an account Redbark lists as a brokerage must have
 `role = "brokerage"`, and only such an account may.
@@ -189,9 +189,9 @@ report's day. Trades, cash movements and daily values are saved by IBKR's id or 
 Prices and quantities are kept exactly, and amounts are rounded to whole minor units. Nothing is converted here: only
 the account's value is in its base currency, as IBKR converted it. Nothing keeps IBKR's account number: the account
 gets an id made from it and a random key that stays in the database. A number that IBKR writes inside a description
-stays there. With another `query_id` in the settings, the account counts as not read until a run has worked with it. A
-query moved to another account reads what that one lacks, up to a year. A report that starts after the
-last one ended is refused, as it would leave a gap: the query's period is then too short.
+stays there. With another `query_id` in the settings, the account counts as not read, and no answer shows it, until a
+run has worked with it. A query moved to another account reads what that one lacks, up to a year. A report that starts
+after the last one ended is refused, as it would leave a gap: the query's period is then too short.
 
 **The token** is treated as [the key](#the-key) is: encrypted by `systemd-creds`, for `kaylee-finance-ibkr.service`
 alone, never in a file, a prompt or the log. It can only fetch Flex reports, but those show the whole account. IBKR

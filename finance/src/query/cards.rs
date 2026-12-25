@@ -80,7 +80,7 @@ fn newest_balance(ctx: &Ctx, id: &str) -> Answer<Option<Balance>> {
 
 pub fn cards(ctx: &Ctx, _: Nothing) -> Answer {
     let today = ctx.today();
-    let accounts = included(ctx.conn)?;
+    let accounts = included(ctx)?;
     let mut list = Vec::new();
     for card in accounts.iter().filter(|account| account.role == "card") {
         let setting = setting(ctx, card);

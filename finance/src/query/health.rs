@@ -57,7 +57,7 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
         problems.push(format!("the last sync failed ({code})"));
     }
 
-    let included = included(ctx.conn)?;
+    let included = included(ctx)?;
     if ctx.settings.ibkr_account().is_some() {
         // A bank sync that worked since would hide it above.
         let last: Option<(Option<String>, Option<String>)> = ctx
