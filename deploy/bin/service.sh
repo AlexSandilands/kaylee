@@ -259,10 +259,9 @@ sys.exit(0 if any(name.endswith(":" + sys.argv[1]) and on for name, on in funnel
 # Whether the read service started before its program was last installed. An update does not restart it.
 finance_serve_is_old() {
     local started installed
-    started="$(systemctl show --timestamp=unix -p ExecMainStartTimestamp --value "$FINANCE_SERVE" 2>/dev/null)"
+    started="$(last_start "$FINANCE_SERVE")"
     installed="$(stat -Lc %Z "$LIB/kaylee-finance" 2>/dev/null)"
-    started="${started#@}"
-    [[ "$started" =~ ^[0-9]+$ && "$installed" =~ ^[0-9]+$ ]] && ((started < installed))
+    ((started > 0 && started < ${installed:-0}))
 }
 
 finance_status() {

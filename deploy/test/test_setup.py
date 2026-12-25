@@ -68,7 +68,8 @@ case "$name $*" in
         printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=0\n' "$(date +%s)" >"$FAKE/show-kaylee-finance-sync@check.service" ;;
     "sudo /usr/bin/systemctl start kaylee-finance-ibkr.service")
         [[ ! -e $FAKE/ibkr-fails ]] || exit 1
-        printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=%s\n' "$(date +%s)" "$(cat "$FAKE/ibkr-code" 2>/dev/null || echo 0)" \
+        printf 'Result=success\nExecMainStartTimestamp=@%s\nExecMainExitTimestamp=@%s\nExecMainStatus=%s\n' \
+            "$(date +%s)" "$(date +%s)" "$(cat "$FAKE/ibkr-code" 2>/dev/null || echo 0)" \
             >"$FAKE/show-kaylee-finance-ibkr.service" ;;
     "sudo /usr/bin/systemctl enable --now "*)
         for unit in "${@:4}"; do touch "$FAKE/system-enabled-$unit" "$FAKE/system-active-$unit"; done ;;
@@ -768,7 +769,7 @@ class FinanceSetup(ScriptTest):
         # An update does not restart it, and it cannot read a database that a newer sync has updated.
         installed = int((self.lib / "kaylee-finance").stat().st_ctime)
         for started, old in ((installed - 60, True), (installed + 60, False)):
-            self.set("show-kaylee-finance-serve.service", f"@{started}")
+            self.set("show-kaylee-finance-serve.service", f"ExecMainStartTimestamp=@{started}")
             output = self.run_script("status finance")
             self.assertEqual("sudo /usr/bin/systemctl restart kaylee-finance-serve.service" in output, old, output)
 
@@ -804,6 +805,7 @@ class FinanceSetup(ScriptTest):
         self.assertNotIn("IBKR token", self.run_script("setup finance", FINANCE_ALL))
         self.assertNotIn("ibkr", " ".join(self.calls("sudo")))
         self.with_ibkr()
+        os.utime(self.etc / "finance.toml", (time.time() - 3600,) * 2)
         # A run that fails leaves its timer off, and the rest as it was.
         self.set("ibkr-fails", "")
         output = self.run_script("setup finance", ["y", "y"])
@@ -826,10 +828,18 @@ class FinanceSetup(ScriptTest):
         self.assertNotIn("[y/N] ", output)
         self.assertIn(command, output)
         self.assertEqual(self.calls("sudo"), [])
-        # The settings changed since, perhaps to another query: it is read again.
-        self.ran("kaylee-finance-ibkr.service", 1)
-        self.run_script("setup finance", ["y", "y"])
-        self.assertEqual(self.calls("sudo"), [start])
+        # The settings changed since that run started, perhaps to another query: it is read again. A run that had
+        # started already when they changed read the earlier ones, though it ended later.
+        now = int(time.time())
+        for started, ended in ((now - 300, now - 200), (now - 120, now - 60)):
+            os.utime(self.etc / "finance.toml", (now - 90, now - 90))
+            self.set(
+                "show-kaylee-finance-ibkr.service",
+                f"Result=success\nExecMainStartTimestamp=@{started}\nExecMainExitTimestamp=@{ended}\nExecMainStatus=0",
+            )
+            self.forget_calls()
+            self.run_script("setup finance", ["y", "y"])
+            self.assertEqual(self.calls("sudo"), [start])
 
     def test_status_of_an_account_at_ibkr(self):
         self.run_script("setup finance", FINANCE_ALL)

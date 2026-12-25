@@ -110,6 +110,14 @@ last_run() {
     if [[ "$at" =~ ^[0-9]+$ ]]; then echo "$at $result $code"; fi
 }
 
+# last_start <unit>: the unix time a system unit last started, or 0.
+last_start() {
+    local at
+    at="$(systemctl show --timestamp=unix -p ExecMainStartTimestamp "$1" 2>/dev/null |
+        sed -n 's/^ExecMainStartTimestamp=@\([0-9]\{1,\}\)$/\1/p')"
+    echo "${at:-0}"
+}
+
 is_enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }
 
 # running_version <unit>: what the service recorded at its start, or nothing.
