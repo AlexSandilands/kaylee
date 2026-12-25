@@ -68,6 +68,11 @@ impl FlexToken {
         Ok(FlexToken(text.to_owned()))
     }
 
+    /// Whether a text has the token in it, so that nothing keeps such a text.
+    pub fn is_in(&self, text: &str) -> bool {
+        text.contains(&self.0)
+    }
+
     /// For the one place that builds IBKR's URL.
     pub fn text(&self) -> &str {
         &self.0

@@ -155,7 +155,7 @@ impl Client {
                 }
             }
         }
-        read(body)
+        read(body, &self.token)
     }
 
     /// At least 10 s between requests.
@@ -198,7 +198,7 @@ fn statement_url(usual: &Url, given: Option<&str>) -> Url {
         .map_or_else(|| usual.clone(), |known| Url::parse(known).expect("a fixed URL"))
 }
 
-fn read(body: Vec<u8>) -> Result<Answer, Retry> {
+fn read(body: Vec<u8>, token: &FlexToken) -> Result<Answer, Retry> {
     let bad = |why: &str| Retry::Never(Failure::shape(why));
     let text = String::from_utf8(body).map_err(|_| bad("IBKR's answer is not text"))?;
     // The XML error can quote the document, so it is dropped.
@@ -208,6 +208,14 @@ fn read(body: Vec<u8>) -> Result<Answer, Retry> {
     let root = xml.root_element();
     match root.tag_name().name() {
         "FlexQueryResponse" => {
+            // What a report says is saved and shown, so the token must not be in it.
+            let has = |text: &str| token.is_in(text);
+            if xml
+                .descendants()
+                .any(|node| node.attributes().any(|field| has(field.value())) || node.text().is_some_and(has))
+            {
+                return Err(bad("IBKR's report has the token in it, so it is not saved"));
+            }
             drop(xml);
             Ok(Answer::Report(text))
         }
@@ -245,9 +253,10 @@ fn refusal(code: &str) -> Retry {
         1015 => never(Kind::Auth, "IBKR does not know the token. Making a new one ends the one before"),
         1013 => never(Kind::Auth, "the IBKR token is limited to another IP address"),
         1011 => never(Kind::Auth, "the Flex Web Service is not turned on in IBKR"),
-        1010 | 1014 | 1016 | 1020 => {
-            never(Kind::Setup, "IBKR refused the Flex query. Check [ibkr] query_id in finance.toml")
-        }
+        1010 | 1014 | 1016 | 1020 => never(
+            Kind::Setup,
+            "IBKR refused the request for the Flex query. Check first [ibkr] query_id in finance.toml",
+        ),
         // Not generated yet, some of the day's data is not in, the server is busy, or too many requests.
         1001 | 1004..=1009 | 1018 | 1019 | 1021 => {
             Retry::NotReady(Failure::new(Kind::Ibkr, &code, "IBKR did not have the report ready in time"))
@@ -288,7 +297,7 @@ mod tests {
 
     #[test]
     fn an_answer_is_a_reference_a_report_or_a_refusal_without_its_text() {
-        let answer = |body: &str| read(body.as_bytes().to_vec());
+        let answer = |body: &str| read(body.as_bytes().to_vec(), &FlexToken::new("111122223333").unwrap());
         let response = |inner: &str| format!("<FlexStatementResponse timestamp='x'>{inner}</FlexStatementResponse>");
         let ready = response("<Status>Success</Status><ReferenceCode>123</ReferenceCode><url>https://x</url>");
         assert!(matches!(answer(&ready), Ok(Answer::Ready { code, url: Some(_) }) if code == "123"));

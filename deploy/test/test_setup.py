@@ -836,11 +836,36 @@ class FinanceSetup(ScriptTest):
         self.assertIn("IBKR refused the token", self.run_script("status finance", works=False))
         self.ran("kaylee-finance-ibkr.service", 1, "exit-code", 78)
         self.assertIn("Flex query need a fix", self.run_script("status finance", works=False))
+        # Another sync held the lock: systemd calls it a success, but nothing was read.
+        self.ran("kaylee-finance-ibkr.service", 1, code=75)
+        output = self.run_script("status finance")
+        self.assertIn("ibkr:     60 minutes ago, skipped", output)
+        self.assertIn("the last ibkr did nothing", output)
         self.ran("kaylee-finance-ibkr.service", 1)
+        # TOML takes single quotes too.
+        settings = self.etc / "finance.toml"
+        settings.write_text(settings.read_text().replace('"', "'"))
+        output = self.run_script("status finance")
+        self.assertIn("ibkr:     60 minutes ago, ok", output)
+        self.assertIn("token:    expires 2099-01-01", output)
+        self.assertNotIn("holdings:", output)
         self.with_ibkr(expires="2026-01-01")
         self.assertIn("the IBKR token expired on 2026-01-01", self.run_script("status finance", works=False))
 
     def test_the_ibkr_timer_is_stopped_for_a_restore_and_named_by_remove(self):
+        token = "/etc/credstore.encrypted/ibkr-flex-token"
+        self.run_script("setup rc", RC_ALL)
+        self.forget_calls()
+        self.assertNotIn("ibkr", self.run_script("remove", ["y"]))
+        self.with_ibkr()
+        output = self.run_script("remove", ["y"])
+        self.assertIn(f"disable --now {FINANCE_TIMERS} kaylee-finance-ibkr.timer kaylee-finance-serve.service", output)
+        self.assertIn(f"/etc/credstore.encrypted/redbark-api-key {token}\n", output)
+        # Out of the settings, but with its timer still on.
+        (self.etc / "finance.toml").unlink()
+        self.set("system-enabled-kaylee-finance-ibkr.timer", "")
+        self.assertIn(token, self.run_script("remove", ["y"]))
+        (self.fake / "system-enabled-kaylee-finance-ibkr.timer").unlink()
         backup = "/var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
         self.assertIn("start kaylee-finance-ibkr.service", self.run_script("finance ibkr"))
         self.set("system-enabled-kaylee-finance-ibkr.timer", "")

@@ -3,19 +3,17 @@
 //! and the newest backup. `problems` lists what needs the
 //! owner, in words, so a scheduled task can just pass it on.
 
-use jiff::{Timestamp, civil::Date};
+use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
-use super::{Answer, Ctx, Nothing, STALE_HOURS, included, into_map};
+use super::{Answer, Ctx, Nothing, STALE_HOURS, included, into_map, old_report};
 use crate::{backup, sync};
 
 /// A balance older than this is stale.
 const BALANCE_HOURS: i64 = 24;
 /// Holdings are read once a day, so they may be older.
 const HOLDINGS_HOURS: i64 = 48;
-/// IBKR's newest report is a day old, and up to 5 days over a long weekend.
-const REPORT_DAYS: i32 = 6;
 /// The nightly backup may be this late before it is a problem.
 const BACKUP_DAYS: i32 = 2;
 
@@ -94,14 +92,13 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
             if stale {
                 problems.push(format!("the holdings of {} are more than {HOLDINGS_HOURS} hours old", account.name));
             }
-            // IBKR can go on giving an old report, which was fetched just now.
             let day: Option<String> = ctx.conn.query_row(
                 "SELECT max(day) FROM holdings_reads WHERE account_id = ?1",
                 [&account.id],
                 |row| row.get(0),
             )?;
-            let old = |day: &str| day.parse::<Date>().is_ok_and(|day| (today - day).get_days() > REPORT_DAYS);
-            if let Some(day) = day.as_deref().filter(|day| !stale && old(day)) {
+            let old = old_report(ctx, &account)?;
+            if let Some(day) = old.filter(|_| !stale) {
                 problems.push(format!("the newest report of {} is from {day}", account.name));
             }
             accounts.push(json!({
@@ -109,7 +106,7 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
                 "name": account.name,
                 "holdings_day": day,
                 "holdings_fetched_at": fetched,
-                "stale": stale,
+                "stale": stale || old.is_some(),
             }));
             continue;
         }

@@ -170,6 +170,7 @@ old. It is not for prices during the day.
    | Cash Report | By currency, if it is offered | Select All |
    | Cash Transactions | All types, and Detail | Select All |
    | Net Asset Value (NAV) in Base | | Select All |
+   | Account Information | | Currency only: the rest is your name and address, which nothing here needs |
 
    Under Delivery Configuration: format **XML**, period **Last 365 Calendar Days**. Under General Configuration: date
    format **yyyy-MM-dd**, and Breakout by Day **No**. Other sections are ignored.
@@ -185,12 +186,13 @@ since the newest report and 10 more, as IBKR corrects trades and dividends for s
 before anything is written, and then saved in one database transaction. Holdings and cash are one snapshot for the
 report's day. Trades, cash movements and daily values are saved by IBKR's id or by day, so none is counted twice.
 Prices and quantities are kept exactly, and amounts are rounded to whole minor units. Nothing is converted here: only
-the account's value is in its base currency, as IBKR converted it. IBKR's account number is not kept: the account gets
-an id made from it.
+the account's value is in its base currency, as IBKR converted it. Nothing keeps IBKR's account number: the account gets an id
+made from it and a random key that stays in the database. A number that IBKR writes inside a description stays there.
+A query moved to another account reads what that one lacks, up to a year.
 
 **The token** is treated as [the key](#the-key) is: encrypted by `systemd-creds`, for `kaylee-finance-ibkr.service`
 alone, never in a file, a prompt or the log. It can only fetch Flex reports, but those show the whole account. IBKR
-takes it in the URL, so a URL is never logged and never in an error. **If it leaks**, make a new one in IBKR: that ends
+takes it in the URL, so a URL is never logged and never in an error, and a report that has the token in it is refused. **If it leaks**, make a new one in IBKR: that ends
 the one before.
 
 **Pacing.** IBKR allows a token 10 requests a minute, so they are 10 seconds apart. A report that is not ready is asked
@@ -210,6 +212,7 @@ account's number and alias. Times are UTC, written
 | Table | What |
 | - | - |
 | `connections` | Redbark's bank connections, only those that hold an account in the settings |
+| `account_id_key` | The random key that IBKR accounts' ids are made with |
 | `accounts` | The chosen accounts, with their role, their `source` (`redbark` or `ibkr`), and `included` = 0 for one taken out of the settings |
 | `balance_snapshots` | Current and available balance, by account and the time Redbark read it, with its freshness |
 | `transactions` | Posted transactions, with a hash of their content, when they were first and last seen, and `vanished_at` |
@@ -389,7 +392,8 @@ change anything at a bank, and all are marked read only.
   An amount filter is read in each transaction's own currency, to its decimals: 500 is 500 yen or 500 dollars.
 - **Every answer has `as_of`**, when the newest regular or reread sync that worked ended, and `stale`, true after 12
   hours without one. For holdings both come from the holdings run or the IBKR run instead, the older of the two if there are both,
-  stale after 48 hours. Each account's `day` is the day its holdings are of.
+  stale after 48 hours. Each account's `day` is the day its holdings are of. An IBKR account that was never read, or whose
+  newest report is more than 6 days old, makes the answer stale too, however lately it was fetched.
 - **Ranges** are New Zealand days, both ends counted, at most 366 days.
 - **Transfers** between included accounts (the same amount out of one and into another, at most 3 days apart) are
   left out of spending and of subscriptions, and counted apart.
@@ -499,9 +503,12 @@ the fake is shaped by IBKR's public user guides and by open-source clients that 
 report should settle:
 
 - The names of the sections, options and fields in the portal, and that Select All gives every field this needs.
-- Which currency each amount is in. Each is taken to be in its row's own `currency`, except the account's value.
+- Which currency each amount is in. Each is taken to be in its row's own `currency`, and the account's value in the
+  base currency, which that row or Account Information names.
+- How a currency conversion appears. It is taken from `proceeds` when `netCash` is empty or 0.
 - That IBKR honours `p`, the parameter that sets how many days a report covers. If it does not, the run gets the period
-  that the query has, and warns if that is shorter.
+  that the query has, and warns if that is shorter. If it refuses the request because of `p`, the error is about the
+  request (`ibkr_1020`), though the query's number is right.
 - How long IBKR takes to make a year's report, and when a day's data is in.
 - The signs of `ibCommission` and `netCash`, and how a corrected or cancelled trade appears.
 

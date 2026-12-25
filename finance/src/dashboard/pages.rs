@@ -41,7 +41,7 @@ fn price(value: &Value, key: &str, currency: &str) -> Option<String> {
     let shown = value[key].as_str()?;
     Some(match minor(shown, currency) {
         Some(price) => amount(price, currency),
-        None => format!("<span class=\"amt\">{} {}</span>", esc(shown), esc(&currency.to_uppercase())),
+        None => format!("<span class=\"amt\">{}</span>", esc(&html::show_exact(shown, currency))),
     })
 }
 
@@ -769,8 +769,12 @@ pub fn health(ctx: &Ctx) -> Drawn {
     body.push_str(&section("state", "State", &state));
 
     let mut syncs = String::from("<dl class=\"facts\">");
-    // Each brokerage run only if it reads something: without such an account it has no news to show.
+    // Each brokerage run only if it reads something: without such an account it has no news to show. The IBKR account
+    // is in the answer only once a run has worked, so before that the settings say it.
     let reads = |kind: &str| {
+        if kind == "ibkr" && ctx.settings.ibkr_account().is_some() {
+            return true;
+        }
         let brokerages =
             list(&answer["accounts"]).iter().filter(|account| account.get("holdings_fetched_at").is_some());
         brokerages.into_iter().any(|account| text(account, "id").starts_with("ibkr_") == (kind == "ibkr"))

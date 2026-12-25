@@ -393,7 +393,8 @@ async fn a_query_moved_to_another_account_reads_a_year_of_it_and_drops_the_first
     let (world, flex) = world().await;
     flex.sync(&world, NOW).await.unwrap();
     flex.seen();
-    flex.gives(report().replace("U1234567", "U7654321").replace("transactionID=\"", "transactionID=\"9"));
+    let other = report().replace("U1234567", "U7654321").replace("transactionID=\"", "transactionID=\"9");
+    flex.gives(other.replace("fromDate=\"2025-12-19\"", "fromDate=\"2026-12-08\""));
     flex.sync(&world, NOW).await.unwrap();
     let asked: Vec<String> =
         flex.seen().into_iter().filter(|(path, _)| path == "/SendRequest").map(|seen| seen.1).collect();
@@ -401,6 +402,105 @@ async fn a_query_moved_to_another_account_reads_a_year_of_it_and_drops_the_first
     assert!(asked[1].ends_with("&p=365"), "{asked:?}");
     assert_eq!(world.count("SELECT count(*) FROM accounts WHERE source = 'ibkr'"), 2);
     assert_eq!(world.count("SELECT count(*) FROM accounts WHERE source = 'ibkr' AND included = 1"), 1);
+}
+
+#[tokio::test]
+async fn a_query_moved_back_to_the_first_account_reads_what_was_missed_meanwhile() {
+    let (world, flex) = world().await;
+    let asked = || -> Vec<String> {
+        let sent = flex.seen().into_iter().filter(|(path, _)| path == "/SendRequest");
+        sent.map(|(_, query)| query.rsplit_once("p=").unwrap().1.to_owned()).collect()
+    };
+    let first = |from: &str, to: &str| {
+        let whole = report().replace("fromDate=\"2025-12-19\"", &format!("fromDate=\"{from}\""));
+        whole.replace("toDate=\"2026-12-18\"", &format!("toDate=\"{to}\"")).replace("2026-12-18", to)
+    };
+    let second =
+        |report: String| report.replace("U1234567", "U7654321").replace("transactionID=\"", "transactionID=\"9");
+    flex.sync(&world, NOW).await.unwrap();
+    flex.gives(second(first("2026-03-19", "2027-03-18")));
+    flex.sync(&world, "2027-03-18T22:00:00Z").await.unwrap();
+    asked();
+    // Back to the first, last read on 18 December: 92 days before 20 March, and 10 more.
+    flex.gives(first("2027-03-08", "2027-03-19"));
+    flex.sync(&world, "2027-03-19T22:00:00Z").await.unwrap();
+    assert_eq!(asked(), ["12", "102"]);
+    // A report that covers enough already, as IBKR gave the query's own period, is not asked for twice.
+    flex.gives(second(first("2026-03-22", "2027-03-21")));
+    flex.sync(&world, "2027-03-21T22:00:00Z").await.unwrap();
+    assert_eq!(asked().len(), 1);
+}
+
+#[tokio::test]
+async fn the_base_currency_comes_from_each_day_or_the_account_and_is_never_guessed() {
+    let (world, flex) = world().await;
+    let with = |values: &str, more: &str| {
+        let sections = sections(POSITIONS, TRADES, CASH, MOVEMENTS, values);
+        wrap(&statement("2025-12-19", &format!("{sections}{more}")))
+    };
+    let unnamed = VALUES.replace("currency=\"NZD\" ", "");
+    // One holding converts at exactly 1, but that is not proof.
+    flex.gives(with(&unnamed, ""));
+    let said = flex.sync(&world, NOW).await.unwrap_err();
+    assert!(said.kind == Kind::Setup && said.to_string().contains("Account Information"), "{said}");
+    flex.gives(with(&unnamed, "<AccountInformation accountId=\"U1234567\" currency=\"NZD\" />"));
+    flex.sync(&world, NOW).await.unwrap();
+    let values = |answer: Value| answer["accounts"][0]["account_value"].clone();
+    let shown = values(ask(&world, json!({ "query": "holdings" }), NOW));
+    assert_eq!(shown[1], json!({ "date": "2026-12-18", "value": "8618.88", "currency": "nzd" }));
+    // A base currency that changed: each day keeps its own, with its own decimals.
+    flex.gives(with(&VALUES.replacen("NZD", "JPY", 1), ""));
+    flex.sync(&world, NOW).await.unwrap();
+    let shown = values(ask(&world, json!({ "query": "holdings" }), NOW));
+    assert_eq!(shown[0], json!({ "date": "2026-12-17", "value": "8590", "currency": "jpy" }));
+    assert_eq!(shown[1]["currency"], "nzd");
+    assert_eq!(world.count("SELECT count(*) FROM accounts WHERE source = 'ibkr' AND currency = 'nzd'"), 1);
+}
+
+#[tokio::test]
+async fn a_currency_conversion_has_its_amount_and_may_have_no_commission() {
+    let (world, flex) = world().await;
+    let conversion = |id: &str, net: &str| {
+        format!(
+            "<Trade currency=\"USD\" assetCategory=\"CASH\" symbol=\"NZD.USD\" tradeDate=\"2026-12-1{id}\" \
+             transactionID=\"{id}\" buySell=\"SELL\" quantity=\"-1000\" tradePrice=\"0.58\" proceeds=\"580\" \
+             netCash=\"{net}\" ibCommission=\"\" ibCommissionCurrency=\"\" levelOfDetail=\"EXECUTION\" />"
+        )
+    };
+    let trades = format!("{}{}{}", conversion("1", "0"), conversion("2", ""), conversion("3", "579"));
+    flex.gives(wrap(&statement("2025-12-19", &sections(POSITIONS, &trades, CASH, MOVEMENTS, VALUES))));
+    flex.sync(&world, NOW).await.unwrap();
+    let answer = ask(&world, json!({ "query": "holdings" }), NOW);
+    let shown: Vec<(&str, &str)> = answer["accounts"][0]["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|trade| (trade["total_amount"].as_str().unwrap(), trade["fees"].as_str().unwrap()))
+        .collect();
+    assert_eq!(shown, [("579.00", "0.00"), ("580.00", "0.00"), ("580.00", "0.00")]);
+}
+
+#[tokio::test]
+async fn an_old_report_or_none_at_all_is_never_called_fresh() {
+    let (mut world, flex) = world().await;
+    // A brokerage at Redbark that is fresh does not hide that the one at IBKR was never read.
+    let both = format!("{}{}{SETTING}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING);
+    world.settings = Settings::parse(&both).unwrap();
+    world.sync(RunKind::Holdings).await.unwrap();
+    let answer = ask(&world, json!({ "query": "holdings" }), NOW);
+    assert_eq!((&answer["as_of"], &answer["stale"]), (&json!(null), &json!(true)));
+    world.settings = Settings::parse(&format!("{}{SETTING}", fixtures::SETTINGS)).unwrap();
+    world.sync(RunKind::Regular).await.unwrap();
+
+    // The same report of 18 December, fetched again on the 24th and on the 25th in New Zealand.
+    for (now, stale) in [("2026-12-23T22:00:00Z", false), ("2026-12-24T22:00:00Z", true)] {
+        flex.sync(&world, now).await.unwrap();
+        assert_eq!(ask(&world, json!({ "query": "holdings" }), now)["stale"], stale, "{now}");
+        let health = ask(&world, json!({ "query": "health" }), now);
+        let accounts = health["accounts"].as_array().unwrap();
+        let account = accounts.iter().find(|account| account["name"] == "Interactive Brokers").unwrap();
+        assert_eq!(account["stale"], stale, "{now}");
+    }
 }
 
 #[tokio::test]
@@ -447,6 +547,19 @@ async fn neither_the_token_nor_the_account_reaches_the_log_an_error_or_the_datab
     keep(flex.sync(&world, NOW).await.unwrap_err());
     flex.then("/GetStatement", 200, report().replace("3564.0425", TOKEN));
     keep(flex.sync(&world, NOW).await.unwrap_err());
+    // In places that would be saved, and shown.
+    let kept = world.count("SELECT count(*) FROM cash_movements");
+    for (from, to) in [
+        ("VTI CASH DIVIDEND", format!("ref {TOKEN}.")),
+        ("queryName=\"k\"", format!("queryName=\"{TOKEN}\"")),
+        ("VTI TAX", format!("&#{};{}", u32::from(TOKEN.as_bytes()[0]), &TOKEN[1..])),
+    ] {
+        flex.gives(report().replace(from, &to));
+        let failure = flex.sync(&world, NOW).await.unwrap_err();
+        assert!(failure.to_string().contains("has the token in it"), "{failure}");
+        keep(failure);
+    }
+    assert_eq!(world.count("SELECT count(*) FROM cash_movements"), kept);
     // No answer at all: reqwest's own error names the whole URL.
     let gone = Flex { url: "http://127.0.0.1:1".into(), token: TOKEN.into(), script: Arc::default() };
     keep(gone.sync(&world, NOW).await.unwrap_err());

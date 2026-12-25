@@ -191,7 +191,11 @@ run_status() {
         printf '   %-9s has not run yet\n' "$label:"
         return
     fi
-    if [[ "$result" == success ]]; then
+    if [[ "$result" == success && "$code" == 75 ]]; then
+        # systemd counts this as a success, but nothing was read.
+        printf '   %-9s %s, skipped\n' "$label:" "$(ago "$at")"
+        notes+=("the last $label did nothing, as another sync was running. The next one catches up")
+    elif [[ "$result" == success ]]; then
         printf '   %-9s %s, ok\n' "$label:" "$(ago "$at")"
     else
         printf '   %-9s %s, FAILED\n' "$label:" "$(ago "$at")"
@@ -206,7 +210,7 @@ run_status() {
 expiry_status() {
     local label="$1:" name="$2" setting="$3" day left
     printf -v label '%-9s' "$label"
-    day="$(sed -n 's/^[[:space:]]*'"$setting"'[[:space:]]*=[[:space:]]*"\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)".*/\1/p' \
+    day="$(sed -n 's/^[[:space:]]*'"$setting"'[[:space:]]*=[[:space:]]*["'\'']\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)["'\''].*/\1/p' \
         "$FINANCE_SETTINGS" 2>/dev/null | head -n 1)"
     if [[ -z "$day" ]]; then
         echo "   $label its expiry is not in $FINANCE_SETTINGS"
@@ -267,7 +271,7 @@ finance_status() {
     run_status kaylee-finance-sync@reread.service reread 36
     # Only with a brokerage account at Redbark: without one the holdings run reads nothing. One at IBKR has a run
     # of its own.
-    brokerages="$(grep -Ec '^[[:space:]]*role[[:space:]]*=[[:space:]]*"brokerage"' "$FINANCE_SETTINGS" 2>/dev/null || true)"
+    brokerages="$(finance_count role brokerage)"
     if finance_has_ibkr; then
         brokerages=$((brokerages - 1))
         system_is_enabled "$FINANCE_IBKR_TIMER" || problems+=("$FINANCE_IBKR_TIMER is off, so the IBKR account is not read. To turn it on: kaylee setup finance")

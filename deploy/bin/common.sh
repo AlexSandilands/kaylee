@@ -88,7 +88,11 @@ is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 system_is_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 system_is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
 # Whether the settings have an account that is read straight from Interactive Brokers.
-finance_has_ibkr() { grep -Eq '^[[:space:]]*source[[:space:]]*=[[:space:]]*"ibkr"' "$FINANCE_SETTINGS" 2>/dev/null; }
+finance_has_ibkr() { (($(finance_count source ibkr) > 0)); }
+# finance_count <setting> <value>: how often finance.toml has that line. TOML takes either kind of quote.
+finance_count() {
+    grep -Ec "^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']$2[\"']" "$FINANCE_SETTINGS" 2>/dev/null || true
+}
 finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }
 
 # last_run <unit>: "<unix time> <result> <exit status>" of its last run, or nothing if it has not run.

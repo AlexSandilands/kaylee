@@ -49,27 +49,29 @@ impl FlexSync<'_> {
         if let Some(warning) = sync::token_warning(self.settings, today) {
             self.log.line(format!("warning: {warning}"));
         }
-        let days = match newest(self.conn, None)? {
-            Some(newest) => ((today - newest).get_days() + OVERLAP_DAYS).clamp(OVERLAP_DAYS, MOST_DAYS),
-            None => MOST_DAYS,
+        let wanted = |newest: Option<Date>| {
+            newest.map_or(MOST_DAYS, |day| ((today - day).get_days() + OVERLAP_DAYS).clamp(OVERLAP_DAYS, MOST_DAYS))
         };
+        let days = wanted(newest(self.conn, None)?);
         let mut report = self.fetch(query, days).await?;
-        // The query now covers another account, which has no history here yet.
-        if days < MOST_DAYS && newest(self.conn, Some(&report.account))?.is_none() {
-            report = self.fetch(query, MOST_DAYS).await?;
+        // The query may now cover another account: a new one, or one last read some time ago.
+        let needed = wanted(newest(self.conn, Some(&report.account))?);
+        if needed > days && covered(&report) < needed {
+            report = self.fetch(query, needed).await?;
         }
         self.save(name, &report, counts)
     }
 
     async fn fetch(&mut self, query: &str, days: i32) -> Result<Report> {
-        let report = Report::read(&self.client.report(query, days).await?)?;
-        let covered = (report.to - report.from).get_days() + 1;
+        let key: Vec<u8> = self.conn.query_row("SELECT key FROM account_id_key", [], |row| row.get(0))?;
+        let report = Report::read(&self.client.report(query, days).await?, &key)?;
+        let covered = covered(&report);
         self.log.line(format!("ibkr: a report from {} to {}, of positions on {}", report.from, report.to, report.day));
         // Weekends and holidays at either end can take off a few days.
         if covered + 7 < days {
             self.log.line(format!(
                 "warning: asked IBKR for {days} days and got {covered}. Set the Flex query's period to Last 365 \
-                 Calendar Days"
+                 Calendar Days, unless the account is newer than that"
             ));
         }
         Ok(report)
@@ -127,6 +129,11 @@ impl FlexSync<'_> {
         (counts.movements_new, counts.movements_changed) = movements;
         Ok(())
     }
+}
+
+/// How many days a report covers.
+fn covered(report: &Report) -> i32 {
+    (report.to - report.from).get_days() + 1
 }
 
 /// The day of the newest report saved, of one IBKR account or of the one now included.

@@ -34,6 +34,9 @@ pub const STALE_HOURS: i64 = 12;
 /// Holdings are read once a day, so their answer is stale only after two.
 pub const HOLDINGS_STALE_HOURS: i64 = 48;
 
+/// IBKR's newest report is a day old, and up to 5 days over a long weekend.
+const REPORT_DAYS: i32 = 6;
+
 /// What a question is answered from.
 pub struct Ctx<'a> {
     pub conn: &'a Connection,
@@ -117,11 +120,16 @@ pub fn answer(ctx: &Ctx, question: &Value) -> Answer {
     // Holdings come from their own daily run, and the bank data from the regular and reread runs: neither makes
     // the other look fresh.
     let (as_of, hours) = if kind == "holdings" {
-        (last_holdings_sync(ctx.conn)?, HOLDINGS_STALE_HOURS)
+        (last_holdings_sync(ctx)?, HOLDINGS_STALE_HOURS)
     } else {
         (last_good_sync(ctx.conn, &["regular", "reread"])?, STALE_HOURS)
     };
-    let stale = as_of.is_none_or(|at| ctx.now.duration_since(at).as_hours() >= hours);
+    let mut stale = as_of.is_none_or(|at| ctx.now.duration_since(at).as_hours() >= hours);
+    if kind == "holdings" {
+        for account in included(ctx.conn)? {
+            stale |= old_report(ctx, &account)?.is_some();
+        }
+    }
     data.insert("as_of".into(), json!(as_of.map(|at| at.to_string())));
     data.insert("stale".into(), json!(stale));
     Ok(data)
@@ -149,13 +157,31 @@ pub fn last_good_sync(conn: &Connection, kinds: &[&str]) -> Answer<Option<Timest
 
 /// The same for brokerage accounts. Redbark's and IBKR's are read by runs of their own, so with both, the older of
 /// the two dates the answer.
-fn last_holdings_sync(conn: &Connection) -> Answer<Option<Timestamp>> {
+fn last_holdings_sync(ctx: &Ctx) -> Answer<Option<Timestamp>> {
+    let conn = ctx.conn;
     let mut query = conn.prepare("SELECT DISTINCT source FROM accounts WHERE included = 1 AND role = 'brokerage'")?;
-    let sources: Vec<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let mut sources: Vec<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    // Only its first run that works adds this account, and until then its holdings are missing.
+    if ctx.settings.ibkr_account().is_some() && !sources.iter().any(|source| source == "ibkr") {
+        sources.push("ibkr".into());
+    }
     let ended =
         sources.iter().map(|source| last_good_sync(conn, &[if source == "ibkr" { "ibkr" } else { "holdings" }]));
     // None, for one that has never worked, is the smallest.
     Ok(ended.collect::<Answer<Vec<_>>>()?.into_iter().min().flatten())
+}
+
+/// The day of an IBKR account's newest report, if that is too long ago. IBKR can go on giving an old report, which was
+/// then fetched just now.
+fn old_report(ctx: &Ctx, account: &Account) -> Answer<Option<Date>> {
+    if account.source != "ibkr" {
+        return Ok(None);
+    }
+    let day: Option<String> =
+        ctx.conn
+            .query_row("SELECT max(day) FROM holdings_reads WHERE account_id = ?1", [&account.id], |row| row.get(0))?;
+    let day = day.and_then(|day| day.parse::<Date>().ok());
+    Ok(day.filter(|day| (ctx.today() - *day).get_days() > REPORT_DAYS))
 }
 
 /// `from` and `to`, both `YYYY-MM-DD` and both counted, at most `MOST_DAYS` apart.

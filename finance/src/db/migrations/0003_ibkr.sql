@@ -9,6 +9,10 @@ ALTER TABLE holdings_snapshots ADD COLUMN average_price_exact TEXT;
 ALTER TABLE holdings_snapshots ADD COLUMN current_price_exact TEXT;
 ALTER TABLE trades ADD COLUMN price_exact TEXT;
 
+-- What the id of an IBKR account is made with, beside its number, so that nobody can work the number out from the id.
+CREATE TABLE account_id_key (key BLOB NOT NULL) STRICT;
+INSERT INTO account_id_key (key) VALUES (randomblob(32));
+
 -- Cash in each currency, on the same days as holdings_reads.
 CREATE TABLE brokerage_cash (
     account_id TEXT NOT NULL REFERENCES accounts (id),

@@ -76,7 +76,8 @@ pub struct DayValue {
 }
 
 impl Report {
-    pub fn read(xml: &str) -> Result<Report> {
+    /// `key` is this database's own, for the account's id.
+    pub fn read(xml: &str, key: &[u8]) -> Result<Report> {
         let document = roxmltree::Document::parse(xml).map_err(|_| Failure::shape("IBKR's report is not XML"))?;
         let statements: Vec<Node> = document.descendants().filter(|node| node.has_tag_name("FlexStatement")).collect();
         let accounts: HashSet<&str> = statements.iter().filter_map(|node| node.attribute("accountId")).collect();
@@ -92,7 +93,7 @@ impl Report {
             .attribute("accountId")
             .filter(|number| !number.is_empty())
             .ok_or_else(|| Failure::shape("IBKR's report does not say which account it is of"))?;
-        let account = account_id(number);
+        let account = account_id(number, key);
 
         let section = |name: &str| statement.children().find(|node| node.has_tag_name(name));
         let missing: Vec<&str> =
@@ -143,7 +144,14 @@ impl Report {
         }
 
         let values = rows("EquitySummaryInBase", "EquitySummaryByReportDateInBase", "Net Asset Value (NAV) in Base");
-        let base_currency = base_currency(&values, &[&positions, &trades, &movements])?;
+        // Optional: newer reports name the currency on each day's value.
+        let info = statement.children().find(|node| node.has_tag_name("AccountInformation"));
+        let info = info.map(|node| Row { node, section: "Account Information" });
+        let values = values.iter().map(|row| day_value(row, info.as_ref())).collect::<Result<Vec<_>>>()?;
+        let base_currency = match values.iter().max_by_key(|value| value.day) {
+            Some(newest) => newest.value.currency.clone(),
+            None => base_currency(info.as_ref())?,
+        };
 
         let report = Report {
             from,
@@ -153,7 +161,7 @@ impl Report {
             trades: trades.iter().map(|row| trade(row, &account)).collect::<Result<_>>()?,
             cash: cash.iter().map(cash_held).collect::<Result<_>>()?,
             movements: movements.iter().map(movement).collect::<Result<_>>()?,
-            values: values.iter().map(|row| day_value(row, &base_currency)).collect::<Result<_>>()?,
+            values,
             base_currency,
             account,
         };
@@ -165,9 +173,10 @@ impl Report {
     }
 }
 
-/// The id an IBKR account has here. The same account always has the same one.
-fn account_id(number: &str) -> String {
-    let hash = Sha256::digest(format!("ibkr account {number}").as_bytes());
+/// The id an IBKR account has here, always the same one in the same database. Answers show it, and there are few enough
+/// account numbers to try them all, so it is made with a key that stays in the database.
+fn account_id(number: &str, key: &[u8]) -> String {
+    let hash = Sha256::new().chain_update(key).chain_update(number).finalize();
     let short: String = hash.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
     format!("ibkr_{short}")
 }
@@ -193,17 +202,14 @@ fn summaries<'a, 'x>(rows: Vec<Row<'a, 'x>>) -> Result<Vec<Row<'a, 'x>>> {
     Ok(kept)
 }
 
-fn base_currency(values: &[Row], others: &[&[Row]]) -> Result<String> {
-    if let Some(row) = values.iter().find(|row| row.optional("currency").is_some()) {
-        return row.currency("currency");
-    }
-    // Older queries have no currency there. A row that converts at exactly 1 is in the base currency.
-    let same = |row: &&Row| {
-        row.optional("fxRateToBase").and_then(exact).is_some_and(|rate| minor(&rate, 6) == Some(1_000_000))
-    };
-    match others.iter().flat_map(|rows| rows.iter()).find(same) {
+/// The account's base currency, for what does not name one itself. It is never guessed from an exchange rate.
+fn base_currency(info: Option<&Row>) -> Result<String> {
+    match info.filter(|row| row.optional("currency").is_some()) {
         Some(row) => row.currency("currency"),
-        None => Err(Failure::setup("tick Currency in the Flex query's Net Asset Value (NAV) in Base section")),
+        None => Err(Failure::setup(
+            "the report does not say the account's base currency. Add the section Account Information to the Flex \
+             query, with the field Currency",
+        )),
     }
 }
 
@@ -251,8 +257,12 @@ fn trade(row: &Row, account: &str) -> Result<Trade> {
         quantity: quantity.trim_start_matches('-').to_owned(),
         price: Money { amount: rounded, currency: currency.clone() },
         price_exact: Some(price),
-        total_amount: row.amount("netCash", &currency)?,
-        fees: row.amount("ibCommission", &fees_currency)?,
+        total_amount: Money { amount: total(row, &currency)?, currency: currency.clone() },
+        // Empty when there was none, as for a conversion that IBKR made itself.
+        fees: Money {
+            amount: row.amount_if_known("ibCommission", &fees_currency)?.unwrap_or(0),
+            currency: fees_currency,
+        },
         trade_date: row.day("tradeDate")?,
         settlement_date: match row.optional("settleDateTarget") {
             Some(_) => Some(row.day("settleDateTarget")?),
@@ -262,6 +272,17 @@ fn trade(row: &Row, account: &str) -> Result<Trade> {
         currency,
         raw: row.raw(),
     })
+}
+
+/// The money a trade moved. A currency conversion can have it in `proceeds` alone, with `netCash` empty or 0.
+fn total(row: &Row, currency: &str) -> Result<i64> {
+    let net = row.amount_if_known("netCash", currency)?;
+    let converts = row.optional("assetCategory") == Some("CASH");
+    match net {
+        Some(net) if net != 0 || !converts => Ok(net),
+        _ if row.optional("proceeds").is_some() => Ok(row.amount("proceeds", currency)?.amount),
+        net => net.ok_or_else(|| row.wrong("netCash")),
+    }
 }
 
 fn cash_held(row: &Row) -> Result<Cash> {
@@ -290,8 +311,13 @@ fn movement(row: &Row) -> Result<Movement> {
     })
 }
 
-fn day_value(row: &Row, currency: &str) -> Result<DayValue> {
-    Ok(DayValue { day: row.day("reportDate")?, value: row.amount("total", currency)?, raw: row.raw() })
+/// Each day in its own currency: the base currency can change.
+fn day_value(row: &Row, info: Option<&Row>) -> Result<DayValue> {
+    let currency = match row.optional("currency") {
+        Some(_) => row.currency("currency")?,
+        None => base_currency(info)?,
+    };
+    Ok(DayValue { day: row.day("reportDate")?, value: row.amount("total", &currency)?, raw: row.raw() })
 }
 
 /// One element of the report. IBKR leaves an attribute empty when it has no value, and out when the query does not
@@ -399,7 +425,8 @@ fn exact(text: &str) -> Option<String> {
     };
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
     let digits = format!("{whole}{fraction}");
-    if !(1..=40).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) || exponent.abs() > 30 {
+    if !(1..=40).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) || exponent.unsigned_abs() > 30
+    {
         return None;
     }
     let point = whole.len() as i32 + exponent;
@@ -432,6 +459,8 @@ mod tests {
 
     #[test]
     fn numbers_stay_exact_and_round_without_floats() {
+        assert_eq!(exact("1e-2147483648"), None);
+        assert_eq!(exact("1e2147483647"), None);
         for (text, plain) in [
             ("12.50", "12.50"),
             ("-3553", "-3553"),
