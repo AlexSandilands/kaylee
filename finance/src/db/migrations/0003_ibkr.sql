@@ -5,6 +5,8 @@
 ALTER TABLE accounts ADD COLUMN source TEXT NOT NULL DEFAULT 'redbark' CHECK (source IN ('redbark', 'ibkr'));
 -- The Flex query an IBKR account was read with. With another one in the settings, it may no longer be the account.
 ALTER TABLE accounts ADD COLUMN flex_query TEXT;
+-- The last day its newest report covers. The positions in it can be from a day before that.
+ALTER TABLE accounts ADD COLUMN report_to TEXT;
 
 -- IBKR's prices have more digits than the currency. The INTEGER columns hold them rounded; these hold all of it.
 ALTER TABLE holdings_snapshots ADD COLUMN average_price_exact TEXT;

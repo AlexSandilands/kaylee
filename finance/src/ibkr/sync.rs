@@ -108,12 +108,13 @@ impl FlexSync<'_> {
         // The query now covers another account: the one before keeps its rows, and is no longer included.
         tx.execute("UPDATE accounts SET included = 0 WHERE source = 'ibkr' AND id <> ?1", [id])?;
         tx.execute(
-            "INSERT INTO accounts (id, name, currency, included, role, source, flex_query, raw_json, first_seen,
-                last_seen)
-             VALUES (?1, ?2, ?3, 1, 'brokerage', 'ibkr', ?5, '{}', ?4, ?4)
+            "INSERT INTO accounts (id, name, currency, included, role, source, flex_query, report_to, raw_json,
+                first_seen, last_seen)
+             VALUES (?1, ?2, ?3, 1, 'brokerage', 'ibkr', ?5, ?6, '{}', ?4, ?4)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, currency = excluded.currency, included = 1,
-                flex_query = excluded.flex_query, last_seen = excluded.last_seen",
-            params![id, name, report.base_currency, now, query],
+                flex_query = excluded.flex_query, report_to = excluded.report_to,
+                last_seen = excluded.last_seen",
+            params![id, name, report.base_currency, now, query, report.to.to_string()],
         )?;
 
         tx.execute("DELETE FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2", params![id, day])?;
@@ -167,11 +168,11 @@ fn too_short(report: &Report, days: i32) -> bool {
     covered(report) + 7 < days
 }
 
-/// The day of the newest report saved, of one IBKR account or of the one now included.
+/// The last day of the newest report saved, of one IBKR account or of the one now included.
 fn newest(conn: &Connection, account: Option<&str>) -> Result<Option<Date>> {
     let day: Option<String> = conn.query_row(
-        "SELECT max(day) FROM holdings_reads JOIN accounts ON accounts.id = account_id
-         WHERE source = 'ibkr' AND CASE WHEN ?1 IS NULL THEN included = 1 ELSE accounts.id = ?1 END",
+        "SELECT max(report_to) FROM accounts
+         WHERE source = 'ibkr' AND CASE WHEN ?1 IS NULL THEN included = 1 ELSE id = ?1 END",
         [account],
         |row| row.get(0),
     )?;

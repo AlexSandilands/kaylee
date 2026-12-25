@@ -627,20 +627,18 @@ async fn a_currency_conversion_has_its_amount_and_may_have_no_commission() {
 #[tokio::test]
 async fn an_older_report_does_not_undo_a_newer_one() {
     let (world, flex) = world().await;
+    // Both have the positions of the 18th. Only the day each ends on tells them apart.
+    let until_19 = |report: String| report.replace("toDate=\"2026-12-18\"", "toDate=\"2026-12-19\"");
     let corrected =
         report().replace("amount=\"9.87\" transactionID=\"8001\"", "amount=\"9.99\" transactionID=\"8001\"");
-    flex.gives(corrected.clone());
+    flex.gives(until_19(corrected));
     flex.sync(&world, NOW).await.unwrap();
-    flex.gives(report().replace("2026-12-18", "2026-12-17").replacen(
-        "reportDate=\"2026-12-17\" total=\"8618.875\"",
-        "reportDate=\"2026-12-16\" total=\"8618.875\"",
-        1,
-    ));
+    flex.gives(report());
     assert_eq!(flex.sync(&world, NOW).await.unwrap_err().code, "older_report");
     let amount = "SELECT count(*) FROM cash_movements WHERE id = 'ibkr_8001' AND amount = 999";
     assert_eq!(world.count(amount), 1);
-    // One of the same day can correct it.
-    flex.gives(report());
+    // One that ends on the same day can correct it.
+    flex.gives(until_19(report()));
     flex.sync(&world, NOW).await.unwrap();
     assert_eq!(world.count(amount), 0);
 }
