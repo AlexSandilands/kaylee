@@ -91,33 +91,12 @@ system_is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
 system_timer_is_on() { system_is_enabled "$1" && system_is_active "$1"; }
 # Whether a timer can start its unit, now or after the next start of the host.
 system_timer_is_in_use() { system_is_enabled "$1" || system_is_active "$1"; }
+# finance_fact <name>: one thing finance.toml says, or nothing. The program reads the file for this, so that a script
+# never understands it differently. Nothing either if the program refuses the file: finance_settings_wrong says why.
+finance_fact() { "$LIB/kaylee-finance" settings --facts 2>/dev/null | sed -n "s/^$1=//p" || true; }
+finance_settings_wrong() { { "$LIB/kaylee-finance" settings --facts 2>&1 >/dev/null || true; } | sed 's/^kaylee-finance: //'; }
 # Whether the settings have an account that is read straight from Interactive Brokers.
-finance_has_ibkr() { (($(finance_count source ibkr) > 0)); }
-# finance_toml <code> [argument...]: runs that Python with finance.toml read into `settings`, and the arguments in
-# `args`. TOML can write one thing in many ways, so it is parsed. Prints nothing if the file cannot be read: the
-# program says what is wrong with it, and `kaylee setup finance` shows that.
-finance_toml() {
-    [[ -r "$FINANCE_SETTINGS" ]] || return 0
-    /usr/bin/python3 -Ic '
-import sys, tomllib
-args = sys.argv[3:]
-try:
-    with open(sys.argv[1], "rb") as file:
-        settings = tomllib.load(file)
-    exec(sys.argv[2])
-except (OSError, ValueError, AttributeError, TypeError):
-    pass' "$FINANCE_SETTINGS" "$@"
-}
-# finance_count <setting> <value>: how many accounts in finance.toml have that.
-finance_count() {
-    local count
-    count="$(finance_toml 'print(sum(account.get(args[0]) == args[1] for account in settings.get("account", [])))' "$@")"
-    echo "${count:-0}"
-}
-# finance_date <table> <setting>: that date in finance.toml, or nothing if it is not there or not written as one.
-finance_date() {
-    finance_toml 'print(settings.get(args[0], {}).get(args[1], ""))' "$@" | grep -Ex '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true
-}
+finance_has_ibkr() { [[ "$(finance_fact ibkr)" == yes ]]; }
 finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }
 
 # last_run <unit>: "<unix time> <result> <exit status> <unix time it started>" of its last run, or nothing if it has

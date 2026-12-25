@@ -291,6 +291,24 @@ impl Settings {
         self.ibkr_account().and(self.ibkr.query_id.as_deref())
     }
 
+    /// What `kaylee-finance settings --facts` prints for `deploy/bin/common.sh`, which never reads the file itself: TOML
+    /// can write one thing in many ways. No names here either.
+    pub fn facts(&self) -> String {
+        let yes = |is: bool| if is { "yes" } else { "no" };
+        let redbark_brokerage =
+            self.accounts.iter().any(|account| account.role == Role::Brokerage && account.source == Source::Redbark);
+        let mut facts =
+            format!("ibkr={}\nredbark_brokerage={}\n", yes(self.ibkr_account().is_some()), yes(redbark_brokerage));
+        for (name, date) in
+            [("key_expires_on", self.redbark.key_expires_on()), ("token_expires_on", self.ibkr.token_expires_on())]
+        {
+            if let Some(date) = date {
+                facts.push_str(&format!("{name}={date}\n"));
+            }
+        }
+        facts
+    }
+
     /// What `kaylee-finance settings` prints: counts and roles, never an account's name, so it is safe in a log.
     pub fn summary(&self) -> String {
         let mut roles = std::collections::BTreeMap::<&str, usize>::new();
@@ -327,6 +345,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
+
+    /// However the file is written.
+    #[test]
+    fn the_facts_for_the_scripts() {
+        let facts = |text: &str| super::Settings::parse(text).unwrap().facts();
+        let lines = "[[account]]\nname = \"S\"\nrole = \"savings\"\n";
+        assert_eq!(facts(lines), "ibkr=no\nredbark_brokerage=no\n");
+        let both = "account = [{\n name = 'I',\n role = 'brokerage', source = 'ibkr',\n}, {name='R', role='brokerage'}]\n\
+                    ibkr = { query_id = '1', token_expires_on = '2099-01-01', }\nredbark.key_expires_on = '2098-01-01'\n";
+        assert_eq!(
+            facts(both),
+            "ibkr=yes\nredbark_brokerage=yes\nkey_expires_on=2098-01-01\ntoken_expires_on=2099-01-01\n"
+        );
+    }
 
     use super::*;
 

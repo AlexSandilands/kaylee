@@ -163,10 +163,13 @@ impl Client {
     /// At least 10 s between requests, and none once the deadline has passed.
     async fn keep_gap(&mut self) -> Result<()> {
         let next = self.last_sent.map_or_else(Instant::now, |last| last + self.pace.second * 10);
+        // Not worth the wait if it would end too late. And it can end later than it should.
+        if next < self.deadline {
+            sleep_until(next).await;
+        }
         if next.max(Instant::now()) >= self.deadline {
             return Err(Failure::new(Kind::Deadline, "deadline", "the run's time is up"));
         }
-        sleep_until(next).await;
         self.last_sent = Some(Instant::now());
         Ok(())
     }

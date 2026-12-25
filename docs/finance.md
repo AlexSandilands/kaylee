@@ -202,7 +202,8 @@ takes it in the URL, so a URL is never logged and never in an error, and a repor
 for again every 30 seconds, up to the run's 30 minutes. The next day's run picks up what this one missed.
 
 **To stop reading it**, take the account and `[ibkr]` out of `finance.toml`, and turn off the timer:
-`sudo systemctl disable --now kaylee-finance-ibkr.timer`. What was saved stays.
+`sudo systemctl disable --now kaylee-finance-ibkr.timer`. What was saved stays. The token stays too, until you end it
+in IBKR and run `sudo rm /etc/credstore.encrypted/ibkr-flex-token`.
 
 ## The database
 
@@ -309,9 +310,9 @@ kaylee finance restore FILE         the steps to put a backup back
 the holdings and IBKR runs (once `finance.toml` has such an account) and the backup last ran and whether they worked,
 when the key and the token expire, and whether the read service runs, and whether it is still the version
 from before [an update](install.md#update-go-back-remove). It is a problem if one of them failed, if no
-sync ran for 12 hours or no backup, holdings or IBKR run for 36, if a timer is off, if the key or the token has
-expired, or if Tailscale Funnel serves port 8790, which would put the dashboard on the internet. It reads only what
-systemd says, never the database.
+sync ran for 12 hours or no backup, holdings or IBKR run for 36, if a timer is off, if `finance.toml` needs a fix,
+if the key or the token has expired, or if Tailscale Funnel serves port 8790, which would put the dashboard on the
+internet. It reads only what systemd and `finance.toml` say, never the database.
 
 ## Backups
 
@@ -370,6 +371,7 @@ kaylee-finance sync [...] --dry-run on a copy in memory
 kaylee-finance backup               an encrypted backup
 kaylee-finance restore              a plain database from stdin, checked, then put in place
 kaylee-finance settings             checks finance.toml, and says what it asks for, without names
+kaylee-finance settings --facts     the same for the scripts, which never read finance.toml themselves
 kaylee-finance serve                the read service, on /run/kaylee-finance/query.sock
 kaylee-finance version
 ```

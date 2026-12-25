@@ -63,6 +63,7 @@ case "$name $*" in
         [[ ! -e $FAKE/settings-wrong ]] || { echo "kaylee-finance: finance.toml: it names no [[account]]" >&2; exit 78; }
         echo "5 accounts to sync (1 card, 1 everyday, 3 savings)."
         [[ -e $FAKE/no-owner-uid ]] || echo "The read service answers user $(id -u)." ;;
+    "kaylee-finance settings --facts") exec /usr/bin/python3 -Ic "$(cat "$FAKE/facts.py")" "$KAYLEE_TEST_ETC/finance.toml" ;;
     "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service")
         # It has no timer, so systemd forgets a check that passed at once.
         [[ ! -e $FAKE/check-fails ]] ;;
@@ -104,6 +105,22 @@ case "$name $*" in
             show) echo 0 ;;
         esac ;;
 esac
+"""
+
+# `kaylee-finance settings --facts`, near enough: the program's own tests have the ways to write the file.
+FACTS = """
+import datetime, sys, tomllib
+try:
+    settings = tomllib.load(open(sys.argv[1], "rb"))
+    dates = {**settings.get("redbark", {}), **settings.get("ibkr", {})}
+    dates = {name: datetime.date.fromisoformat(dates[name]) for name in ("key_expires_on", "token_expires_on") if name in dates}
+except (OSError, ValueError):
+    sys.exit("kaylee-finance: finance.toml: it is wrong")
+brokerages = [account.get("source", "redbark") for account in settings.get("account", []) if account["role"] == "brokerage"]
+print("ibkr=" + ("yes" if "ibkr" in brokerages else "no"))
+print("redbark_brokerage=" + ("yes" if "redbark" in brokerages else "no"))
+for name, date in dates.items():
+    print(f"{name}={date}")
 """
 
 SIGNED_IN = '{"loggedIn": true, "authMethod": "claude.ai"}'
@@ -624,6 +641,7 @@ class FinanceSetup(ScriptTest):
     def setUp(self):
         super().setUp()
         self.set("finance-user", "")
+        self.set("facts.py", FACTS)
 
     def ran(self, unit, hours_ago, result="success", code=0):
         """What systemd would say about the last run of a system unit."""
@@ -756,10 +774,11 @@ class FinanceSetup(ScriptTest):
         self.assertIn(f"note: the Redbark key expires on {soon}", output)
         # Counted in whole days from today, so ten days ahead is ten, not nine.
         self.assertIn(f"expires {soon}, in 10 days", output)
-        # A date that does not exist is named, and the rest of the status still runs.
+        # Settings that the program refuses are a problem, in its words, and the rest of the status still runs.
         settings.write_text(settings.read_text().replace(soon, "2027-02-30"))
         output = self.run_script("status finance", works=False)
-        self.assertIn("2027-02-30, which is not a real date", output)
+        self.assertIn("finance.toml: it is wrong. Correct it: sudoedit", output)
+        self.assertNotIn("its expiry is not in", output)
         self.assertIn("tools:    the read service is running", output)
         # A key that ended yesterday has expired, a day ago, as the read service says.
         yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
@@ -883,21 +902,6 @@ class FinanceSetup(ScriptTest):
         self.assertIn("ibkr:     60 minutes ago, skipped", output)
         self.assertIn("the last ibkr did nothing", output)
         self.ran("kaylee-finance-ibkr.service", 1)
-        # TOML takes single quotes too.
-        settings = self.etc / "finance.toml"
-        settings.write_text(settings.read_text().replace('"', "'").replace("\nsource =", "\n'source' ="))
-        output = self.run_script("status finance")
-        self.assertIn("ibkr:     60 minutes ago, ok", output)
-        self.assertIn("token:    expires 2099-01-01", output)
-        self.assertNotIn("holdings:", output)
-        # And tables in one line.
-        settings.write_text(
-            'account = [{ name = "IBKR", role = "brokerage", source = "ibkr" }]\n'
-            'ibkr = { query_id = "1", token_expires_on = "2099-01-01" }\n'
-        )
-        output = self.run_script("status finance")
-        self.assertIn("ibkr:     60 minutes ago, ok", output)
-        self.assertIn("token:    expires 2099-01-01", output)
         self.with_ibkr(expires="2026-01-01")
         self.assertIn("the IBKR token expired on 2026-01-01", self.run_script("status finance", works=False))
 
@@ -905,19 +909,19 @@ class FinanceSetup(ScriptTest):
         token = "/etc/credstore.encrypted/ibkr-flex-token"
         self.run_script("setup rc", RC_ALL)
         self.forget_calls()
-        # Without any finance settings.
+        # Without any finance settings, and no timer: but a token from before can still be there.
         output = self.run_script("remove", ["y"])
-        self.assertNotIn("ibkr", output)
+        self.assertNotIn("kaylee-finance-ibkr.timer", output)
+        self.assertIn(f"sudo /usr/bin/rm -f {token} ", output)
         self.assertNotIn("error", output)
         self.with_ibkr()
         output = self.run_script("remove", ["y"])
         self.assertIn(f"disable --now {FINANCE_TIMERS} kaylee-finance-ibkr.timer kaylee-finance-serve.service", output)
-        self.assertIn(f"/etc/credstore.encrypted/redbark-api-key {token}\n", output)
         # Out of the settings, but with its timer still on.
         (self.etc / "finance.toml").unlink()
         self.set("system-enabled-kaylee-finance-ibkr.timer", "")
         output = self.run_script("remove", ["y"])
-        self.assertIn(token, output)
+        self.assertIn("kaylee-finance-ibkr.timer", output)
         self.assertNotIn("error", output)
         (self.fake / "system-enabled-kaylee-finance-ibkr.timer").unlink()
         backup = "/var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"

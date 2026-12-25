@@ -206,24 +206,19 @@ run_status() {
     fi
 }
 
-# expiry_status <label> <name> <table> <setting>: when the Redbark key or the IBKR token ends.
+# expiry_status <label> <name> <setting>: when the Redbark key or the IBKR token ends.
 expiry_status() {
-    local label="$1:" name="$2" table="$3" setting="$4" day left
+    local label="$1:" name="$2" setting="$3" day left
     printf -v label '%-9s' "$label"
-    day="$(finance_date "$table" "$setting")"
+    day="$(finance_fact "$setting")"
     if [[ -z "$day" ]]; then
         echo "   $label its expiry is not in $FINANCE_SETTINGS"
         notes+=("write the $name's expiry into $FINANCE_SETTINGS ($setting), so that Kaylee can warn before it ends")
         return
     fi
-    # Whole days from today's midnight, as the read service counts them. A date that does not exist is a problem
-    # to name, not a reason for status to stop.
+    # Whole days from today's midnight, as the read service counts them. The program has checked that it is a date.
     local expiry today
-    if ! expiry="$(date -d "$day" +%s 2>/dev/null)"; then
-        echo "   $label its expiry in $FINANCE_SETTINGS, $day, is not a real date"
-        problems+=("$setting in $FINANCE_SETTINGS is $day, which is not a real date. Correct it with sudoedit")
-        return
-    fi
+    expiry="$(date -d "$day" +%s)"
     today="$(date -d "$(date +%F)" +%s)"
     # Both are midnights, so the gap is whole days give or take a daylight saving hour. Round to the nearest day,
     # on both sides of zero: bash's division cuts toward zero, which would call yesterday "in 0 days".
@@ -264,7 +259,7 @@ finance_serve_is_old() {
 }
 
 finance_status() {
-    local timer brokerages
+    local timer wrong
     echo "== Kaylee Finance"
     if ! finance_is_set_up; then
         not_in_use finance
@@ -278,13 +273,11 @@ finance_status() {
     run_status kaylee-finance-sync@reread.service reread 36
     # Only with a brokerage account at Redbark: without one the holdings run reads nothing. One at IBKR has a run
     # of its own.
-    brokerages="$(finance_count role brokerage)"
     if finance_has_ibkr; then
-        brokerages=$((brokerages - 1))
         system_timer_is_on "$FINANCE_IBKR_TIMER" || problems+=("$FINANCE_IBKR_TIMER is off, so the IBKR account is not read. To turn it on: kaylee setup finance")
         run_status kaylee-finance-ibkr.service ibkr 36
     fi
-    if ((brokerages > 0)); then run_status kaylee-finance-sync@holdings.service holdings 36; fi
+    if [[ "$(finance_fact redbark_brokerage)" == yes ]]; then run_status kaylee-finance-sync@holdings.service holdings 36; fi
     run_status kaylee-finance-backup.service backup 36
     if ! system_is_enabled "$FINANCE_SERVE"; then
         echo "   tools:    off; the read service is not set up (kaylee setup finance)"
@@ -297,8 +290,14 @@ finance_status() {
         echo "   tools:    the read service is not running"
         problems+=("$FINANCE_SERVE is not running, so the finance tools get no answers. Why: journalctl -u $FINANCE_SERVE -n 20")
     fi
-    expiry_status key "Redbark key" redbark key_expires_on
-    if finance_has_ibkr; then expiry_status token "IBKR token" ibkr token_expires_on; fi
+    wrong="$(finance_settings_wrong)"
+    if [[ -n "$wrong" ]]; then
+        echo "   settings: need a fix, so nothing is read"
+        problems+=("$wrong. Correct it: sudoedit $FINANCE_SETTINGS")
+    else
+        expiry_status key "Redbark key" key_expires_on
+    fi
+    if finance_has_ibkr; then expiry_status token "IBKR token" token_expires_on; fi
     funnel_status
     echo "   log:      journalctl -u 'kaylee-finance-*'"
     echo
@@ -391,7 +390,6 @@ remove() {
     # Only if it was in use: a file that is not there would be an error in the command below.
     if finance_has_ibkr || system_timer_is_in_use "$FINANCE_IBKR_TIMER"; then
         FINANCE_TIMERS+=("$FINANCE_IBKR_TIMER")
-        FINANCE_KEY+=" $FINANCE_IBKR_TOKEN"
     fi
     cat <<EOF
 
@@ -406,6 +404,7 @@ Kaylee Finance is not stopped by this. To stop it, and then to delete the bank d
 
     sudo /usr/bin/systemctl disable --now ${FINANCE_TIMERS[*]} $FINANCE_SERVE
     sudo /usr/bin/rm -r /var/lib/kaylee-finance $FINANCE_KEY
+    sudo /usr/bin/rm -f $FINANCE_IBKR_TOKEN    # if there was one
 EOF
     return "$failed"
 }

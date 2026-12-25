@@ -59,6 +59,8 @@ usage: kaylee-finance check        one request to Redbark: the key works, and ho
        kaylee-finance serve        answer the owner's questions over /run/kaylee-finance/query.sock, and show
                                    the dashboard on 127.0.0.1:8790, read only
        kaylee-finance settings     check /etc/kaylee/finance.toml, and say what it asks for (no names)
+       kaylee-finance settings --facts
+                                   the same for kaylee's scripts, as NAME=VALUE lines
        kaylee-finance version";
 
 /// Where the database is when systemd does not say (`StateDirectory=kaylee-finance`).
@@ -102,6 +104,9 @@ fn main() -> ExitCode {
         ["serve"] => serve(),
         ["restore"] => restore(),
         ["settings"] => Settings::load(Path::new(settings::PATH), 0).map(|settings| println!("{}", settings.summary())),
+        ["settings", "--facts"] => {
+            Settings::load(Path::new(settings::PATH), 0).map(|settings| print!("{}", settings.facts()))
+        }
         ["sync", "--ibkr"] => sync_ibkr(false),
         ["sync", "--ibkr", "--dry-run"] | ["sync", "--dry-run", "--ibkr"] => sync_ibkr(true),
         ["sync", ref flags @ ..] => match sync_kind(flags) {

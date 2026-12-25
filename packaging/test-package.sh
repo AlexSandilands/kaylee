@@ -137,6 +137,8 @@ says "never runs as root" /usr/lib/kaylee/kaylee-finance version
 
 step "Kaylee Finance's read service answers the owner's user, and nobody else"
 sed "s/^#owner_uid = .*/owner_uid = $(id -u tester)/" /usr/share/kaylee/finance.toml >/etc/kaylee/finance.toml
+[ "$(as_tester /usr/lib/kaylee/kaylee-finance settings --facts)" = "ibkr=no
+redbark_brokerage=no" ] || fail "the scripts cannot ask the settings"
 install -d -m 755 -o kaylee-finance -g kaylee-finance /tmp/kaylee-finance
 runuser -u kaylee-finance -- env RUNTIME_DIRECTORY=/tmp/kaylee-finance STATE_DIRECTORY=/var/lib/kaylee-finance \
     /usr/lib/kaylee/kaylee-finance serve &>/tmp/serve.log &
