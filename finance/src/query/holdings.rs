@@ -53,7 +53,7 @@ pub fn holdings(ctx: &Ctx, ask: Holdings) -> Answer {
         let (trades, more) = trades(ctx, account, from, to)?;
         entry["trades"] = trades;
         entry["more_trades"] = json!(more);
-        entry["cash"] = cash(ctx, account, &entry["day"])?;
+        (entry["cash_day"], entry["cash"]) = cash(ctx, account, to)?;
         entry["account_value"] = values(ctx, account, from, to)?;
         let (movements, more) = movements(ctx, account, from, to)?;
         entry["cash_movements"] = movements;
@@ -200,12 +200,18 @@ fn trades(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<(Value, 
     Ok((Value::Array(list), more))
 }
 
-/// The cash in each currency on the day of the snapshot.
-fn cash(ctx: &Ctx, account: &Account, day: &Value) -> Answer<Value> {
+/// The cash in each currency at the end of the newest report on or before `to`, and that day. It can be a day after
+/// the one of the positions.
+fn cash(ctx: &Ctx, account: &Account, to: Date) -> Answer<(Value, Value)> {
+    let day: Option<String> = ctx.conn.query_row(
+        "SELECT max(day) FROM brokerage_reports WHERE account_id = ?1 AND day <= ?2",
+        params![account.id, to.to_string()],
+        |row| row.get(0),
+    )?;
     let mut query = ctx.conn.prepare(
         "SELECT currency, amount, settled FROM brokerage_cash WHERE account_id = ?1 AND day = ?2 ORDER BY currency",
     )?;
-    let rows = query.query_map(params![account.id, day.as_str()], |row| {
+    let rows = query.query_map(params![account.id, day], |row| {
         let currency: String = row.get(0)?;
         Ok(json!({
             "currency": currency,
@@ -213,7 +219,8 @@ fn cash(ctx: &Ctx, account: &Account, day: &Value) -> Answer<Value> {
             "settled": row.get::<_, Option<i64>>(2)?.map(|settled| money(settled, &currency)),
         }))
     })?;
-    Ok(Value::Array(rows.collect::<Result<_, _>>()?))
+    let rows = Value::Array(rows.collect::<Result<_, _>>()?);
+    Ok((json!(day), rows))
 }
 
 /// What the whole account was worth on each day in the range: positions, cash and what is owed to it.

@@ -37,7 +37,7 @@ pub struct Report {
     pub account: String,
     pub from: Date,
     pub to: Date,
-    /// The day the positions and the cash are of.
+    /// The day the positions are of. The cash is of the last day, `to`.
     pub day: Date,
     pub base_currency: String,
     pub holdings: Vec<Holding>,
@@ -131,7 +131,7 @@ impl Report {
             [day] => day,
             _ => return Err(Failure::setup("the Flex query is split by day. Set Breakout by Day to No")),
         };
-        // The next run starts from this day, so a wrong one would hide what is missing.
+        // The holdings are saved under this day, so a wrong one would hide those of other days.
         if !(from..=to).contains(&day) {
             return Err(Failure::shape("the dates in IBKR's report do not fit together"));
         }

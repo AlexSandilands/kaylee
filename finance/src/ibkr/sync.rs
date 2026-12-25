@@ -1,6 +1,6 @@
-//! The daily run that reads the Interactive Brokers account from IBKR: positions and cash as one snapshot for the
-//! report's day, and trades, cash movements and daily values, each saved once. The whole report is read and checked
-//! first and then written in one database transaction, so a run saves all of it or nothing.
+//! The daily run that reads the Interactive Brokers account from IBKR: a snapshot of the positions
+//! and one of the cash, each for its own day, and trades, cash movements and daily values, each saved once. The whole
+//! report is read and checked first and then written in one database transaction, so a run saves all of it or nothing.
 //!
 //! Like the Redbark runs, it is a row in `sync_runs`, and never logs an amount, a symbol or an account.
 
@@ -103,18 +103,23 @@ impl FlexSync<'_> {
     }
 
     fn save(&self, name: &str, query: &str, report: &Report, counts: &mut Counts) -> Result<()> {
-        let (id, day, now) = (&report.account, report.day.to_string(), stamp(self.now));
+        let (id, now) = (&report.account, stamp(self.now));
+        let (day, to) = (report.day.to_string(), report.to.to_string());
         let tx = self.conn.unchecked_transaction()?;
         // The query now covers another account: the one before keeps its rows, and is no longer included.
         tx.execute("UPDATE accounts SET included = 0 WHERE source = 'ibkr' AND id <> ?1", [id])?;
         tx.execute(
-            "INSERT INTO accounts (id, name, currency, included, role, source, flex_query, report_to, raw_json,
-                first_seen, last_seen)
-             VALUES (?1, ?2, ?3, 1, 'brokerage', 'ibkr', ?5, ?6, '{}', ?4, ?4)
+            "INSERT INTO accounts (id, name, currency, included, role, source, flex_query, raw_json, first_seen,
+                last_seen)
+             VALUES (?1, ?2, ?3, 1, 'brokerage', 'ibkr', ?5, '{}', ?4, ?4)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, currency = excluded.currency, included = 1,
-                flex_query = excluded.flex_query, report_to = excluded.report_to,
-                last_seen = excluded.last_seen",
-            params![id, name, report.base_currency, now, query, report.to.to_string()],
+                flex_query = excluded.flex_query, last_seen = excluded.last_seen",
+            params![id, name, report.base_currency, now, query],
+        )?;
+        tx.execute(
+            "INSERT INTO brokerage_reports (account_id, day, fetched_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id, day) DO UPDATE SET fetched_at = excluded.fetched_at",
+            params![id, to, now],
         )?;
 
         tx.execute("DELETE FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2", params![id, day])?;
@@ -122,12 +127,12 @@ impl FlexSync<'_> {
             sync::insert_holding(&tx, holding, report.day, self.now)?;
         }
         sync::record_read(&tx, id, report.day, self.now, report.holdings.len())?;
-        tx.execute("DELETE FROM brokerage_cash WHERE account_id = ?1 AND day = ?2", params![id, day])?;
+        tx.execute("DELETE FROM brokerage_cash WHERE account_id = ?1 AND day = ?2", params![id, to])?;
         for cash in &report.cash {
             tx.execute(
                 "INSERT INTO brokerage_cash (account_id, day, currency, amount, settled, raw_json, fetched_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, day, cash.amount.currency, cash.amount.amount, cash.settled, canonical(&cash.raw), now],
+                params![id, to, cash.amount.currency, cash.amount.amount, cash.settled, canonical(&cash.raw), now],
             )?;
         }
         for value in &report.values {
@@ -171,7 +176,7 @@ fn too_short(report: &Report, days: i32) -> bool {
 /// The last day of the newest report saved, of one IBKR account or of the one now included.
 fn newest(conn: &Connection, account: Option<&str>) -> Result<Option<Date>> {
     let day: Option<String> = conn.query_row(
-        "SELECT max(report_to) FROM accounts
+        "SELECT max(day) FROM brokerage_reports JOIN accounts ON id = account_id
          WHERE source = 'ibkr' AND CASE WHEN ?1 IS NULL THEN included = 1 ELSE id = ?1 END",
         [account],
         |row| row.get(0),

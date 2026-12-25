@@ -178,15 +178,16 @@ fn ibkr_unread(ctx: &Ctx) -> Answer<bool> {
     Ok(!ctx.conn.query_row(read, [query], |row| row.get::<_, bool>(0))?)
 }
 
-/// The day of an IBKR account's newest report, if that is too long ago. IBKR can go on giving an old report, which was
+/// The last day of an IBKR account's newest report, if that is too long ago. IBKR can go on giving an old report, which was
 /// then fetched just now.
 fn old_report(ctx: &Ctx, account: &Account) -> Answer<Option<Date>> {
     if account.source != "ibkr" {
         return Ok(None);
     }
     let day: Option<String> =
-        ctx.conn
-            .query_row("SELECT max(day) FROM holdings_reads WHERE account_id = ?1", [&account.id], |row| row.get(0))?;
+        ctx.conn.query_row("SELECT max(day) FROM brokerage_reports WHERE account_id = ?1", [&account.id], |row| {
+            row.get(0)
+        })?;
     let day = day.and_then(|day| day.parse::<Date>().ok());
     Ok(day.filter(|day| (ctx.today() - *day).get_days() > REPORT_DAYS))
 }

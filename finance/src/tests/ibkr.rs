@@ -433,7 +433,15 @@ async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved()
         let said = flex.sync(&world, NOW).await.unwrap_err().to_string();
         assert!(said.contains(why) && !said.contains("SECRET"), "{why}: {said}");
     }
-    for table in ["accounts", "holdings_snapshots", "holdings_reads", "trades", "brokerage_cash", "cash_movements"] {
+    for table in [
+        "accounts",
+        "holdings_snapshots",
+        "holdings_reads",
+        "trades",
+        "brokerage_reports",
+        "brokerage_cash",
+        "cash_movements",
+    ] {
         assert_eq!(world.count(&format!("SELECT count(*) FROM {table}")), 0, "{table}");
     }
 }
@@ -641,6 +649,42 @@ async fn an_older_report_does_not_undo_a_newer_one() {
     flex.gives(until_19(report()));
     flex.sync(&world, NOW).await.unwrap();
     assert_eq!(world.count(amount), 0);
+}
+
+#[tokio::test]
+async fn cash_and_the_age_of_a_report_go_by_the_day_it_ends_not_by_its_positions() {
+    let (world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    // A deposit on the 19th, in a report whose positions are still those of the 18th.
+    let next = |cash: &str| {
+        let report = wrap(&statement("2025-12-19", &sections(POSITIONS, TRADES, cash, MOVEMENTS, VALUES)));
+        report.replace("toDate=\"2026-12-18\"", "toDate=\"2026-12-19\"")
+    };
+    flex.gives(next(&CASH.replace("250.004", "900")));
+    let later = "2026-12-24T22:00:00Z";
+    flex.sync(&world, later).await.unwrap();
+    let on = |to: &str| {
+        let answer = ask(&world, json!({ "query": "holdings", "from": "2026-12-01", "to": to }), later);
+        let account = &answer["accounts"][0];
+        (account["day"].clone(), account["cash_day"].clone(), account["cash"][1]["amount"].clone())
+    };
+    assert_eq!(on("2026-12-18"), (json!("2026-12-18"), json!("2026-12-18"), json!("250.00")));
+    assert_eq!(on("2026-12-19"), (json!("2026-12-18"), json!("2026-12-19"), json!("900.00")));
+    assert_eq!(on("2026-12-17"), (json!(null), json!(null), json!(null)));
+
+    // On the 25th in New Zealand the report is 6 days old, and its positions 7.
+    assert_eq!(ask(&world, json!({ "query": "holdings" }), later)["stale"], false);
+    let health = ask(&world, json!({ "query": "health" }), later)["problems"].to_string();
+    assert!(!health.contains("the newest report"), "{health}");
+    let after = "2026-12-25T22:00:00Z";
+    assert_eq!(ask(&world, json!({ "query": "holdings" }), after)["stale"], true);
+    let health = ask(&world, json!({ "query": "health" }), after)["problems"].to_string();
+    assert!(health.contains("the newest report of Interactive Brokers is from 2026-12-19"), "{health}");
+
+    // Without any cash now, the cash of the day before is not shown in its place.
+    flex.gives(next(""));
+    flex.sync(&world, later).await.unwrap();
+    assert_eq!(on("2026-12-19"), (json!("2026-12-18"), json!("2026-12-19"), json!(null)));
 }
 
 #[tokio::test]

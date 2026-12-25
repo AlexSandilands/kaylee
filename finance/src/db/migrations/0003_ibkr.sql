@@ -5,8 +5,6 @@
 ALTER TABLE accounts ADD COLUMN source TEXT NOT NULL DEFAULT 'redbark' CHECK (source IN ('redbark', 'ibkr'));
 -- The Flex query an IBKR account was read with. With another one in the settings, it may no longer be the account.
 ALTER TABLE accounts ADD COLUMN flex_query TEXT;
--- The last day its newest report covers. The positions in it can be from a day before that.
-ALTER TABLE accounts ADD COLUMN report_to TEXT;
 
 -- IBKR's prices have more digits than the currency. The INTEGER columns hold them rounded; these hold all of it.
 ALTER TABLE holdings_snapshots ADD COLUMN average_price_exact TEXT;
@@ -17,7 +15,15 @@ ALTER TABLE trades ADD COLUMN price_exact TEXT;
 CREATE TABLE account_id_key (key BLOB NOT NULL) STRICT;
 INSERT INTO account_id_key (key) VALUES (randomblob(32));
 
--- Cash in each currency, on the same days as holdings_reads.
+-- Each report saved, by the last day it covers. Its cash is of that day; its positions can be from a day before.
+CREATE TABLE brokerage_reports (
+    account_id TEXT NOT NULL REFERENCES accounts (id),
+    day        TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, day)
+) STRICT;
+
+-- Cash in each currency, on the same days as brokerage_reports.
 CREATE TABLE brokerage_cash (
     account_id TEXT NOT NULL REFERENCES accounts (id),
     day        TEXT NOT NULL,

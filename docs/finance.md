@@ -184,15 +184,15 @@ old. It is not for prices during the day.
 
 **What a run does.** The first asks for 365 days, the most that IBKR gives at once, and each later one for the days
 since the newest report and 10 more, as IBKR corrects trades and dividends for some days. The whole report is checked
-before anything is written, and then saved in one database transaction. Holdings and cash are one snapshot for the
-report's day. Trades, cash movements and daily values are saved by IBKR's id or by day, so none is counted twice.
-Prices and quantities are kept exactly, and amounts are rounded to whole minor units. Nothing is converted here: only
-the account's value is in its base currency, as IBKR converted it. Nothing keeps IBKR's account number: the account
-gets an id made from it and a random key that stays in the database. A number that IBKR writes inside a description
-stays there. With another `query_id` in the settings, the account counts as not read, and no answer shows it, until a
-run has worked with it. A query moved to another account reads what that one lacks, up to a year. A report that starts
-after the last one ended is refused, as it would leave a gap: the query's period is then too short. One that ends before
-the last one saved is refused too, as it would undo IBKR's corrections.
+before anything is written, and then saved in one database transaction. Holdings are a snapshot for the day that IBKR
+dates them, and cash one for the report's last day, which can be later. Trades, cash movements and daily values are
+saved by IBKR's id or by day, so none is counted twice. Prices and quantities are kept exactly, and amounts are rounded
+to whole minor units. Nothing is converted here: only the account's value is in its base currency, as IBKR converted it.
+Nothing keeps IBKR's account number: the account gets an id made from it and a random key that stays in the database. A
+number that IBKR writes inside a description stays there. With another `query_id` in the settings, the account counts as
+not read, and no answer shows it, until a run has worked with it. A query moved to another account reads what that one
+lacks, up to a year. A report that starts after the last one ended is refused, as it would leave a gap: the query's
+period is then too short. One that ends before the last one saved is refused too, as it would undo IBKR's corrections.
 
 **The token** is treated as [the key](#the-key) is: encrypted by `systemd-creds`, for `kaylee-finance-ibkr.service`
 alone, never in a file, a prompt or the log. It can only fetch Flex reports, but those show the whole account. IBKR
@@ -225,7 +225,8 @@ account's number and alias. Times are UTC, written
 | `holdings_snapshots` | What each brokerage account held, one snapshot a day, with quantity, prices, value and gain |
 | `holdings_reads` | Each day a brokerage account was read, and how many holdings it had, so one that holds nothing still shows as read |
 | `trades` | A brokerage account's trades, by Redbark's or IBKR's id, with a hash of their content |
-| `brokerage_cash` | IBKR only: the cash held in each currency, one snapshot a day |
+| `brokerage_reports` | IBKR only: the last day of each report saved, which says how old the newest is |
+| `brokerage_cash` | IBKR only: the cash held in each currency, one snapshot for the last day of each report |
 | `brokerage_values` | IBKR only: what the whole account was worth each day, in its base currency |
 | `cash_movements` | IBKR only: dividends, tax, interest, fees, deposits and withdrawals, by IBKR's id |
 | `sync_runs` | Every run |
@@ -401,10 +402,10 @@ change anything at a bank, and all are marked read only.
 - **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
   An amount filter is read in each transaction's own currency, to its decimals: 500 is 500 yen or 500 dollars.
 - **Every answer has `as_of`**, when the newest regular or reread sync that worked ended, and `stale`, true after 12
-  hours without one. For holdings both come from the holdings run or the IBKR run instead, the older of the two if
-  there are both, stale after 48 hours. Each account's `day` is the day its holdings are of. An IBKR account that was
-  never read, or whose newest report is more than 6 days old, makes the answer stale too, however lately it was
-  fetched.
+  hours without one. For holdings both come from the holdings run or the IBKR run instead, the older of the two if there
+  are both, stale after 48 hours. Each account's `day` is the day its holdings are of, and `cash_day` the day of its
+  cash. An IBKR account that was never read, or whose newest report is more than 6 days old, makes the answer stale too,
+  however lately it was fetched.
 - **Ranges** are New Zealand days, both ends counted, at most 366 days.
 - **Transfers** between included accounts (the same amount out of one and into another, at most 3 days apart) are
   left out of spending and of subscriptions, and counted apart.

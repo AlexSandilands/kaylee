@@ -318,16 +318,18 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
                 .and_then(html::parse_day)
                 .map_or("Nothing read yet".into(), |seen| format!("As of {}", esc(&day(seen, today)))),
         );
+        // The day of something else in the account, when that is not the day of the holdings.
+        let own_day = |seen: &Value| {
+            let seen = seen.as_str().filter(|seen| account["day"].as_str() != Some(*seen));
+            seen.and_then(html::parse_day).map_or(String::new(), |seen| format!(", {}", day(seen, today)))
+        };
         let totals = list(&account["totals"]);
         let values = list(&account["account_value"]);
         if !totals.is_empty() || !values.is_empty() {
             out.push_str("<div class=\"tiles\">");
             if let Some(newest) = values.last() {
                 let currency = text(newest, "currency");
-                // Its own day, when that is not the day of the holdings.
-                let seen = newest["date"].as_str().filter(|seen| account["day"].as_str() != Some(*seen));
-                let seen =
-                    seen.and_then(html::parse_day).map_or(String::new(), |seen| format!(", {}", day(seen, today)));
+                let seen = own_day(&newest["date"]);
                 let points: Vec<(i64, i64)> = values
                     .iter()
                     .filter(|point| point["currency"] == currency)
@@ -412,8 +414,9 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
                 .collect();
             let _ = writeln!(
                 out,
-                "<div class=\"scroll\"><table class=\"rows\"><thead><tr><th scope=\"col\">Cash</th>\
+                "<div class=\"scroll\"><table class=\"rows\"><thead><tr><th scope=\"col\">Cash{}</th>\
                  <th scope=\"col\" class=\"num\">Amount</th></tr></thead><tbody>\n{rows}</tbody></table></div>",
+                esc(&own_day(&account["cash_day"])),
             );
         }
         let trades = list(&account["trades"]);

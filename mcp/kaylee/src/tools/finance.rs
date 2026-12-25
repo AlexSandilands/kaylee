@@ -147,8 +147,8 @@ impl Kaylee {
     /// What each brokerage account holds (quantity, prices, market value, unrealized gain or loss), its value
     /// each day, and its trades over a range, newest first. Per currency; nothing is converted. An account read
     /// from Interactive Brokers also has its cash, its dividends, tax, fees and deposits, and account_value: what
-    /// all of it was worth each day, in its base currency as IBKR converted it. `day` is the day the holdings and
-    /// cash are of, usually the last trading day.
+    /// all of it was worth each day, in its base currency as IBKR converted it. `day` is the day the holdings are
+    /// of, usually the last trading day, and `cash_day` the day of the cash.
     #[tool(annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     async fn kaylee_finance_holdings(&self, Parameters(ask): Parameters<Holdings>) -> Answer {
         answer("kaylee_finance_holdings", self.ask_finance("holdings", ask)).await
