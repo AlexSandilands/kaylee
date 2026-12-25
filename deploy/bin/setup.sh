@@ -507,9 +507,10 @@ enable_finance_timers() {
 setup_ibkr() {
     local at result code
     finance_has_ibkr || return 0
-    # systemd counts 75 as a success too: another sync was running, so that run read nothing.
+    # systemd counts 75 as a success too: another sync was running, so that run read nothing. And a run from before the
+    # settings last changed says nothing of the query they name now.
     read -r at result code <<<"$(last_run kaylee-finance-ibkr.service)"
-    if [[ -n "$at" && "$result" == success && "$code" == 0 ]]; then
+    if [[ -n "$at" && "$result" == success && "$code" == 0 ]] && (($(stat -Lc %Y "$FINANCE_SETTINGS") <= at)); then
         echo "ok     the IBKR account was read. A new token goes in with this; then: kaylee finance ibkr"
         token_command
     else

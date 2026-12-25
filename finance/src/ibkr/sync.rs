@@ -60,10 +60,11 @@ impl FlexSync<'_> {
             report = self.fetch(query, needed).await?;
         }
         // Saving a report that starts after the last one ended would leave a gap that no later run looks for.
-        // Days before the most that IBKR gives are lost either way, and there only a report much too short is refused.
+        // Days before the most that IBKR gives are lost either way. Then only a report much too short is refused, as
+        // weekends and holidays can take some days off its start for good.
         let earliest = report.to.checked_sub((MOST_DAYS - 1).days()).unwrap_or(report.to);
         let leaves_gap = newest(self.conn, Some(&report.account))?.is_some_and(|last| {
-            (report.from - last).get_days() > 1 && (last >= earliest || too_short(&report, needed))
+            (report.from - last).get_days() > 1 && ((earliest - last).get_days() <= 1 || too_short(&report, needed))
         });
         if leaves_gap {
             return Err(Failure::setup(

@@ -306,8 +306,8 @@ kaylee finance restore FILE         the steps to put a backup back
 
 `kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread,
 the holdings and IBKR runs (once `finance.toml` has such an account) and the backup last ran and whether they worked,
-when the key and the token expire, and whether the read service runs, and still the version from before
-[an update](install.md#update-go-back-remove). It is a problem if one of them failed, if no
+when the key and the token expire, and whether the read service runs, and whether it is still the version
+from before [an update](install.md#update-go-back-remove). It is a problem if one of them failed, if no
 sync ran for 12 hours or no backup, holdings or IBKR run for 36, if a timer is off, if the key or the token has
 expired, or if Tailscale Funnel serves port 8790, which would put the dashboard on the internet. It reads only what
 systemd says, never the database.

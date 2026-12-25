@@ -826,6 +826,10 @@ class FinanceSetup(ScriptTest):
         self.assertNotIn("[y/N] ", output)
         self.assertIn(command, output)
         self.assertEqual(self.calls("sudo"), [])
+        # The settings changed since, perhaps to another query: it is read again.
+        self.ran("kaylee-finance-ibkr.service", 1)
+        self.run_script("setup finance", ["y", "y"])
+        self.assertEqual(self.calls("sudo"), [start])
 
     def test_status_of_an_account_at_ibkr(self):
         self.run_script("setup finance", FINANCE_ALL)

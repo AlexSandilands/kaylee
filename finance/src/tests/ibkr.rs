@@ -475,16 +475,19 @@ async fn an_account_put_back_in_the_settings_is_not_fresh_before_it_is_read_agai
 async fn a_few_days_missing_at_the_most_that_ibkr_gives_are_a_gap_too() {
     let (world, flex) = world().await;
     flex.sync(&world, NOW).await.unwrap();
-    let from = |day: &str| {
-        let report = report().replace("fromDate=\"2025-12-19\"", &format!("fromDate=\"{day}\""));
-        report.replace("2026-12-18", "2027-12-17")
+    let given = |from: &str, to: &str| {
+        let report = report().replace("fromDate=\"2025-12-19\"", &format!("fromDate=\"{from}\""));
+        report.replace("2026-12-18", to)
     };
-    // 358 of 365 days, but 19 to 24 December could still be had.
-    flex.gives(from("2026-12-25"));
-    let failure = flex.sync(&world, "2027-12-17T22:00:00Z").await.unwrap_err();
-    assert!(failure.to_string().contains("starts after the last one ended"), "{failure}");
-    flex.gives(from("2026-12-19"));
-    flex.sync(&world, "2027-12-17T22:00:00Z").await.unwrap();
+    // 358 and 359 of 365 days, but 19 to 24 December could still be had. On the second day, 19 December is the first
+    // that IBKR still gives.
+    for (now, to) in [("2027-12-17T22:00:00Z", "2027-12-17"), ("2027-12-18T22:00:00Z", "2027-12-18")] {
+        flex.gives(given("2026-12-25", to));
+        let failure = flex.sync(&world, now).await.unwrap_err();
+        assert!(failure.to_string().contains("starts after the last one ended"), "{to}: {failure}");
+    }
+    flex.gives(given("2026-12-19", "2027-12-18"));
+    flex.sync(&world, "2027-12-18T22:00:00Z").await.unwrap();
 }
 
 #[tokio::test]
