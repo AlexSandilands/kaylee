@@ -149,9 +149,8 @@ impl Report {
 
         let cash = rows("CashReport", "CashReportCurrency", "Cash Report");
         let listed = !cash.is_empty();
-        // One row sums up the others in the base currency, and is not a currency of its own.
-        let cash: Vec<Row> =
-            cash.into_iter().filter(|row| row.optional("currency").is_none_or(|name| name.len() == 3)).collect();
+        // One row sums up the others in the base currency, and is not a currency of its own. Any other has to be one.
+        let cash: Vec<Row> = cash.into_iter().filter(|row| row.optional("currency") != Some("BASE_SUMMARY")).collect();
         if listed && cash.is_empty() {
             return Err(Failure::setup("turn on the breakout by currency in the Flex query's Cash Report section"));
         }

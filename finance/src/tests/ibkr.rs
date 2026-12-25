@@ -395,6 +395,7 @@ async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved()
         (report().replace("fromDate=\"2025-12-19\"", "fromDate=\"2026-12-19\""), "do not fit together"),
         (report().replace("2026-12-18", "2026-12-28"), "in the future"),
         (report().replace("<OpenPositions>", "<OpenPositions/><OpenPositions>"), "a section twice"),
+        (day(POSITIONS, TRADES, &CASH.replace("NZD", "NZDD"), MOVEMENTS, VALUES), "currency in IBKR's Cash Report"),
         (report().replace("tradeDate=\"2026-12-10\"", "tradeDate=\"2026-12-28\""), "do not fit together"),
         (report().replace("reportDate=\"2026-12-17\"", "reportDate=\"2026-12-28\""), "do not fit together"),
         (
