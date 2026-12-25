@@ -38,7 +38,7 @@ restore() {
         fail "give the backup's full path, like /var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
     # Step 1 stops the read service too, so step 3 starts it again if setup turned it on.
     again=("${units[@]}")
-    if system_is_enabled "$FINANCE_IBKR_TIMER"; then
+    if system_timer_is_in_use "$FINANCE_IBKR_TIMER"; then
         units+=("$FINANCE_IBKR_TIMER")
         again+=("$FINANCE_IBKR_TIMER")
     fi

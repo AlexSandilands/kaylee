@@ -339,6 +339,22 @@ async fn a_report_that_is_not_ready_is_waited_for_and_a_refused_token_is_not() {
 }
 
 #[tokio::test]
+async fn a_request_ends_with_the_run_and_none_starts_after_it() {
+    // It takes connections and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    let pace = crate::redbark::Pace { timeout: Duration::from_secs(60), ..PACE };
+    for (budget, code) in [(300, "timeout"), (0, "deadline")] {
+        let started = tokio::time::Instant::now();
+        let deadline = started + Duration::from_millis(budget);
+        let token = FlexToken::new(TOKEN).unwrap();
+        let mut client = client::Client::for_tests(&url, token, pace, deadline, Default::default());
+        assert_eq!(client.report("123456", 365).await.unwrap_err().code, code);
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+}
+
+#[tokio::test]
 async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved() {
     let (world, flex) = world().await;
     let day = |positions, trades, cash, movements, values| {

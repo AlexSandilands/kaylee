@@ -890,6 +890,14 @@ class FinanceSetup(ScriptTest):
         self.assertIn("ibkr:     60 minutes ago, ok", output)
         self.assertIn("token:    expires 2099-01-01", output)
         self.assertNotIn("holdings:", output)
+        # And tables in one line.
+        settings.write_text(
+            'account = [{ name = "IBKR", role = "brokerage", source = "ibkr" }]\n'
+            'ibkr = { query_id = "1", token_expires_on = "2099-01-01" }\n'
+        )
+        output = self.run_script("status finance")
+        self.assertIn("ibkr:     60 minutes ago, ok", output)
+        self.assertIn("token:    expires 2099-01-01", output)
         self.with_ibkr(expires="2026-01-01")
         self.assertIn("the IBKR token expired on 2026-01-01", self.run_script("status finance", works=False))
 
@@ -914,10 +922,13 @@ class FinanceSetup(ScriptTest):
         (self.fake / "system-enabled-kaylee-finance-ibkr.timer").unlink()
         backup = "/var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
         self.assertIn("start kaylee-finance-ibkr.service", self.run_script("finance ibkr"))
-        self.set("system-enabled-kaylee-finance-ibkr.timer", "")
-        output = self.run_script(f"finance restore {backup}")
-        for verb in ("stop", "start"):
-            self.assertIn(f"sudo /usr/bin/systemctl {verb} {FINANCE_TIMERS} kaylee-finance-ibkr.timer", output)
+        # Also a timer that runs now, but is off from the next start of the host.
+        for state in ("enabled", "active"):
+            self.set(f"system-{state}-kaylee-finance-ibkr.timer", "")
+            output = self.run_script(f"finance restore {backup}")
+            for verb in ("stop", "start"):
+                self.assertIn(f"sudo /usr/bin/systemctl {verb} {FINANCE_TIMERS} kaylee-finance-ibkr.timer", output)
+            (self.fake / f"system-{state}-kaylee-finance-ibkr.timer").unlink()
         self.assertEqual(self.calls("sudo"), [])
 
     def test_the_finance_commands_only_show_what_to_run(self):
@@ -938,7 +949,7 @@ class FinanceSetup(ScriptTest):
             self.run_script(wrong, works=False)
         self.assertEqual(self.calls("sudo"), [])
         # It only asks systemd; it changes nothing.
-        self.assertEqual({call.split()[1] for call in self.calls("systemctl")}, {"is-enabled"})
+        self.assertEqual({call.split()[1] for call in self.calls("systemctl")}, {"is-enabled", "is-active"})
 
 
 class Supervisor(unittest.TestCase):

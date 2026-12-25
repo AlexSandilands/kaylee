@@ -286,7 +286,8 @@ It asks before each step that needs root, shows the command, and runs it with su
    then it says what is missing, and the tools stay off.
 
 Then it shows how to start the backfill. Run it again at any time: it does what is missing, and asks nothing once all
-is done and a regular sync has worked. Until then it asks for the key and checks it again.
+is done and a regular sync has worked since the host last started, as systemd forgets earlier runs then. Until then it
+asks for the key and checks it again. The same goes for the IBKR token and its run.
 
 **A new key**, after rotating it in Redbark: run the command of step 3 again, write the new expiry into
 `finance.toml`, and check it with `kaylee finance check`.

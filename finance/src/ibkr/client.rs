@@ -130,7 +130,9 @@ impl Client {
         if let Some(days) = days {
             url.query_pairs_mut().append_pair("p", days);
         }
-        let mut response = match self.http.get(url).timeout(self.pace.timeout).send().await {
+        // To the last byte, so that no answer holds the run, and the lock, past its deadline.
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        let mut response = match self.http.get(url).timeout(self.pace.timeout.min(left)).send().await {
             Ok(response) => response,
             Err(error) => {
                 let code = if error.is_timeout() { "timeout" } else { "network" };
@@ -158,15 +160,13 @@ impl Client {
         read(body, &self.token)
     }
 
-    /// At least 10 s between requests.
+    /// At least 10 s between requests, and none once the deadline has passed.
     async fn keep_gap(&mut self) -> Result<()> {
-        if let Some(last) = self.last_sent {
-            let next = last + self.pace.second * 10;
-            if next > self.deadline {
-                return Err(Failure::new(Kind::Deadline, "deadline", "the run's time is up"));
-            }
-            sleep_until(next).await;
+        let next = self.last_sent.map_or_else(Instant::now, |last| last + self.pace.second * 10);
+        if next.max(Instant::now()) >= self.deadline {
+            return Err(Failure::new(Kind::Deadline, "deadline", "the run's time is up"));
         }
+        sleep_until(next).await;
         self.last_sent = Some(Instant::now());
         Ok(())
     }
