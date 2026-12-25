@@ -387,7 +387,7 @@ remove() {
             echo "stopped and disabled $unit"
         fi
     done
-    # Only if it was in use: a file that is not there would be an error in the command below.
+    # Only if it is in use, as most have no account at IBKR. Its token is named below in any case.
     if finance_has_ibkr || system_timer_is_in_use "$FINANCE_IBKR_TIMER"; then
         FINANCE_TIMERS+=("$FINANCE_IBKR_TIMER")
     fi

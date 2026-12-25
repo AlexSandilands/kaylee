@@ -117,6 +117,10 @@ impl Report {
             [day] => day,
             _ => return Err(Failure::setup("the Flex query is split by day. Set Breakout by Day to No")),
         };
+        // The next run starts from this day, so a wrong one would hide what is missing.
+        if !(from..=to).contains(&day) {
+            return Err(Failure::shape("the dates in IBKR's report do not fit together"));
+        }
         let holdings = positions.iter().map(|row| holding(row, &account)).collect::<Result<Vec<_>>>()?;
         once(holdings.iter().map(|holding| &holding.id), "a position")?;
 

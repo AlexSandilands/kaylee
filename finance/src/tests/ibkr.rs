@@ -382,6 +382,9 @@ async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved()
         (day(POSITIONS, TRADES, "<CashReportCurrency currency=\"BASE_SUMMARY\"/>", MOVEMENTS, VALUES), "by currency"),
         (day(POSITIONS, TRADES, CASH, "<CashTransaction levelOfDetail=\"SUMMARY\"/>", VALUES), "tick Detail"),
         ("<html>SECRET</html>".into(), "not a Flex report"),
+        (report().replace("reportDate=\"2026-12-18\"", "reportDate=\"2026-12-28\""), "do not fit together"),
+        (report().replace("fromDate=\"2025-12-19\"", "fromDate=\"2026-12-19\""), "do not fit together"),
+        (report().replace("2026-12-18", "2026-12-28"), "in the future"),
         ("SECRET,1,2".into(), "set the format to XML"),
     ];
     for (report, why) in refused {

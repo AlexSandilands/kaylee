@@ -53,11 +53,11 @@ impl FlexSync<'_> {
             newest.map_or(MOST_DAYS, |day| ((today - day).get_days() + OVERLAP_DAYS).clamp(OVERLAP_DAYS, MOST_DAYS))
         };
         let days = wanted(newest(self.conn, None)?);
-        let mut report = self.fetch(query, days).await?;
+        let mut report = self.fetch(query, days, today).await?;
         // The query may now cover another account: a new one, or one last read some time ago.
         let needed = wanted(newest(self.conn, Some(&report.account))?);
         if needed > days && covered(&report) < needed {
-            report = self.fetch(query, needed).await?;
+            report = self.fetch(query, needed, today).await?;
         }
         // Saving a report that starts after the last one ended would leave a gap that no later run looks for.
         // Days before the most that IBKR gives are lost either way. Then only a report much too short is refused, as
@@ -75,10 +75,14 @@ impl FlexSync<'_> {
         self.save(name, query, &report, counts)
     }
 
-    async fn fetch(&mut self, query: &str, days: i32) -> Result<Report> {
+    async fn fetch(&mut self, query: &str, days: i32, today: Date) -> Result<Report> {
         let key: Vec<u8> = self.conn.query_row("SELECT key FROM account_id_key", [], |row| row.get(0))?;
         let report = Report::read(&self.client.report(query, days).await?, &key)?;
         self.log.line(format!("ibkr: a report from {} to {}, of positions on {}", report.from, report.to, report.day));
+        // A day never ends in New York before it has begun in New Zealand, so a later one is wrong.
+        if report.to > today {
+            return Err(Failure::shape("IBKR's report ends in the future"));
+        }
         if too_short(&report, days) {
             self.log.line(format!(
                 "warning: asked IBKR for {days} days and got {}. Set the Flex query's period to Last 365 \

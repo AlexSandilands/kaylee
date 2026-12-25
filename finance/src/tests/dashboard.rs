@@ -330,6 +330,11 @@ async fn the_pages_match_their_snapshots() {
     assert_safe(&health);
     assert!(health.contains("There is no backup"));
     snapshot("health", &health);
+
+    // The account's whole value can be a day older than its holdings. Then it says so.
+    assert!(overview.contains("Holdings and cash</div>"));
+    world.conn.execute("DELETE FROM brokerage_values WHERE day = '2026-12-18'", []).unwrap();
+    assert!(pages::overview(&ctx).unwrap().contains("Holdings and cash, Thu 17 Dec</div>"));
 }
 
 /// Not a check: serves the made-up data on 127.0.0.1:8799 as if every request came from the owner through Tailscale,

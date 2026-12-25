@@ -324,6 +324,10 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
             out.push_str("<div class=\"tiles\">");
             if let Some(newest) = values.last() {
                 let currency = text(newest, "currency");
+                // Its own day, when that is not the day of the holdings.
+                let seen = newest["date"].as_str().filter(|seen| account["day"].as_str() != Some(*seen));
+                let seen =
+                    seen.and_then(html::parse_day).map_or(String::new(), |seen| format!(", {}", day(seen, today)));
                 let points: Vec<(i64, i64)> = values
                     .iter()
                     .filter(|point| point["currency"] == currency)
@@ -335,9 +339,10 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
                 let _ = write!(
                     out,
                     "<div class=\"tile\"><div class=\"label\">Whole account, in {}</div><div class=\"value\">{}</div>\
-                     <div class=\"sub\">Holdings and cash</div>{}</div>",
+                     <div class=\"sub\">Holdings and cash{}</div>{}</div>",
                     esc(&currency.to_uppercase()),
                     amount(money(newest, "value", currency).unwrap_or(0), currency),
+                    esc(&seen),
                     charts::sparkline(&points, DAYS - 1, currency, "Value"),
                 );
             }
