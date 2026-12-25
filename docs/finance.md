@@ -178,7 +178,7 @@ old. It is not for prices during the day.
 2. Its number is `query_id` in `finance.toml`.
 3. On the same page, under **Flex Web Service**, turn it on and make a token with the longest expiry it offers, a year
    at most. Leave the IP address empty. Its expiry is `token_expires_on`.
-4. Then `kaylee setup finance`, which shows how to install the token, runs the first read, and turns on the timer. A
+4. Then `kaylee setup finance`, which shows how to install the token, turns on the timer, and runs the first read. A
    query that lacks something is refused, in words that say what to change; `journalctl -u kaylee-finance-ibkr.service`
    has them.
 
@@ -279,8 +279,8 @@ It asks before each step that needs root, shows the command, and runs it with su
    `systemd-creds` encrypts it with the host's own key, and the TPM2 if there is one.
 4. Checks the key with one request (`kaylee-finance-sync@check.service`).
 5. Turns on the four timers.
-6. With an [IBKR account](#an-account-at-interactive-brokers) in `finance.toml`: shows how to install its token, reads
-   the account once, and turns on its timer. Without one it says nothing of it.
+6. With an [IBKR account](#an-account-at-interactive-brokers) in `finance.toml`: shows how to install its token, turns on
+   its timer, and reads the account once. Without one it says nothing of it.
 7. Turns on Kaylee's finance tools, once `[serve] owner_uid` in `finance.toml` is your user: starts the read service,
    and asks before adding `KAYLEE_FINANCE_SOCKET` to the MCP server's settings. Then `kaylee restart mcp`. Until
    then it says what is missing, and the tools stay off.

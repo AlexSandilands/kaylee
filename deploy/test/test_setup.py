@@ -68,8 +68,10 @@ case "$name $*" in
         printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=0\n' "$(date +%s)" >"$FAKE/show-kaylee-finance-sync@check.service" ;;
     "sudo /usr/bin/systemctl start kaylee-finance-ibkr.service")
         [[ ! -e $FAKE/ibkr-fails ]] || exit 1
+        # As systemd does: without a timer that is on, how the run ended is forgotten at once.
+        [[ -e $FAKE/system-active-kaylee-finance-ibkr.timer ]] || exit 0
         printf 'Result=success\nExecMainStartTimestamp=@%s\nExecMainExitTimestamp=@%s\nExecMainStatus=%s\n' \
-            "$(date +%s)" "$(date +%s)" "$(cat "$FAKE/ibkr-code" 2>/dev/null || echo 0)" \
+            "$(cat "$FAKE/ibkr-started" 2>/dev/null || date +%s)" "$(date +%s)" "$(cat "$FAKE/ibkr-code" 2>/dev/null || echo 0)" \
             >"$FAKE/show-kaylee-finance-ibkr.service" ;;
     "sudo /usr/bin/systemctl enable --now "*)
         for unit in "${@:4}"; do touch "$FAKE/system-enabled-$unit" "$FAKE/system-active-$unit"; done ;;
@@ -806,22 +808,28 @@ class FinanceSetup(ScriptTest):
         self.assertNotIn("ibkr", " ".join(self.calls("sudo")))
         self.with_ibkr()
         os.utime(self.etc / "finance.toml", (time.time() - 3600,) * 2)
-        # A run that fails leaves its timer off, and the rest as it was.
+        # A run that fails is said. The timer is on by then, as systemd would forget the run without it.
         self.set("ibkr-fails", "")
-        output = self.run_script("setup finance", ["y", "y"])
+        output = self.run_script("setup finance", ["y"] * 3)
         self.assertIn(command, output)
         self.assertIn("journalctl -u kaylee-finance-ibkr.service", output)
         self.assertIn("The IBKR account is not read yet", output)
-        self.assertIn(start, self.calls("sudo"))
-        self.assertNotIn(enable, self.calls("sudo"))
+        self.assertEqual(self.calls("sudo")[-2:], [enable, start])
         (self.fake / "ibkr-fails").unlink()
         # A run that found another sync at work read nothing, though systemd calls it a success.
         self.set("ibkr-code", "75")
-        self.assertIn("nothing was read", self.run_script("setup finance", ["y", "y"]))
-        self.assertNotIn(enable, self.calls("sudo"))
+        self.assertIn("Nothing was read with these settings", self.run_script("setup finance", ["y", "y"]))
         (self.fake / "ibkr-code").unlink()
+        # `systemctl start` waits for a run that is going already. If that began before the settings changed, it read
+        # the earlier ones.
+        self.set("ibkr-started", str(int(time.time()) - 7200))
+        self.assertIn("Nothing was read with these settings", self.run_script("setup finance", ["y", "y"]))
+        (self.fake / "ibkr-started").unlink()
+        # All in one go, as the first time.
+        for name in ("system-enabled", "system-active"):
+            (self.fake / f"{name}-kaylee-finance-ibkr.timer").unlink()
+        (self.fake / "show-kaylee-finance-ibkr.service").unlink()
         self.assertIn("ok     the IBKR account was read", self.run_script("setup finance", ["y"] * 3))
-        self.assertIn(enable, self.calls("sudo"))
         # Again: nothing to ask, and how a new token goes in.
         self.forget_calls()
         output = self.run_script("setup finance")

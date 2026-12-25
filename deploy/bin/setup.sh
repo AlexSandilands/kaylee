@@ -502,39 +502,49 @@ enable_finance_timers() {
         /usr/bin/systemctl enable --now "${missing[@]}"
 }
 
-# Only for an account with source = "ibkr" in the settings. Its first run is the check: it says what to change in the
-# token or in the Flex query, and otherwise the account is read.
-setup_ibkr() {
+# Whether the last run read the IBKR account, with the settings as they are now. systemd counts 75 as a success too:
+# another sync was running, so that run read nothing. And a run reads the settings as it starts, so one that started
+# before they last changed says nothing of the query they name now.
+ibkr_was_read() {
     local at result code
-    finance_has_ibkr || return 0
-    # systemd counts 75 as a success too: another sync was running, so that run read nothing. And a run reads
-    # the settings as it starts, so one that started before they last changed says nothing of the query they name now.
     read -r at result code <<<"$(last_run kaylee-finance-ibkr.service)"
-    if [[ -n "$at" && "$result" == success && "$code" == 0 ]] &&
-        (($(stat -Lc %Y "$FINANCE_SETTINGS") < $(last_start kaylee-finance-ibkr.service))); then
+    [[ -n "$at" && "$result" == success && "$code" == 0 ]] &&
+        (($(stat -Lc %Y "$FINANCE_SETTINGS") < $(last_start kaylee-finance-ibkr.service)))
+}
+
+# Only for an account with source = "ibkr" in the settings. Its first run is the check: it says what to change in the
+# token or in the Flex query, and otherwise the account is read. The timer goes on before it, as systemd forgets how a
+# run ended at once when no timer that is on belongs to it. If the run fails, `kaylee status` then shows that too.
+setup_ibkr() {
+    local read=false
+    finance_has_ibkr || return 0
+    if ibkr_was_read; then
+        read=true
         echo "ok     the IBKR account was read. A new token goes in with this; then: kaylee finance ibkr"
         token_command
     else
         show_token_command
         confirm "Is the token installed?" || return 1
-        as_root "One run reads the account from Interactive Brokers, and shows whether the token and the Flex query work. It can take some minutes." \
-            /usr/bin/systemctl start kaylee-finance-ibkr.service || {
-            echo "It failed, or did not run. To see what to change:"
-            echo "    journalctl -u kaylee-finance-ibkr.service -n 20"
-            return 1
-        }
-        read -r at result code <<<"$(last_run kaylee-finance-ibkr.service)"
-        if [[ "$code" == 75 ]]; then
-            echo "Another sync was running, so nothing was read. Wait some minutes."
-            return 1
-        fi
-        echo "ok     the IBKR account was read"
     fi
-    if system_is_enabled "$FINANCE_IBKR_TIMER"; then
+    if system_is_enabled "$FINANCE_IBKR_TIMER" && system_is_active "$FINANCE_IBKR_TIMER"; then
         echo "ok     the timer for the IBKR account, at 21:20"
     else
-        as_root "The timer reads the IBKR account every day at 21:20." /usr/bin/systemctl enable --now "$FINANCE_IBKR_TIMER"
+        as_root "The timer reads the IBKR account every day at 21:20." \
+            /usr/bin/systemctl enable --now "$FINANCE_IBKR_TIMER" || return 1
     fi
+    if $read; then return 0; fi
+    as_root "One run reads the account from Interactive Brokers, and shows whether the token and the Flex query work. It can take some minutes." \
+        /usr/bin/systemctl start kaylee-finance-ibkr.service || {
+        echo "It failed, or did not run. To see what to change:"
+        echo "    journalctl -u kaylee-finance-ibkr.service -n 20"
+        return 1
+    }
+    if ! ibkr_was_read; then
+        echo "Nothing was read with these settings: another sync was running, or this one had started before they"
+        echo "changed. Wait some minutes."
+        return 1
+    fi
+    echo "ok     the IBKR account was read"
 }
 
 # As with the Redbark key, this script never sees the token.
