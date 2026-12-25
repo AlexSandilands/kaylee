@@ -12,7 +12,7 @@ use super::{
     client::{Client, MOST_DAYS},
 };
 use crate::{
-    error::{Failure, Result},
+    error::{Failure, Kind, Result},
     log::Log,
     query,
     settings::Settings,
@@ -63,7 +63,16 @@ impl FlexSync<'_> {
         // Days before the most that IBKR gives are lost either way. Then only a report much too short is refused, as
         // weekends and holidays can take some days off its start for good.
         let earliest = report.to.checked_sub((MOST_DAYS - 1).days()).unwrap_or(report.to);
-        let leaves_gap = newest(self.conn, Some(&report.account))?.is_some_and(|last| {
+        let last = newest(self.conn, Some(&report.account))?;
+        // An older one would put back what IBKR has corrected since.
+        if last.is_some_and(|last| report.to < last) {
+            return Err(Failure::new(
+                Kind::Ibkr,
+                "older_report",
+                "IBKR gave a report older than the last one saved, so it was not saved. The next run tries again",
+            ));
+        }
+        let leaves_gap = last.is_some_and(|last| {
             (report.from - last).get_days() > 1 && ((earliest - last).get_days() <= 1 || too_short(&report, needed))
         });
         if leaves_gap {

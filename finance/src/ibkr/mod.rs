@@ -313,14 +313,15 @@ fn trade(row: &Row, account: &str) -> Result<Trade> {
 
 /// The money a trade moved. A currency conversion can have it in `proceeds` alone, with `netCash` empty or 0.
 fn total(row: &Row, currency: &str) -> Result<i64> {
-    let net = row.amount_if_known("netCash", currency)?;
     let converts = row.ticked("assetCategory")? == Some("CASH");
-    match net {
-        Some(net) if net != 0 => Ok(net),
-        // For any other trade the proceeds are before fees, so they are not what it moved.
-        _ if converts => Ok(row.amount("proceeds", currency)?.amount),
-        net => net.ok_or_else(|| row.wrong("netCash")),
-    }
+    // As IBKR wrote it: a very small amount is 0 only once it is rounded.
+    let empty = match row.ticked("netCash")? {
+        Some(net) => exact(net).is_some_and(|net| !net.bytes().any(|byte| (b'1'..=b'9').contains(&byte))),
+        None => true,
+    };
+    // For any other trade the proceeds are before fees, so they are not what it moved.
+    let field = if converts && empty { "proceeds" } else { "netCash" };
+    Ok(row.amount(field, currency)?.amount)
 }
 
 fn cash_held(row: &Row) -> Result<Cash> {

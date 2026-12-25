@@ -611,7 +611,7 @@ async fn a_currency_conversion_has_its_amount_and_may_have_no_commission() {
         let said = flex.sync(&world, NOW).await.unwrap_err().to_string();
         assert!(said.contains(why), "{said}");
     }
-    let trades = format!("{}{}{}", conversion("1", "0"), conversion("2", ""), conversion("3", "579"));
+    let trades = [("1", "0E-5"), ("2", ""), ("3", "579"), ("4", "0.004")].map(|(id, net)| conversion(id, net)).concat();
     flex.gives(wrap(&statement("2025-12-19", &sections(POSITIONS, &trades, CASH, MOVEMENTS, VALUES))));
     flex.sync(&world, NOW).await.unwrap();
     let answer = ask(&world, json!({ "query": "holdings" }), NOW);
@@ -621,7 +621,28 @@ async fn a_currency_conversion_has_its_amount_and_may_have_no_commission() {
         .iter()
         .map(|trade| (trade["total_amount"].as_str().unwrap(), trade["fees"].as_str().unwrap()))
         .collect();
-    assert_eq!(shown, [("579.00", "0.00"), ("580.00", "0.00"), ("580.00", "0.00")]);
+    assert_eq!(shown, [("0.00", "0.00"), ("579.00", "0.00"), ("580.00", "0.00"), ("580.00", "0.00")]);
+}
+
+#[tokio::test]
+async fn an_older_report_does_not_undo_a_newer_one() {
+    let (world, flex) = world().await;
+    let corrected =
+        report().replace("amount=\"9.87\" transactionID=\"8001\"", "amount=\"9.99\" transactionID=\"8001\"");
+    flex.gives(corrected.clone());
+    flex.sync(&world, NOW).await.unwrap();
+    flex.gives(report().replace("2026-12-18", "2026-12-17").replacen(
+        "reportDate=\"2026-12-17\" total=\"8618.875\"",
+        "reportDate=\"2026-12-16\" total=\"8618.875\"",
+        1,
+    ));
+    assert_eq!(flex.sync(&world, NOW).await.unwrap_err().code, "older_report");
+    let amount = "SELECT count(*) FROM cash_movements WHERE id = 'ibkr_8001' AND amount = 999";
+    assert_eq!(world.count(amount), 1);
+    // One of the same day can correct it.
+    flex.gives(report());
+    flex.sync(&world, NOW).await.unwrap();
+    assert_eq!(world.count(amount), 0);
 }
 
 #[tokio::test]
