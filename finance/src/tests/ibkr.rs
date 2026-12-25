@@ -688,6 +688,54 @@ async fn cash_and_the_age_of_a_report_go_by_the_day_it_ends_not_by_its_positions
 }
 
 #[tokio::test]
+async fn a_brokerage_moved_from_redbark_to_ibkr_is_shown_once_before_redbark_is_read_again() {
+    let (mut world, flex) = world().await;
+    let shown = |world: &World| -> Vec<String> {
+        let answer = ask(world, json!({ "query": "holdings" }), NOW);
+        let accounts = answer["accounts"].as_array().unwrap();
+        accounts.iter().map(|account| account["name"].as_str().unwrap().to_owned()).collect()
+    };
+    let with = std::mem::replace(
+        &mut world.settings,
+        Settings::parse(&format!("{}{}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING)).unwrap(),
+    );
+    world.sync(RunKind::Holdings).await.unwrap();
+    assert_eq!(shown(&world).len(), 1);
+    let redbark = shown(&world);
+
+    world.settings = with;
+    flex.sync(&world, NOW).await.unwrap();
+    assert_eq!(shown(&world), ["Interactive Brokers"]);
+    // Both, when the settings have both.
+    world.settings =
+        Settings::parse(&format!("{}{}{SETTING}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING)).unwrap();
+    assert_eq!(shown(&world).len(), 2);
+    assert!(shown(&world).contains(&redbark[0]));
+}
+
+#[tokio::test]
+async fn health_dates_and_ages_the_holdings_by_the_same_snapshot() {
+    let (world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    // Three days later, positions of a day before those saved. Answers still show the newer ones.
+    let older = POSITIONS.replace("2026-12-18", "2026-12-17");
+    let report = wrap(&statement("2025-12-19", &sections(&older, TRADES, CASH, MOVEMENTS, VALUES)));
+    flex.gives(report.replace("toDate=\"2026-12-18\"", "toDate=\"2026-12-21\""));
+    let later = "2026-12-21T22:00:00Z";
+    flex.sync(&world, later).await.unwrap();
+    let health = ask(&world, json!({ "query": "health" }), later);
+    let accounts = health["accounts"].as_array().unwrap();
+    let account = accounts.iter().find(|account| account["name"] == "Interactive Brokers").unwrap();
+    let holdings = ask(&world, json!({ "query": "holdings" }), later)["accounts"][0].clone();
+    assert_eq!(account["holdings_day"], "2026-12-18");
+    assert_eq!(
+        (&account["holdings_day"], &account["holdings_fetched_at"]),
+        (&holdings["day"], &holdings["fetched_at"])
+    );
+    assert_eq!(account["stale"], true);
+}
+
+#[tokio::test]
 async fn an_old_report_or_none_at_all_is_never_called_fresh() {
     let (mut world, flex) = world().await;
     // A brokerage at Redbark that is fresh does not hide that the one at IBKR was never read.

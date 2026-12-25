@@ -82,20 +82,20 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
     let mut accounts = Vec::new();
     for account in included {
         if account.role == "brokerage" {
-            let fetched: Option<String> = ctx.conn.query_row(
-                "SELECT max(fetched_at) FROM holdings_reads WHERE account_id = ?1",
-                [&account.id],
-                |row| row.get(0),
-            )?;
+            // Both of the newest snapshot, which is the one that answers show.
+            let read: Option<(String, String)> = ctx
+                .conn
+                .query_row(
+                    "SELECT day, fetched_at FROM holdings_reads WHERE account_id = ?1 ORDER BY day DESC LIMIT 1",
+                    [&account.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let (day, fetched) = read.unzip();
             let stale = fetched.as_deref().and_then(hours_since).is_none_or(|hours| hours >= HOLDINGS_HOURS);
             if stale {
                 problems.push(format!("the holdings of {} are more than {HOLDINGS_HOURS} hours old", account.name));
             }
-            let day: Option<String> = ctx.conn.query_row(
-                "SELECT max(day) FROM holdings_reads WHERE account_id = ?1",
-                [&account.id],
-                |row| row.get(0),
-            )?;
             let old = old_report(ctx, &account)?;
             if let Some(day) = old.filter(|_| !stale) {
                 problems.push(format!("the newest report of {} is from {day}", account.name));

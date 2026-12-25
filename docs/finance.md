@@ -190,9 +190,10 @@ saved by IBKR's id or by day, so none is counted twice. Prices and quantities ar
 to whole minor units. Nothing is converted here: only the account's value is in its base currency, as IBKR converted it.
 Nothing keeps IBKR's account number: the account gets an id made from it and a random key that stays in the database. A
 number that IBKR writes inside a description stays there. With another `query_id` in the settings, the account counts as
-not read, and no answer shows it, until a run has worked with it. A query moved to another account reads what that one
-lacks, up to a year. A report that starts after the last one ended is refused, as it would leave a gap: the query's
-period is then too short. One that ends before the last one saved is refused too, as it would undo IBKR's corrections.
+not read, and no answer shows it, until a run has worked with it. A brokerage account moved here from Redbark is no
+longer shown as Redbark's as soon as the settings say so. A query moved to another account reads what that one lacks, up
+to a year. A report that starts after the last one ended is refused, as it would leave a gap: the query's period is then
+too short. One that ends before the last one saved is refused too, as it would undo IBKR's corrections.
 
 **The token** is treated as [the key](#the-key) is: encrypted by `systemd-creds`, for `kaylee-finance-ibkr.service`
 alone, never in a file, a prompt or the log. It can only fetch Flex reports, but those show the whole account. IBKR

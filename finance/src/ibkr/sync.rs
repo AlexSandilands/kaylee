@@ -1,6 +1,6 @@
-//! The daily run that reads the Interactive Brokers account from IBKR: a snapshot of the positions
-//! and one of the cash, each for its own day, and trades, cash movements and daily values, each saved once. The whole
-//! report is read and checked first and then written in one database transaction, so a run saves all of it or nothing.
+//! The daily run that reads the Interactive Brokers account from IBKR: a snapshot of the positions and one of the cash,
+//! each for its own day, and trades, cash movements and daily values, each saved once. The whole report is read and
+//! checked first and then written in one database transaction, so a run saves all of it or nothing.
 //!
 //! Like the Redbark runs, it is a row in `sync_runs`, and never logs an amount, a symbol or an account.
 

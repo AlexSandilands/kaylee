@@ -290,6 +290,16 @@ impl Settings {
         account.map(|account| account.name.as_str())
     }
 
+    /// Whether a brokerage account of Redbark's, with this id and any of these names, is still one to read there.
+    pub fn has_redbark_brokerage(&self, id: &str, names: &[Option<&str>]) -> bool {
+        self.accounts.iter().any(|account| {
+            account.role == Role::Brokerage
+                && account.source == Source::Redbark
+                && account.id.as_deref().is_none_or(|wanted| wanted == id)
+                && names.contains(&Some(account.name.as_str()))
+        })
+    }
+
     /// The number of the Flex query that account is read with.
     pub fn flex_query(&self) -> Option<&str> {
         self.ibkr_account().and(self.ibkr.query_id.as_deref())

@@ -178,8 +178,8 @@ fn ibkr_unread(ctx: &Ctx) -> Answer<bool> {
     Ok(!ctx.conn.query_row(read, [query], |row| row.get::<_, bool>(0))?)
 }
 
-/// The last day of an IBKR account's newest report, if that is too long ago. IBKR can go on giving an old report, which was
-/// then fetched just now.
+/// The last day of an IBKR account's newest report, if that is too long ago. IBKR can go on giving an old report, which
+/// was then fetched just now.
 fn old_report(ctx: &Ctx, account: &Account) -> Answer<Option<Date>> {
     if account.source != "ibkr" {
         return Ok(None);
@@ -228,7 +228,8 @@ impl Account {
 }
 
 /// The included accounts: everyday first, then savings, cards and brokerage. One at IBKR only if it was read with the
-/// query that the settings name now, as another one can be of another account.
+/// query that the settings name now, as another one can be of another account. A brokerage at Redbark only while the
+/// settings have it: one now read from IBKR would else show twice until the next sync with Redbark works.
 pub fn included(ctx: &Ctx) -> Answer<Vec<Account>> {
     let mut query = ctx.conn.prepare(
         "SELECT id, name, nickname, role, type, currency, source FROM accounts
@@ -236,17 +237,23 @@ pub fn included(ctx: &Ctx) -> Answer<Vec<Account>> {
          ORDER BY CASE role WHEN 'everyday' THEN 0 WHEN 'savings' THEN 1 WHEN 'card' THEN 2 ELSE 3 END, name, id",
     )?;
     let rows = query.query_map([ctx.settings.flex_query()], |row| {
-        Ok(Account {
+        // The settings have the names as Redbark gives them.
+        let (name, nickname): (String, Option<String>) = (row.get(1)?, row.get(2)?);
+        let account = Account {
             id: row.get(0)?,
-            name: text::clean(&row.get::<_, String>(1)?),
-            nickname: text::clean_opt(row.get::<_, Option<String>>(2)?.as_deref()),
+            name: text::clean(&name),
+            nickname: text::clean_opt(nickname.as_deref()),
             role: row.get(3)?,
             kind: text::clean_opt(row.get::<_, Option<String>>(4)?.as_deref()),
             currency: row.get(5)?,
             source: row.get(6)?,
-        })
+        };
+        let shown = account.role != "brokerage"
+            || account.source != "redbark"
+            || ctx.settings.has_redbark_brokerage(&account.id, &[Some(&name), nickname.as_deref()]);
+        Ok(shown.then_some(account))
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    Ok(rows.collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
 }
 
 /// The accounts a question names, or all included ones if it names none. An id that is not one of them is refused.
