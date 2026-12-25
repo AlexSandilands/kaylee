@@ -87,6 +87,8 @@ is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 # The same for system units, which belong to root: Kaylee Finance's. Reading their state needs no root.
 system_is_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 system_is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+# Whether a timer runs its unit: on after the next start of the host, and now.
+system_timer_is_on() { system_is_enabled "$1" && system_is_active "$1"; }
 # Whether the settings have an account that is read straight from Interactive Brokers.
 finance_has_ibkr() { (($(finance_count source ibkr) > 0)); }
 # finance_count <setting> <value>: how often finance.toml has that line. TOML takes either kind of quote, and
@@ -97,17 +99,20 @@ finance_count() {
 }
 finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }
 
-# last_run <unit>: "<unix time> <result> <exit status>" of its last run, or nothing if it has not run.
+# last_run <unit>: "<unix time> <result> <exit status> <unix time it started>" of its last run, or nothing if it has
+# not run, or is running. All from one answer of systemd, so that they are of the same run. systemd forgets a run that
+# worked at once, unless a timer that is on belongs to the unit.
 last_run() {
-    local key value at="" result="" code=""
+    local key value at="" result="" code="" started=""
     while IFS='=' read -r key value; do
         case "$key" in
             ExecMainExitTimestamp) at="${value#@}" ;;
             Result) result="$value" ;;
             ExecMainStatus) code="$value" ;;
+            ExecMainStartTimestamp) started="${value#@}" ;;
         esac
-    done < <(systemctl show --timestamp=unix -p ExecMainExitTimestamp -p Result -p ExecMainStatus "$1" 2>/dev/null)
-    if [[ "$at" =~ ^[0-9]+$ ]]; then echo "$at $result $code"; fi
+    done < <(systemctl show --timestamp=unix -p ExecMainStartTimestamp -p ExecMainExitTimestamp -p Result -p ExecMainStatus "$1" 2>/dev/null)
+    if [[ "$at" =~ ^[0-9]+$ ]]; then echo "$at $result $code ${started:-0}"; fi
 }
 
 # last_start <unit>: the unix time a system unit last started, or 0.

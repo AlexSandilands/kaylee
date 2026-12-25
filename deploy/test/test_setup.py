@@ -64,8 +64,8 @@ case "$name $*" in
         echo "5 accounts to sync (1 card, 1 everyday, 3 savings)."
         [[ -e $FAKE/no-owner-uid ]] || echo "The read service answers user $(id -u)." ;;
     "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service")
-        [[ ! -e $FAKE/check-fails ]] || exit 1
-        printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=0\n' "$(date +%s)" >"$FAKE/show-kaylee-finance-sync@check.service" ;;
+        # It has no timer, so systemd forgets a check that passed at once.
+        [[ ! -e $FAKE/check-fails ]] ;;
     "sudo /usr/bin/systemctl start kaylee-finance-ibkr.service")
         [[ ! -e $FAKE/ibkr-fails ]] || exit 1
         # As systemd does: without a timer that is on, how the run ended is forgotten at once.
@@ -651,7 +651,12 @@ class FinanceSetup(ScriptTest):
         self.assertIn("5 accounts to sync", output)
         self.assertIn("kaylee-finance-sync@backfill.service", output)
         self.assertEqual((self.etc / "finance.toml").read_text(), (REPO / "finance/example.toml").read_text())
-        # Again: nothing left to ask, and nothing runs as root.
+        # Again, before any sync: only the key is asked for and checked once more.
+        self.forget_calls()
+        self.run_script("setup finance", ["y"] * 2)
+        self.assertEqual(self.calls("sudo"), ["sudo /usr/bin/systemctl start kaylee-finance-sync@check.service"])
+        # Once one has worked: nothing left to ask, and nothing runs as root.
+        self.ran("kaylee-finance-sync@regular.service", 1)
         self.forget_calls()
         output = self.run_script("setup finance", ["y"] * 6)
         self.assertNotIn("[y/N] ", output)
@@ -698,6 +703,7 @@ class FinanceSetup(ScriptTest):
         self.assertIn(f"owner_uid = {os.getuid()}", output)
         self.assertIn("finance tools stay off", output)
         self.assertNotIn("kaylee-finance-serve", " ".join(self.calls("sudo")))
+        self.ran("kaylee-finance-sync@regular.service", 1)
 
         (self.fake / "no-owner-uid").unlink()
         env = self.home / ".config/kaylee/kaylee.env"
@@ -806,6 +812,7 @@ class FinanceSetup(ScriptTest):
         # Nothing about it without such an account.
         self.assertNotIn("IBKR token", self.run_script("setup finance", FINANCE_ALL))
         self.assertNotIn("ibkr", " ".join(self.calls("sudo")))
+        self.ran("kaylee-finance-sync@regular.service", 1)
         self.with_ibkr()
         os.utime(self.etc / "finance.toml", (time.time() - 3600,) * 2)
         # A run that fails is said. The timer is on by then, as systemd would forget the run without it.
@@ -856,7 +863,10 @@ class FinanceSetup(ScriptTest):
         self.with_ibkr()
         output = self.run_script("status finance", works=False)
         self.assertIn("kaylee-finance-ibkr.timer is off", output)
+        # On from the next start of the host, but stopped now, it reads nothing either.
         self.set("system-enabled-kaylee-finance-ibkr.timer", "")
+        self.assertIn("kaylee-finance-ibkr.timer is off", self.run_script("status finance", works=False))
+        self.set("system-active-kaylee-finance-ibkr.timer", "")
         output = self.run_script("status finance")
         self.assertIn("ibkr:     60 minutes ago, ok", output)
         self.assertIn("token:    expires 2099-01-01", output)

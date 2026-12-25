@@ -186,7 +186,7 @@ why_exit() {
 # older than <hours>, as the timer should have run it by then.
 run_status() {
     local unit="$1" label="$2" hours="$3" at result code
-    read -r at result code <<<"$(last_run "$unit")"
+    read -r at result code _ <<<"$(last_run "$unit")"
     if [[ -z "$at" ]]; then
         printf '   %-9s has not run yet\n' "$label:"
         return
@@ -272,7 +272,7 @@ finance_status() {
         return
     fi
     for timer in "${FINANCE_TIMERS[@]}"; do
-        system_is_enabled "$timer" || problems+=("$timer is off, so that part does not run. To turn it on: kaylee setup finance")
+        system_timer_is_on "$timer" || problems+=("$timer is off, so that part does not run. To turn it on: kaylee setup finance")
     done
     # The regular sync runs every 2 hours by day, so 12 hours means several were missed. The others are nightly.
     run_status kaylee-finance-sync@regular.service sync 12
@@ -282,7 +282,7 @@ finance_status() {
     brokerages="$(finance_count role brokerage)"
     if finance_has_ibkr; then
         brokerages=$((brokerages - 1))
-        system_is_enabled "$FINANCE_IBKR_TIMER" || problems+=("$FINANCE_IBKR_TIMER is off, so the IBKR account is not read. To turn it on: kaylee setup finance")
+        system_timer_is_on "$FINANCE_IBKR_TIMER" || problems+=("$FINANCE_IBKR_TIMER is off, so the IBKR account is not read. To turn it on: kaylee setup finance")
         run_status kaylee-finance-ibkr.service ibkr 36
     fi
     if ((brokerages > 0)); then run_status kaylee-finance-sync@holdings.service holdings 36; fi

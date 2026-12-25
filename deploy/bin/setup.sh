@@ -473,11 +473,13 @@ EOF
     confirm "Is the key installed?" || fail "install the key, then run this again"
 }
 
+# Every sync checks the key as the check does. So the last regular one says whether it works: systemd forgets the check
+# itself, which has no timer, as soon as it has passed.
 check_finance_key() {
-    local at result
-    read -r at result _ <<<"$(last_run kaylee-finance-sync@check.service)"
-    if [[ -n "$at" && "$result" == success ]]; then
-        echo "ok     the Redbark key passed its check. A new key goes in with this; then: kaylee finance check"
+    local result code
+    read -r _ result code _ <<<"$(last_run kaylee-finance-sync@regular.service)"
+    if [[ "$result" == success && "$code" == 0 ]]; then
+        echo "ok     the Redbark key worked in the last sync. A new key goes in with this; then: kaylee finance check"
         key_command
         return
     fi
@@ -492,7 +494,7 @@ check_finance_key() {
 enable_finance_timers() {
     local timer missing=()
     for timer in "${FINANCE_TIMERS[@]}"; do
-        system_is_enabled "$timer" || missing+=("$timer")
+        system_timer_is_on "$timer" || missing+=("$timer")
     done
     if ((${#missing[@]} == 0)); then
         echo "ok     the timers: a sync every 2 hours from 06:00, the reread at 03:00, the backup at 03:30, holdings at 10:30"
@@ -506,10 +508,9 @@ enable_finance_timers() {
 # another sync was running, so that run read nothing. And a run reads the settings as it starts, so one that started
 # before they last changed says nothing of the query they name now.
 ibkr_was_read() {
-    local at result code
-    read -r at result code <<<"$(last_run kaylee-finance-ibkr.service)"
-    [[ -n "$at" && "$result" == success && "$code" == 0 ]] &&
-        (($(stat -Lc %Y "$FINANCE_SETTINGS") < $(last_start kaylee-finance-ibkr.service)))
+    local result code started
+    read -r _ result code started <<<"$(last_run kaylee-finance-ibkr.service)"
+    [[ "$result" == success && "$code" == 0 ]] && (($(stat -Lc %Y "$FINANCE_SETTINGS") < started))
 }
 
 # Only for an account with source = "ibkr" in the settings. Its first run is the check: it says what to change in the
@@ -526,7 +527,7 @@ setup_ibkr() {
         show_token_command
         confirm "Is the token installed?" || return 1
     fi
-    if system_is_enabled "$FINANCE_IBKR_TIMER" && system_is_active "$FINANCE_IBKR_TIMER"; then
+    if system_timer_is_on "$FINANCE_IBKR_TIMER"; then
         echo "ok     the timer for the IBKR account, at 21:20"
     else
         as_root "The timer reads the IBKR account every day at 21:20." \
