@@ -295,8 +295,11 @@ impl Settings {
         self.accounts.iter().any(|account| {
             account.role == Role::Brokerage
                 && account.source == Source::Redbark
-                && account.id.as_deref().is_none_or(|wanted| wanted == id)
-                && names.contains(&Some(account.name.as_str()))
+                && match &account.id {
+                    // Its name may have changed since the last sync.
+                    Some(wanted) => wanted == id,
+                    None => names.contains(&Some(account.name.as_str())),
+                }
         })
     }
 

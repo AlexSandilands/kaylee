@@ -400,8 +400,9 @@ change anything at a bank, and all are marked read only.
 | `kaylee_finance_holdings` | Each brokerage account's holdings as of its newest daily snapshot, totals per currency, its value each day, and its trades over a range (90 days if none is given). For an IBKR account also its cash, its whole value each day (`account_value`), and its dividends, tax, fees and deposits (`cash_movements`) |
 | `kaylee_finance_health` | The last good syncs, recent runs, stale accounts, when the key and IBKR's token expire, and the newest backup |
 
-- **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
-  An amount filter is read in each transaction's own currency, to its decimals: 500 is 500 yen or 500 dollars.
+- **Amounts** are exact decimal strings in their own currency, negative for money out, never converted. IBKR's are
+  rounded to whole minor units, but its prices and quantities have every digit. An amount filter is read in each
+  transaction's own currency, to its decimals: 500 is 500 yen or 500 dollars.
 - **Every answer has `as_of`**, when the newest regular or reread sync that worked ended, and `stale`, true after 12
   hours without one. For holdings both come from the holdings run or the IBKR run instead, the older of the two if there
   are both, stale after 48 hours. Each account's `day` is the day its holdings are of, and `cash_day` the day of its

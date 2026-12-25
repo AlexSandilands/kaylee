@@ -79,6 +79,9 @@ pub const KINDS: &[&str] =
 
 /// Opens the database read only, with `query_only` too. SQLite still needs to make its shared-memory file beside a
 /// database in WAL mode, which is why the folder stays writable for the service.
+///
+/// All that is read through it is of one moment: a sync that ends halfway through an answer or a page would else mix the
+/// holdings from before a sale with the cash from after it. So open one for each, and never keep it.
 pub fn open_read_only(path: &Path) -> Answer<Connection> {
     if !path.exists() {
         return refuse("there is no data yet: the first sync has not run");
@@ -86,6 +89,8 @@ pub fn open_read_only(path: &Path) -> Answer<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.pragma_update(None, "query_only", "ON")?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    // Closing the connection ends it.
+    conn.execute_batch("BEGIN")?;
     let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != db::latest() {
         return refuse(format!(

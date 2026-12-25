@@ -714,6 +714,24 @@ async fn a_brokerage_moved_from_redbark_to_ibkr_is_shown_once_before_redbark_is_
 }
 
 #[tokio::test]
+async fn an_answer_never_mixes_two_reports() {
+    let (world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    let backups = world.folder.path().join("backups");
+    let open = || query::open_read_only(&world.folder.path().join("finance.db")).unwrap();
+    let cash = |conn: &Connection| {
+        let ctx = Ctx { conn, settings: &world.settings, now: NOW.parse().unwrap(), backups: &backups };
+        let answer = query::answer(&ctx, &json!({ "query": "holdings" })).unwrap();
+        answer["accounts"][0]["cash"][1]["amount"].clone()
+    };
+    // A run that ends after an answer was begun does not change what the rest of it reads.
+    let begun = open();
+    flex.gives(report().replace("250.004", "900"));
+    flex.sync(&world, NOW).await.unwrap();
+    assert_eq!((cash(&begun), cash(&open())), (json!("250.00"), json!("900.00")));
+}
+
+#[tokio::test]
 async fn health_dates_and_ages_the_holdings_by_the_same_snapshot() {
     let (world, flex) = world().await;
     flex.sync(&world, NOW).await.unwrap();

@@ -334,13 +334,17 @@ async fn the_pages_match_their_snapshots() {
     // The account's whole value can be a day older than its holdings. Then it says so.
     assert!(overview.contains("Holdings and cash</div>"));
     world.conn.execute("DELETE FROM brokerage_values WHERE day = '2026-12-18'", []).unwrap();
-    assert!(pages::overview(&ctx).unwrap().contains("Holdings and cash, Thu 17 Dec</div>"));
+    let overview_now = || {
+        let conn = query::open_read_only(&world.folder.path().join("finance.db")).unwrap();
+        pages::overview(&Ctx { conn: &conn, ..ctx }).unwrap()
+    };
+    assert!(overview_now().contains("Holdings and cash, Thu 17 Dec</div>"));
     // Its cash can be a day newer.
     assert!(overview.contains(">Cash</th>"));
     for table in ["brokerage_reports", "brokerage_cash"] {
         world.conn.execute(&format!("UPDATE {table} SET day = '2026-12-19'"), []).unwrap();
     }
-    assert!(pages::overview(&ctx).unwrap().contains(">Cash, "));
+    assert!(overview_now().contains(">Cash, "));
 }
 
 /// Not a check: serves the made-up data on 127.0.0.1:8799 as if every request came from the owner through Tailscale,
