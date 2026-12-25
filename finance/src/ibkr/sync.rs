@@ -1,0 +1,181 @@
+//! The daily run that reads the Interactive Brokers account from IBKR: positions and cash as one snapshot for the
+//! report's day, and trades, cash movements and daily values, each saved once. The whole report is read and checked
+//! first and then written in one database transaction, so a run saves all of it or nothing.
+//!
+//! Like the Redbark runs, it is a row in `sync_runs`, and never logs an amount, a symbol or an account.
+
+use jiff::{Timestamp, civil::Date};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{
+    Movement, Report,
+    client::{Client, MOST_DAYS},
+};
+use crate::{
+    error::{Failure, Result},
+    log::Log,
+    query,
+    settings::Settings,
+    sync::{self, Counts, canonical, stamp},
+};
+
+/// The kind of these runs in `sync_runs`.
+pub const KIND: &str = "ibkr";
+/// How far a report reaches back before the newest one saved: IBKR corrects trades and dividends for some days.
+const OVERLAP_DAYS: i32 = 10;
+
+pub struct FlexSync<'a> {
+    pub conn: &'a Connection,
+    pub client: &'a mut Client,
+    pub settings: &'a Settings,
+    /// When the run started. Tests fix it.
+    pub now: Timestamp,
+    pub log: Log,
+}
+
+impl FlexSync<'_> {
+    pub async fn run(&mut self) -> Result<sync::Report> {
+        let run = sync::Run::start(self.conn, KIND, self.now, self.settings.ibkr.token_expires_on())?;
+        let mut counts = Counts::default();
+        let result = self.work(&mut counts).await;
+        run.finish(self.conn, &self.log, result, counts, self.client.sent)
+    }
+
+    async fn work(&mut self, counts: &mut Counts) -> Result<()> {
+        let (Some(name), Some(query)) = (self.settings.ibkr_account(), self.settings.ibkr.query_id.as_deref()) else {
+            return Err(Failure::setup("finance.toml has no account with source = \"ibkr\""));
+        };
+        let today = self.now.to_zoned_datetime(query::zone()).date();
+        if let Some(warning) = sync::token_warning(self.settings, today) {
+            self.log.line(format!("warning: {warning}"));
+        }
+        let days = match newest(self.conn, None)? {
+            Some(newest) => ((today - newest).get_days() + OVERLAP_DAYS).clamp(OVERLAP_DAYS, MOST_DAYS),
+            None => MOST_DAYS,
+        };
+        let mut report = self.fetch(query, days).await?;
+        // The query now covers another account, which has no history here yet.
+        if days < MOST_DAYS && newest(self.conn, Some(&report.account))?.is_none() {
+            report = self.fetch(query, MOST_DAYS).await?;
+        }
+        self.save(name, &report, counts)
+    }
+
+    async fn fetch(&mut self, query: &str, days: i32) -> Result<Report> {
+        let report = Report::read(&self.client.report(query, days).await?)?;
+        let covered = (report.to - report.from).get_days() + 1;
+        self.log.line(format!("ibkr: a report from {} to {}, of positions on {}", report.from, report.to, report.day));
+        // Weekends and holidays at either end can take off a few days.
+        if covered + 7 < days {
+            self.log.line(format!(
+                "warning: asked IBKR for {days} days and got {covered}. Set the Flex query's period to Last 365 \
+                 Calendar Days"
+            ));
+        }
+        Ok(report)
+    }
+
+    fn save(&self, name: &str, report: &Report, counts: &mut Counts) -> Result<()> {
+        let (id, day, now) = (&report.account, report.day.to_string(), stamp(self.now));
+        let tx = self.conn.unchecked_transaction()?;
+        // The query now covers another account: the one before keeps its rows, and is no longer included.
+        tx.execute("UPDATE accounts SET included = 0 WHERE source = 'ibkr' AND id <> ?1", [id])?;
+        tx.execute(
+            "INSERT INTO accounts (id, name, currency, included, role, source, raw_json, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, 1, 'brokerage', 'ibkr', '{}', ?4, ?4)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, currency = excluded.currency, included = 1,
+                last_seen = excluded.last_seen",
+            params![id, name, report.base_currency, now],
+        )?;
+
+        tx.execute("DELETE FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2", params![id, day])?;
+        for holding in &report.holdings {
+            sync::insert_holding(&tx, holding, report.day, self.now)?;
+        }
+        sync::record_read(&tx, id, report.day, self.now, report.holdings.len())?;
+        tx.execute("DELETE FROM brokerage_cash WHERE account_id = ?1 AND day = ?2", params![id, day])?;
+        for cash in &report.cash {
+            tx.execute(
+                "INSERT INTO brokerage_cash (account_id, day, currency, amount, settled, raw_json, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, day, cash.amount.currency, cash.amount.amount, cash.settled, canonical(&cash.raw), now],
+            )?;
+        }
+        for value in &report.values {
+            tx.execute(
+                "INSERT INTO brokerage_values (account_id, day, value, currency, raw_json, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (account_id, day) DO UPDATE SET value = excluded.value, currency = excluded.currency,
+                    raw_json = excluded.raw_json, fetched_at = excluded.fetched_at",
+                params![
+                    id,
+                    value.day.to_string(),
+                    value.value.amount,
+                    value.value.currency,
+                    canonical(&value.raw),
+                    now
+                ],
+            )?;
+        }
+        let trades = sync::upsert_trades(&tx, &report.trades, self.now)?;
+        let movements = upsert_movements(&tx, id, &report.movements, &now)?;
+        tx.commit()?;
+
+        counts.accounts = 1;
+        counts.holdings = report.holdings.len() as u32;
+        (counts.trades_new, counts.trades_changed) = trades;
+        (counts.movements_new, counts.movements_changed) = movements;
+        Ok(())
+    }
+}
+
+/// The day of the newest report saved, of one IBKR account or of the one now included.
+fn newest(conn: &Connection, account: Option<&str>) -> Result<Option<Date>> {
+    let day: Option<String> = conn.query_row(
+        "SELECT max(day) FROM holdings_reads JOIN accounts ON accounts.id = account_id
+         WHERE source = 'ibkr' AND CASE WHEN ?1 IS NULL THEN included = 1 ELSE accounts.id = ?1 END",
+        [account],
+        |row| row.get(0),
+    )?;
+    Ok(day.and_then(|day| day.parse().ok()))
+}
+
+/// Inserts or updates cash movements on IBKR's id. Returns how many were new, and how many had changed.
+fn upsert_movements(tx: &Connection, account: &str, rows: &[Movement], now: &str) -> Result<(u32, u32)> {
+    let (mut new, mut changed) = (0, 0);
+    for row in rows {
+        let raw = canonical(&row.raw);
+        let hash = sync::hash(&raw);
+        let had: Option<String> = tx
+            .query_row("SELECT content_hash FROM cash_movements WHERE id = ?1", [&row.id], |row| row.get(0))
+            .optional()?;
+        match had {
+            None => new += 1,
+            Some(had) if had != hash => changed += 1,
+            Some(_) => {}
+        }
+        tx.execute(
+            "INSERT INTO cash_movements (id, account_id, day, type, symbol, amount, currency, description, raw_json,
+                content_hash, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+             ON CONFLICT (id) DO UPDATE SET account_id = excluded.account_id, day = excluded.day,
+                type = excluded.type, symbol = excluded.symbol, amount = excluded.amount,
+                currency = excluded.currency, description = excluded.description, raw_json = excluded.raw_json,
+                content_hash = excluded.content_hash, last_seen = excluded.last_seen",
+            params![
+                row.id,
+                account,
+                row.day.to_string(),
+                row.kind,
+                row.symbol,
+                row.amount.amount,
+                row.amount.currency,
+                row.description,
+                raw,
+                hash,
+                now,
+            ],
+        )?;
+    }
+    Ok((new, changed))
+}

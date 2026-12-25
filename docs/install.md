@@ -77,6 +77,7 @@ Your settings and logs stay until you delete them. To take out the pacman repo t
 | Approved projects and machines, and requests for projects | `/etc/kaylee/`, `/var/lib/kaylee/` |
 | Kaylee Finance's settings | `/etc/kaylee/finance.toml` |
 | Kaylee Finance's Redbark key, encrypted | `/etc/credstore.encrypted/redbark-api-key` |
+| Its Interactive Brokers token, encrypted, if you use one | `/etc/credstore.encrypted/ibkr-flex-token` |
 | Bank data and its encrypted backups | `/var/lib/kaylee-finance/`, only for the `kaylee-finance` user |
 | Kaylee Finance's log | `journalctl -u 'kaylee-finance-*'` |
 

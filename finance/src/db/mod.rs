@@ -11,8 +11,11 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::{Failure, Result};
 
 /// Every migration, in order. A new one goes at the end with the next number, and never changes an earlier one.
-pub const MIGRATIONS: &[(u32, &str)] =
-    &[(1, include_str!("migrations/0001_initial.sql")), (2, include_str!("migrations/0002_brokerage.sql"))];
+pub const MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("migrations/0001_initial.sql")),
+    (2, include_str!("migrations/0002_brokerage.sql")),
+    (3, include_str!("migrations/0003_ibkr.sql")),
+];
 
 pub fn latest() -> u32 {
     MIGRATIONS.last().map_or(0, |(version, _)| *version)
@@ -135,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn the_runs_survive_version_2_making_their_table_again() {
+    fn the_runs_survive_their_table_being_made_again() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("finance.db");
         {
@@ -155,7 +158,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(kept, ("reread".into(), 7, 0));
-        conn.execute("INSERT INTO sync_runs (kind, started_at) VALUES ('holdings', 't')", []).unwrap();
+        conn.execute("INSERT INTO sync_runs (kind, started_at) VALUES ('ibkr', 't')", []).unwrap();
         assert!(conn.execute("INSERT INTO sync_runs (kind, started_at) VALUES ('other', 't')", []).is_err());
     }
 

@@ -1,4 +1,4 @@
-//! `/etc/kaylee/finance.toml`: which accounts to sync, when the Redbark key expires, whom the backups are encrypted
+//! `/etc/kaylee/finance.toml`: which accounts to sync, when the Redbark key and the IBKR token expire, whom the backups are encrypted
 //! to, the cards' due dates, which user the read service answers, and who may see the dashboard. It holds no secrets.
 //! `finance/example.toml` is the example the package installs.
 //!
@@ -21,6 +21,8 @@ pub struct Settings {
     #[serde(default)]
     pub redbark: RedbarkSettings,
     #[serde(default)]
+    pub ibkr: IbkrSettings,
+    #[serde(default)]
     pub backup: BackupSettings,
     #[serde(default)]
     pub serve: ServeSettings,
@@ -37,6 +39,22 @@ pub struct RedbarkSettings {
     /// When the key expires, as Redbark showed it when the key was made. Redbark gives no way to read it back with
     /// read-only scopes, so it is written down here, and the runs warn 30 days before. `"YYYY-MM-DD"`.
     key_expires_on: Option<String>,
+}
+
+/// For an account with `source = "ibkr"`, which is read straight from Interactive Brokers.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IbkrSettings {
+    /// The number IBKR gives the Flex query. It is no secret: without the token it opens nothing.
+    pub query_id: Option<String>,
+    /// When the token expires, as IBKR showed it when the token was made. `"YYYY-MM-DD"`.
+    token_expires_on: Option<String>,
+}
+
+impl IbkrSettings {
+    pub fn token_expires_on(&self) -> Option<Date> {
+        self.token_expires_on.as_deref().and_then(|text| text.parse().ok())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -86,6 +104,10 @@ pub fn is_tailnet_name(host: &str) -> bool {
         })
 }
 
+fn is_query_id(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// An age public key of one of the two kinds age makes itself: a classic X25519 one, `age1` and 58 characters of
 /// bech32, or a post-quantum ML-KEM-768 + X25519 one, `age1pq1` and 1952, which `age-keygen` makes by default since
 /// age 1.3. Plugin keys are refused, as their plugins would have to run in the backup unit.
@@ -108,11 +130,14 @@ impl RedbarkSettings {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSetting {
-    /// The account's name or nickname in Redbark, exactly.
+    /// The account's name or nickname in Redbark, exactly. For an IBKR account, any name.
     pub name: String,
     /// Redbark's id (`acct_…`), needed only when two accounts have the same name.
     pub id: Option<String>,
     pub role: Role,
+    /// Where the account is read from. Only a brokerage account can come from IBKR.
+    #[serde(default)]
+    pub source: Source,
     /// For a card: the day of the month its payment is due, 1 to 31. A due date on a weekend or a public holiday in
     /// New Zealand moves to the next business day, and a day past the month's end to its last day.
     pub due_day: Option<i8>,
@@ -120,6 +145,14 @@ pub struct AccountSetting {
     pub statement_day: Option<i8>,
     /// For a card: the name of the account its payment comes from, as another `[[account]]` here names it.
     pub pays_from: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Redbark,
+    Ibkr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -163,6 +196,12 @@ impl Settings {
         if settings.redbark.key_expires_on.is_some() && settings.redbark.key_expires_on().is_none() {
             return Err("key_expires_on is not a date like \"2027-12-19\"".into());
         }
+        if settings.ibkr.token_expires_on.is_some() && settings.ibkr.token_expires_on().is_none() {
+            return Err("token_expires_on is not a date like \"2027-12-19\"".into());
+        }
+        if settings.ibkr.query_id.as_deref().is_some_and(|id| !is_query_id(id)) {
+            return Err("[ibkr] query_id is not the number of a Flex query".into());
+        }
         if let Some(number) = settings.backup.recipients.iter().position(|key| !is_age_recipient(key)) {
             return Err(format!(
                 "recipient number {} is not an age public key (age1… of 62 characters, or age1pq1… of 1959)",
@@ -187,6 +226,17 @@ impl Settings {
             if account.id.as_deref().is_some_and(|id| !crate::redbark::is_account_id(id)) {
                 return Err(format!("[[account]] number {} has an id that is not acct_ and letters", number + 1));
             }
+            if account.source == Source::Ibkr {
+                if account.role != Role::Brokerage || account.id.is_some() {
+                    return Err(format!(
+                        "[[account]] number {} has source = \"ibkr\", so it needs role = \"brokerage\" and no id",
+                        number + 1
+                    ));
+                }
+                if settings.ibkr.query_id.is_none() {
+                    return Err("an [[account]] has source = \"ibkr\", which needs query_id in [ibkr]".into());
+                }
+            }
             let card_only = account.due_day.is_some() || account.statement_day.is_some() || account.pays_from.is_some();
             if card_only && account.role != Role::Card {
                 return Err(format!(
@@ -206,6 +256,9 @@ impl Settings {
                     ));
                 }
             }
+        }
+        if settings.accounts.iter().filter(|account| account.source == Source::Ibkr).count() > 1 {
+            return Err("only one [[account]] can have source = \"ibkr\"".into());
         }
         if settings.serve.owner_uid == Some(0) {
             return Err("owner_uid may not be 0: the read service never answers root".into());
@@ -227,6 +280,12 @@ impl Settings {
         Ok(settings)
     }
 
+    /// The name of the account that is read straight from IBKR, if there is one.
+    pub fn ibkr_account(&self) -> Option<&str> {
+        let account = self.accounts.iter().find(|account| account.source == Source::Ibkr);
+        account.map(|account| account.name.as_str())
+    }
+
     /// What `kaylee-finance settings` prints: counts and roles, never an account's name, so it is safe in a log.
     pub fn summary(&self) -> String {
         let mut roles = std::collections::BTreeMap::<&str, usize>::new();
@@ -243,9 +302,16 @@ impl Settings {
             Some(_) => " The dashboard is on, for one Tailscale login.",
             None => " The dashboard is off: [dashboard] is not set.",
         };
+        let ibkr = match self.ibkr_account() {
+            Some(_) => {
+                let expiry = self.ibkr.token_expires_on().map_or("not written down".into(), |date| date.to_string());
+                format!(" The IBKR account is read from IBKR. Its token expires: {expiry}.")
+            }
+            None => String::new(),
+        };
         format!(
-            "{} accounts to sync ({}). The Redbark key expires: {expiry}. Backups are encrypted to {} age key(s). \
-             {answers}{dashboard}",
+            "{} accounts to sync ({}). The Redbark key expires: {expiry}.{ibkr} Backups are encrypted to {} age \
+             key(s). {answers}{dashboard}",
             self.accounts.len(),
             counted.join(", "),
             self.backup.recipients.len()
@@ -312,6 +378,16 @@ role = "card"
                 "a Tailscale login",
             ),
             ("[dashboard]\nport = 80\n", "unknown field"),
+            ("[ibkr]\ntoken_expires_on = \"soon\"\n", "not a date"),
+            ("[ibkr]\nquery_id = \"1&t=2\"\n", "not the number"),
+            ("[ibkr]\ntoken = \"1\"\n", "unknown field"),
+            ("[[account]]\nname = \"A\"\nrole = \"brokerage\"\nsource = \"ibkr\"\n", "needs query_id"),
+            ("[[account]]\nname = \"A\"\nrole = \"savings\"\nsource = \"ibkr\"\n", "needs role"),
+            (
+                "[ibkr]\nquery_id = \"1\"\n[[account]]\nname = \"A\"\nrole = \"brokerage\"\nsource = \"ibkr\"\n\
+                 [[account]]\nname = \"B\"\nrole = \"brokerage\"\nsource = \"ibkr\"\n",
+                "only one",
+            ),
         ];
         for (text, why) in refused {
             let said = Settings::parse(text).unwrap_err();

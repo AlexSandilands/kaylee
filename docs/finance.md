@@ -1,11 +1,12 @@
 # Finance
 
 Kaylee Finance reads the owner's bank accounts from [Redbark](https://redbark.com/docs) into a database on the host,
-so that the sums are done at home and only what is asked for leaves it. It is **read only by design**: nothing in it
-can move money or change anything at the bank.
+so that the sums are done at home and only what is asked for leaves it. It can also read a brokerage account straight
+from [Interactive Brokers](#an-account-at-interactive-brokers) (IBKR), without Redbark. It is **read only by design**:
+nothing in it can move money, trade, or change anything at the bank or the broker.
 
 It is its own program, `kaylee-finance`, in `finance/` in the repo, and runs as its own system user. The MCP server
-never holds the Redbark key and never talks to Redbark. Its [finance tools](#kaylees-finance-tools) only ask a
+never holds the Redbark key or IBKR's token, and never talks to either. Its [finance tools](#kaylees-finance-tools) only ask a
 read service on the host a fixed set of questions. The same service draws a [dashboard](#the-dashboard) for the owner,
 on the tailnet only.
 
@@ -19,7 +20,10 @@ on the tailnet only.
    `/v2/connections`, `/v2/accounts`, `/v2/balances`, `/v2/transactions`, `/v2/holdings` and `/v2/trades`, each with
    its own query parameters. It
    follows no redirects, and checks Redbark's page links the same way. A test reads the file to keep it so.
-4. **The answers only read.** The read service opens the database read only and with `query_only`, so SQLite itself
+4. **The same for IBKR.** Its Flex Web Service only hands over reports that the owner defined in its portal: it has no
+   call that trades, moves money or changes a setting, and its token opens nothing else. `finance/src/ibkr/client.rs`
+   sends GET and nothing else, to IBKR's fixed addresses, and follows no redirects. A test reads that file too.
+5. **The answers only read.** The read service opens the database read only and with `query_only`, so SQLite itself
    refuses a write. Its only network is loopback, where it draws the dashboard: it can reach no other address.
 
 ## The key
@@ -78,9 +82,14 @@ pays_from = "Joint Streamline"  # and the everyday or savings account that pays 
 [[account]]
 name = "IBKR"
 role = "brokerage"           # a brokerage account: see Brokerage accounts
+source = "ibkr"              # read from IBKR, not from Redbark; the name is then yours to choose
+
+[ibkr]                       # only for source = "ibkr"
+query_id = "123456"          # the Flex query's number, as IBKR shows it
+token_expires_on = "2027-12-19"  # for the warnings 30 days before
 ```
 
-Each `[[account]]` must match exactly one account in Redbark, or the run stops and names the entry's number (never the
+One account at most can have `source = "ibkr"`. Each other `[[account]]` must match exactly one account in Redbark, or the run stops and names the entry's number (never the
 account's name). An account taken out of the file keeps what was saved, and is no longer read. The role must agree
 with Redbark: an account Redbark lists as a brokerage must have `role = "brokerage"`, and only such an account may.
 
@@ -117,8 +126,20 @@ Only one sync runs at a time: each takes a lock on `sync.lock` beside the databa
 
 ## Brokerage accounts
 
-A brokerage account (Interactive Brokers, through Redbark's SnapTrade connection) has no balance or transactions in
-Redbark: it has holdings and trades. Redbark gives those only on its **Professional plan**. Without it Redbark answers
+A brokerage account can be read in two ways:
+
+| | Straight from IBKR (`source = "ibkr"`) | Through Redbark |
+| - | - | - |
+| Which brokers | Interactive Brokers | Those that Redbark's SnapTrade connection has |
+| Needs | A Flex query and a token, both free at IBKR | Redbark's Professional plan |
+| Gives | Holdings, trades, cash, dividends, tax, fees, deposits, and the account's value each day | Holdings, and the trades that the broker gives SnapTrade |
+
+IBKR gives SnapTrade no trades, so through Redbark an account there has its holdings only.
+
+### Through Redbark
+
+Such an account has no balance or transactions in Redbark: it has holdings and trades. Redbark gives those only on
+its **Professional plan**. Without it Redbark answers
 `professional_required`, and the holdings run stops with exit 78 and says so, keeping what it had.
 
 - **The bank runs leave it out.** The regular, reread and backfill runs never ask Redbark about a brokerage account.
@@ -131,23 +152,74 @@ Redbark: it has holdings and trades. Redbark gives those only on its **Professio
   currency, as everywhere else. A holding whose amounts are in more than one currency fails the run.
 - **A trade's date** may come as a day or as a time; a time keeps the day Redbark wrote.
 
+### An account at Interactive Brokers
+
+IBKR's [Flex Web Service](https://www.ibkrguides.com/clientportal/performanceandstatements/flex-web-service.htm) hands
+over a report that you define once in its portal, a Flex query. `sync --ibkr` (`kaylee-finance-ibkr.timer`, daily at
+21:20) fetches it. IBKR makes a day's report after the US market has closed, during its night, so the data is a day
+old. It is not for prices during the day.
+
+**In IBKR's Client Portal**, once:
+
+1. Under Performance & Reports, Flex Queries, make an **Activity Flex Query** for the one account, with these sections:
+
+   | Section | Options | Fields |
+   | - | - | - |
+   | Open Positions | Summary | Select All |
+   | Trades | Execution | Select All |
+   | Cash Report | By currency, if it is offered | Select All |
+   | Cash Transactions | All types, and Detail | Select All |
+   | Net Asset Value (NAV) in Base | | Select All |
+
+   Under Delivery Configuration: format **XML**, period **Last 365 Calendar Days**. Under General Configuration: date
+   format **yyyy-MM-dd**, and Breakout by Day **No**. Other sections are ignored.
+2. Its number is `query_id` in `finance.toml`.
+3. On the same page, under **Flex Web Service**, turn it on and make a token with the longest expiry it offers, a year
+   at most. Leave the IP address empty. Its expiry is `token_expires_on`.
+4. Then `kaylee setup finance`, which shows how to install the token, runs the first read, and turns on the timer. A
+   query that lacks something is refused, in words that say what to change; `journalctl -u kaylee-finance-ibkr.service`
+   has them.
+
+**What a run does.** The first asks for 365 days, the most that IBKR gives at once, and each later one for the days
+since the newest report and 10 more, as IBKR corrects trades and dividends for some days. The whole report is checked
+before anything is written, and then saved in one database transaction. Holdings and cash are one snapshot for the
+report's day. Trades, cash movements and daily values are saved by IBKR's id or by day, so none is counted twice.
+Prices and quantities are kept exactly, and amounts are rounded to whole minor units. Nothing is converted here: only
+the account's value is in its base currency, as IBKR converted it. IBKR's account number is not kept: the account gets
+an id made from it.
+
+**The token** is treated as [the key](#the-key) is: encrypted by `systemd-creds`, for `kaylee-finance-ibkr.service`
+alone, never in a file, a prompt or the log. It can only fetch Flex reports, but those show the whole account. IBKR
+takes it in the URL, so a URL is never logged and never in an error. **If it leaks**, make a new one in IBKR: that ends
+the one before.
+
+**Pacing.** IBKR allows a token 10 requests a minute, so they are 10 seconds apart. A report that is not ready is asked
+for again every 30 seconds, up to the run's 30 minutes. The next day's run picks up what this one missed.
+
+**To stop reading it**, take the account and `[ibkr]` out of `finance.toml`, and turn off the timer:
+`sudo systemctl disable --now kaylee-finance-ibkr.timer`. What was saved stays.
+
 ## The database
 
 SQLite, in WAL mode, at `/var/lib/kaylee-finance/finance.db` (or systemd's `$STATE_DIRECTORY`). Money is in whole
 minor units (4250 is 42.50), negative for money out, in the transaction's own currency, which can differ from the
-account's. It is never converted. Each row keeps Redbark's whole JSON in `raw_json`. Times are UTC, written
+account's. It is never converted. Each row keeps Redbark's whole JSON in `raw_json`, or IBKR's fields without the
+account's number and alias. Times are UTC, written
 `2026-12-19T01:30:00Z`, so they sort as text. A balance whose amounts are in more than one currency fails the run.
 
 | Table | What |
 | - | - |
 | `connections` | Redbark's bank connections, only those that hold an account in the settings |
-| `accounts` | The chosen accounts, with their role, and `included` = 0 for one taken out of the settings |
+| `accounts` | The chosen accounts, with their role, their `source` (`redbark` or `ibkr`), and `included` = 0 for one taken out of the settings |
 | `balance_snapshots` | Current and available balance, by account and the time Redbark read it, with its freshness |
 | `transactions` | Posted transactions, with a hash of their content, when they were first and last seen, and `vanished_at` |
 | `pending_transactions` | Pending ones, replaced for each account on every run |
 | `holdings_snapshots` | What each brokerage account held, one snapshot a day, with quantity, prices, value and gain |
 | `holdings_reads` | Each day a brokerage account was read, and how many holdings it had, so one that holds nothing still shows as read |
-| `trades` | A brokerage account's trades, by Redbark's id, with a hash of their content |
+| `trades` | A brokerage account's trades, by Redbark's or IBKR's id, with a hash of their content |
+| `brokerage_cash` | IBKR only: the cash held in each currency, one snapshot a day |
+| `brokerage_values` | IBKR only: what the whole account was worth each day, in its base currency |
+| `cash_movements` | IBKR only: dividends, tax, interest, fees, deposits and withdrawals, by IBKR's id |
 | `sync_runs` | Every run |
 
 **Migrations** are the numbered `.sql` files in `finance/src/db/migrations/`, built into the program. Each runs in one
@@ -165,6 +237,7 @@ has no install script. Agents run as the owner, so they can read neither the ban
 | `kaylee-finance-sync@regular.service` | A regular sync | `kaylee-finance-sync.timer`: every 2 hours from 06:00 to midnight |
 | `kaylee-finance-sync@reread.service` | The last 90 days again | `kaylee-finance-reread.timer`: 03:00 |
 | `kaylee-finance-sync@holdings.service` | [Brokerage](#brokerage-accounts) holdings and trades | `kaylee-finance-holdings.timer`: 10:30 |
+| `kaylee-finance-ibkr.service` | The report from [IBKR](#an-account-at-interactive-brokers) | `kaylee-finance-ibkr.timer`: 21:20, only with such an account |
 | `kaylee-finance-sync@backfill.service` | Older months | By hand, once |
 | `kaylee-finance-sync@check.service` | One `GET /v2/me` | By `kaylee setup finance`, and by hand after a new key |
 | `kaylee-finance-backup.service` | An encrypted backup | `kaylee-finance-backup.timer`: 03:30 |
@@ -172,11 +245,12 @@ has no install script. Agents run as the owner, so they can read neither the ban
 
 Times are New Zealand time. The timers catch up on a run missed while the host was off, a few minutes late at random.
 
-**Only `kaylee-finance-sync@.service` gets the key** (`LoadCredentialEncrypted=redbark-api-key`). All units are hardened:
+**Only `kaylee-finance-sync@.service` gets the Redbark key** (`LoadCredentialEncrypted=redbark-api-key`), and only
+`kaylee-finance-ibkr.service` gets IBKR's token (`ibkr-flex-token`). All units are hardened:
 the service user, no capabilities, a read-only system with only `/var/lib/kaylee-finance` writable, no home folders,
 private `/tmp` and devices, a system call filter, no memory that is both writable and executable, and a umask of 0077.
-The sync may use the network; the backup has none at all, and the read service only loopback (`IPAddressAllow=localhost`
-after `IPAddressDeny=any`), for the dashboard. `systemd-analyze security` scores them 1.1, 0.3 and 1.1; the package's
+The two that sync may use the network; the backup has none at all, and the read service only loopback (`IPAddressAllow=localhost`
+after `IPAddressDeny=any`), for the dashboard. `systemd-analyze security` scores the syncs 1.1, the backup 0.3 and the read service 1.1; the package's
 test fails above 2.0. The read service alone keeps the real user ids
 (`PrivateUsers` is off), as it must see which user is asking.
 
@@ -199,7 +273,9 @@ It asks before each step that needs root, shows the command, and runs it with su
    `systemd-creds` encrypts it with the host's own key, and the TPM2 if there is one.
 4. Checks the key with one request (`kaylee-finance-sync@check.service`).
 5. Turns on the four timers.
-6. Turns on Kaylee's finance tools, once `[serve] owner_uid` in `finance.toml` is your user: starts the read service,
+6. With an [IBKR account](#an-account-at-interactive-brokers) in `finance.toml`: shows how to install its token, reads
+   the account once, and turns on its timer. Without one it says nothing of it.
+7. Turns on Kaylee's finance tools, once `[serve] owner_uid` in `finance.toml` is your user: starts the read service,
    and asks before adding `KAYLEE_FINANCE_SOCKET` to the MCP server's settings. Then `kaylee restart mcp`. Until
    then it says what is missing, and the tools stay off.
 
@@ -216,15 +292,17 @@ These need root, so each only shows the command to run, with sudo:
 ```sh
 kaylee finance check                one GET /v2/me with the installed key
 kaylee finance sync                 a sync now
+kaylee finance ibkr                 the report from IBKR now
 kaylee finance backfill             older months, once
 kaylee finance backup               a backup now
 kaylee finance restore FILE         the steps to put a backup back
 ```
 
 `kaylee status` has a part for Kaylee Finance (`kaylee status finance` shows only that): when the sync, the reread,
-the holdings run (once `finance.toml` has a brokerage) and the backup last ran and whether they worked, when the key expires, and whether the read service runs. It is a problem if one of them failed, if no
-sync ran for 12 hours or no backup or holdings run for 36, if a timer is off, if the key has expired, or if Tailscale Funnel serves
-port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
+the holdings and IBKR runs (once `finance.toml` has such an account) and the backup last ran and whether they worked,
+when the key and the token expire, and whether the read service runs. It is a problem if one of them failed, if no
+sync ran for 12 hours or no backup, holdings or IBKR run for 36, if a timer is off, if the key or the token has
+expired, or if Tailscale Funnel serves port 8790, which would put the dashboard on the internet. It reads only what systemd says, never the database.
 
 ## Backups
 
@@ -266,16 +344,18 @@ A test runs the whole round trip through the real `age` in CI, with a key pair i
 
 ## Commands of `kaylee-finance`
 
-The units run these. By hand they would need the key, which only the sync's unit gets, so use `kaylee finance`.
+The units run these. By hand they would need the key or the token, which only their own units get, so use `kaylee finance`.
 
 ```sh
 kaylee-finance run regular|reread|backfill|holdings|check
                                     what kaylee-finance-sync@INSTANCE runs
+kaylee-finance run ibkr             what kaylee-finance-ibkr.service runs
 kaylee-finance check                one GET /v2/me: the plan, the key's scopes, the time zone, and the expiry warning
 kaylee-finance sync                 a regular run
 kaylee-finance sync --reread        the last 90 days again
 kaylee-finance sync --backfill      older months
 kaylee-finance sync --holdings      the brokerage accounts' holdings and trades
+kaylee-finance sync --ibkr          the report from IBKR
 kaylee-finance sync [...] --dry-run on a copy in memory
 kaylee-finance backup               an encrypted backup
 kaylee-finance restore              a plain database from stdin, checked, then put in place
@@ -284,10 +364,10 @@ kaylee-finance serve                the read service, on /run/kaylee-finance/que
 kaylee-finance version
 ```
 
-They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key` and the database from `$STATE_DIRECTORY`
+They read the key from `$CREDENTIALS_DIRECTORY/redbark-api-key`, IBKR's token from `ibkr-flex-token` there, and the database from `$STATE_DIRECTORY`
 (`/var/lib/kaylee-finance` without it), and refuse to run as root. Exit codes: 78 for the settings or the folders,
-or a plan without holdings,
-77 when Redbark refuses the key, 75 when another sync holds the lock (the unit counts that as done), 1 for the rest.
+a plan without holdings, or a Flex query that lacks something,
+77 when Redbark refuses the key or IBKR the token, 75 when another sync holds the lock (the unit counts that as done), 1 for the rest.
 
 ## Kaylee's finance tools
 
@@ -302,13 +382,14 @@ change anything at a bank, and all are marked read only.
 | `kaylee_finance_summary` | Money in and out per account, spending by category and payee, beside the range before |
 | `kaylee_finance_subscriptions` | Payments that recur: cadence, typical amount, cost a year, next date, price changes |
 | `kaylee_finance_cards` | Each card's balance and available credit, its next due date, an estimate of the last statement, and the account that pays it |
-| `kaylee_finance_holdings` | Each brokerage account's holdings as of its newest daily snapshot, totals per currency, its value each day, and its trades over a range (90 days if none is given) |
-| `kaylee_finance_health` | The last good syncs, recent runs, stale accounts, the key's expiry and the newest backup |
+| `kaylee_finance_holdings` | Each brokerage account's holdings as of its newest daily snapshot, totals per currency, its value each day, and its trades over a range (90 days if none is given). For an IBKR account also its cash, its whole value each day (`account_value`), and its dividends, tax, fees and deposits (`cash_movements`) |
+| `kaylee_finance_health` | The last good syncs, recent runs, stale accounts, when the key and IBKR's token expire, and the newest backup |
 
 - **Amounts** are exact decimal strings in their own currency, negative for money out, never converted or rounded.
   An amount filter is read in each transaction's own currency, to its decimals: 500 is 500 yen or 500 dollars.
 - **Every answer has `as_of`**, when the newest regular or reread sync that worked ended, and `stale`, true after 12
-  hours without one. For holdings both come from the holdings run instead, stale after 48 hours.
+  hours without one. For holdings both come from the holdings run or the IBKR run instead, the older of the two if there are both,
+  stale after 48 hours. Each account's `day` is the day its holdings are of.
 - **Ranges** are New Zealand days, both ends counted, at most 366 days.
 - **Transfers** between included accounts (the same amount out of one and into another, at most 3 days apart) are
   left out of spending and of subscriptions, and counted apart.
@@ -349,7 +430,7 @@ The read service also draws three pages, for the owner to look at in a browser o
 
 - **Overview**: cash less card balances, each card's due date and whether the account that pays it has enough, each
   account's balance with its last 90 days, each brokerage account's worth and gain per currency with its last 90
-  days, its holdings and recent trades, money in and out for 12 months, spending by category this month beside the
+  days, its holdings and recent trades, an IBKR account's whole value, cash and dividends, money in and out for 12 months, spending by category this month beside the
   three before, and the subscriptions.
 - **Transactions**: a search by dates, account, words, amount and direction, pending ones too, 100 a page.
 - **Health**: the same as `kaylee_finance_health`.
@@ -405,8 +486,24 @@ Everything here was built and tested against a fake Redbark, shaped by Redbark's
   else fails the run), or the sign of `fees` and `total_amount`. An account's `category` is taken as `brokerage` or
   `banking`, as documented.
 
-Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that only the
-sync's unit has the key, the units' scores, that the read service answers the owner and hangs up on anyone else, and that the dashboard is shut until it is set
+Nor was it run on a real host yet. In a container, the package's test checks the user, the folders, that each
+key goes to its own unit only, the units' scores, that the read service answers the owner and hangs up on anyone else, and that the dashboard is shut until it is set
 up and then answers only the owner's login; and the program's tests passed inside the same system call filter
 as its units. A real sync with a real key under systemd, the credential, the timers and a restore drill are the
 owner's to try.
+
+## Not checked against the real IBKR
+
+The IBKR part was built and tested against a fake Flex Web Service. IBKR's own reference refuses automated reading, so
+the fake is shaped by IBKR's public user guides and by open-source clients that read real reports. The owner's first
+report should settle:
+
+- The names of the sections, options and fields in the portal, and that Select All gives every field this needs.
+- Which currency each amount is in. Each is taken to be in its row's own `currency`, except the account's value.
+- That IBKR honours `p`, the parameter that sets how many days a report covers. If it does not, the run gets the period
+  that the query has, and warns if that is shorter.
+- How long IBKR takes to make a year's report, and when a day's data is in.
+- The signs of `ibCommission` and `netCash`, and how a corrected or cancelled trade appears.
+
+For a first look, compare the holdings, the cash and the whole value on the dashboard with IBKR's own page for the same
+day.

@@ -59,7 +59,7 @@ docker run --rm -v "$PWD":/src:ro -w /src archlinux:base-devel .github/scripts/i
   compares the rest with the repo.
 
 **What remains, first: the programs themselves.** A bad dependency would be in the compiled server, which runs as you,
-or in `kaylee-finance`, which runs as its own user with the bank data and the Redbark key; never as root. Each
+or in `kaylee-finance`, which runs as its own user with the bank data, the Redbark key and IBKR's token; never as root. Each
 `Cargo.lock` pins every dependency, so it changes only with a commit.
 
 **And whoever can publish a release, push to `main` or push a `v*` tag with the owner's GitHub login can change what root

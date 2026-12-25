@@ -21,6 +21,9 @@ FINANCE_SETTINGS="$ETC/finance.toml"
 FINANCE_TIMERS=(kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-holdings.timer
     kaylee-finance-backup.timer)
 FINANCE_KEY=/etc/credstore.encrypted/redbark-api-key
+# The same for an account read straight from Interactive Brokers. On only if the settings have one.
+FINANCE_IBKR_TIMER=kaylee-finance-ibkr.timer
+FINANCE_IBKR_TOKEN=/etc/credstore.encrypted/ibkr-flex-token
 # The read service behind Kaylee's finance tools, and the socket it answers on.
 FINANCE_SERVE=kaylee-finance-serve.service
 FINANCE_SOCKET=/run/kaylee-finance/query.sock
@@ -84,6 +87,8 @@ is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 # The same for system units, which belong to root: Kaylee Finance's. Reading their state needs no root.
 system_is_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 system_is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+# Whether the settings have an account that is read straight from Interactive Brokers.
+finance_has_ibkr() { grep -Eq '^[[:space:]]*source[[:space:]]*=[[:space:]]*"ibkr"' "$FINANCE_SETTINGS" 2>/dev/null; }
 finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }
 
 # last_run <unit>: "<unix time> <result> <exit status>" of its last run, or nothing if it has not run.

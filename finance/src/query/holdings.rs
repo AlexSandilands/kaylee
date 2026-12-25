@@ -1,6 +1,9 @@
 //! `holdings`: what each brokerage account holds, as of its newest daily snapshot on or before `to`, the value of
-//! the account each day over the range, and the trades in it, newest first. Quantities are text, exactly as Redbark
-//! gave them. Currencies are never converted, so every sum is per currency.
+//! the account each day over the range, and the trades in it, newest first. Quantities are text, exactly as they were
+//! given. Currencies are never converted here, so every sum is per currency.
+//!
+//! An account read from IBKR also has its cash, its dividends, fees and deposits, and what the whole account was worth
+//! each day in its base currency, which IBKR converted itself. For one read from Redbark these are empty.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Account, Answer, Ctx, MOST_ROWS, chosen, into_map, range, refuse};
-use crate::text::{self, money};
+use crate::text::{self, money, price};
 
 /// The range when a question gives none: the last 90 days.
 const DEFAULT_DAYS: i32 = 90;
@@ -50,6 +53,11 @@ pub fn holdings(ctx: &Ctx, ask: Holdings) -> Answer {
         let (trades, more) = trades(ctx, account, from, to)?;
         entry["trades"] = trades;
         entry["more_trades"] = json!(more);
+        entry["cash"] = cash(ctx, account, &entry["day"])?;
+        entry["account_value"] = values(ctx, account, from, to)?;
+        let (movements, more) = movements(ctx, account, from, to)?;
+        entry["cash_movements"] = movements;
+        entry["more_cash_movements"] = json!(more);
         list.push(entry);
     }
     Ok(into_map(json!({ "from": from.to_string(), "to": to.to_string(), "accounts": list })))
@@ -72,7 +80,7 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
     if let Some(day) = &day {
         let mut query = ctx.conn.prepare(
             "SELECT symbol, name, exchange, currency, quantity, average_price, current_price, market_value,
-                    unrealized_pnl, value_currency
+                    unrealized_pnl, value_currency, average_price_exact, current_price_exact
              FROM holdings_snapshots WHERE account_id = ?1 AND day = ?2
              ORDER BY market_value IS NULL, market_value DESC, symbol",
         )?;
@@ -81,6 +89,14 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
             let amount = |at: usize| -> rusqlite::Result<Option<String>> {
                 let value: Option<i64> = row.get(at)?;
                 Ok(value.zip(value_currency.as_deref()).map(|(value, currency)| money(value, currency)))
+            };
+            // Every digit of a price, where there are more than the currency has.
+            let priced = |at: usize, exact: usize| -> rusqlite::Result<Option<String>> {
+                let exact: Option<String> = row.get(exact)?;
+                match exact.zip(value_currency.as_deref()) {
+                    Some((exact, currency)) => Ok(Some(price(&exact, currency))),
+                    None => amount(at),
+                }
             };
             let value: Option<i64> = row.get(7)?;
             let pnl: Option<i64> = row.get(8)?;
@@ -92,8 +108,8 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
                     "exchange": text::clean_opt(row.get::<_, Option<String>>(2)?.as_deref()),
                     "currency": row.get::<_, String>(3)?,
                     "quantity": row.get::<_, String>(4)?,
-                    "average_price": amount(5)?,
-                    "current_price": amount(6)?,
+                    "average_price": priced(5, 10)?,
+                    "current_price": priced(6, 11)?,
                     "market_value": amount(7)?,
                     "unrealized_pnl": amount(8)?,
                     "value_currency": value_currency,
@@ -148,7 +164,7 @@ fn history(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<Value> 
 fn trades(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<(Value, bool)> {
     let mut query = ctx.conn.prepare(
         "SELECT trade_date, settlement_date, symbol, name, type, quantity, currency, price, price_currency,
-                total_amount, total_currency, fees, fees_currency, description
+                total_amount, total_currency, fees, fees_currency, description, price_exact
          FROM trades WHERE account_id = ?1 AND trade_date BETWEEN ?2 AND ?3
          ORDER BY trade_date DESC, id DESC LIMIT ?4",
     )?;
@@ -157,6 +173,7 @@ fn trades(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<(Value, 
             let value: i64 = row.get(at)?;
             Ok(money(value, &row.get::<_, String>(at + 1)?))
         };
+        let exact: Option<String> = row.get(14)?;
         Ok(json!({
             "date": row.get::<_, String>(0)?,
             "settlement_date": row.get::<_, Option<String>>(1)?,
@@ -165,13 +182,72 @@ fn trades(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<(Value, 
             "type": text::clean(&row.get::<_, String>(4)?),
             "quantity": row.get::<_, String>(5)?,
             "currency": row.get::<_, String>(6)?,
-            "price": amount(7)?,
+            "price": match exact {
+                Some(exact) => price(&exact, &row.get::<_, String>(8)?),
+                None => amount(7)?,
+            },
             "price_currency": row.get::<_, String>(8)?,
             "total_amount": amount(9)?,
             "total_currency": row.get::<_, String>(10)?,
             "fees": amount(11)?,
             "fees_currency": row.get::<_, String>(12)?,
             "description": text::clean_opt(row.get::<_, Option<String>>(13)?.as_deref()),
+        }))
+    })?;
+    let mut list: Vec<Value> = rows.collect::<Result<_, _>>()?;
+    let more = list.len() > MOST_ROWS;
+    list.truncate(MOST_ROWS);
+    Ok((Value::Array(list), more))
+}
+
+/// The cash in each currency on the day of the snapshot.
+fn cash(ctx: &Ctx, account: &Account, day: &Value) -> Answer<Value> {
+    let mut query = ctx.conn.prepare(
+        "SELECT currency, amount, settled FROM brokerage_cash WHERE account_id = ?1 AND day = ?2 ORDER BY currency",
+    )?;
+    let rows = query.query_map(params![account.id, day.as_str()], |row| {
+        let currency: String = row.get(0)?;
+        Ok(json!({
+            "currency": currency,
+            "amount": money(row.get(1)?, &currency),
+            "settled": row.get::<_, Option<i64>>(2)?.map(|settled| money(settled, &currency)),
+        }))
+    })?;
+    Ok(Value::Array(rows.collect::<Result<_, _>>()?))
+}
+
+/// What the whole account was worth on each day in the range: positions, cash and what is owed to it.
+fn values(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<Value> {
+    let mut query = ctx.conn.prepare(
+        "SELECT day, value, currency FROM brokerage_values WHERE account_id = ?1 AND day BETWEEN ?2 AND ?3 ORDER BY day",
+    )?;
+    let rows = query.query_map(params![account.id, from.to_string(), to.to_string()], |row| {
+        let currency: String = row.get(2)?;
+        Ok(json!({
+            "date": row.get::<_, String>(0)?,
+            "value": money(row.get(1)?, &currency),
+            "currency": currency,
+        }))
+    })?;
+    Ok(Value::Array(rows.collect::<Result<_, _>>()?))
+}
+
+/// Dividends, tax, interest, fees, deposits and withdrawals in the range, newest first, at most `MOST_ROWS`, and
+/// whether there were more.
+fn movements(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<(Value, bool)> {
+    let mut query = ctx.conn.prepare(
+        "SELECT day, type, symbol, amount, currency, description FROM cash_movements
+         WHERE account_id = ?1 AND day BETWEEN ?2 AND ?3 ORDER BY day DESC, id DESC LIMIT ?4",
+    )?;
+    let rows = query.query_map(params![account.id, from.to_string(), to.to_string(), MOST_ROWS as i64 + 1], |row| {
+        let currency: String = row.get(4)?;
+        Ok(json!({
+            "date": row.get::<_, String>(0)?,
+            "type": text::clean(&row.get::<_, String>(1)?),
+            "symbol": text::clean_opt(row.get::<_, Option<String>>(2)?.as_deref()),
+            "amount": money(row.get(3)?, &currency),
+            "currency": currency,
+            "description": text::clean_opt(row.get::<_, Option<String>>(5)?.as_deref()),
         }))
     })?;
     let mut list: Vec<Value> = rows.collect::<Result<_, _>>()?;

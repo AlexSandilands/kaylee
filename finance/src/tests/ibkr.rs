@@ -1,0 +1,470 @@
+//! The IBKR run against a fake Flex Web Service: the two requests it makes, what a report becomes, what it refuses
+//! and why, what the answers show, and that the token never leaks. The report is made up, in the shape that
+//! open-source clients of the service document; `docs/finance.md` says what was not checked against the real one.
+
+use std::sync::{Arc, Mutex};
+
+use axum::{Router, extract::State, http::Uri, response::IntoResponse};
+use serde_json::{Value, json};
+
+use super::{fixtures, *};
+use crate::{
+    error::{Failure, Kind},
+    ibkr::{client, sync::FlexSync},
+    query::{self, Ctx},
+    secret::FlexToken,
+};
+
+/// Added to the settings by the tests of an account read from IBKR.
+pub const SETTING: &str = r#"
+[ibkr]
+query_id = "987654"
+token_expires_on = "2027-12-01"
+
+[[account]]
+name = "Interactive Brokers"
+role = "brokerage"
+source = "ibkr"
+"#;
+
+const READY: &str = "<FlexStatementResponse timestamp='19 December, 2026'><Status>Success</Status>\
+    <ReferenceCode>5550001</ReferenceCode><Url>https://evil.example/GetStatement</Url></FlexStatementResponse>";
+
+const POSITIONS: &str = r#"
+<OpenPosition accountId="U1234567" acctAlias="mine" currency="USD" fxRateToBase="1.7" assetCategory="STK" symbol="VTI"
+  description="VANGUARD TOTAL STOCK MKT ETF" conid="12340041" listingExchange="ARCA" reportDate="2026-12-18"
+  position="12.5" markPrice="285.1234" positionValue="3564.0425" costBasisPrice="210.505050505"
+  fifoPnlUnrealized="932.729368688" levelOfDetail="SUMMARY" />
+<OpenPosition accountId="U1234567" acctAlias="mine" currency="USD" fxRateToBase="1.7" assetCategory="STK" symbol="VTI"
+  description="VANGUARD TOTAL STOCK MKT ETF" conid="12340041" listingExchange="ARCA" reportDate="2026-12-18"
+  position="12.5" markPrice="285.1234" positionValue="3564.0425" costBasisPrice="210.505050505"
+  fifoPnlUnrealized="932.729368688" levelOfDetail="LOT" />
+<OpenPosition accountId="U1234567" acctAlias="mine" currency="NZD" fxRateToBase="1" assetCategory="STK" symbol="FNZ"
+  description="SMART NZ TOP 50 ETF" conid="12340042" listingExchange="NZX" reportDate="2026-12-18"
+  position="300" markPrice="6.55" positionValue="1965" costBasisPrice="6.1" fifoPnlUnrealized="135"
+  levelOfDetail="SUMMARY" />"#;
+
+const TRADES: &str = r#"
+<SymbolSummary symbol="VTI" currency="USD" quantity="0.5" levelOfDetail="SYMBOL_SUMMARY" />
+<Trade accountId="U1234567" currency="USD" symbol="VTI" description="VANGUARD TOTAL STOCK MKT ETF" conid="12340041"
+  tradeDate="2026-12-10" settleDateTarget="2026-12-11" transactionID="7001" buySell="BUY" quantity="0.5"
+  tradePrice="279.12345" netCash="-140.561725" ibCommission="-1.00001" ibCommissionCurrency="USD" taxes="0"
+  levelOfDetail="EXECUTION" />
+<Order symbol="VTI" currency="USD" quantity="0.5" levelOfDetail="ORDER" />
+<Trade accountId="U1234567" currency="NZD" symbol="FNZ" description="SMART NZ TOP 50 ETF" conid="12340042"
+  tradeDate="20261112" settleDateTarget="" transactionID="7000" buySell="SELL" quantity="-20" tradePrice="6.4"
+  netCash="126.5" ibCommission="-1.5" ibCommissionCurrency="" taxes="0" levelOfDetail="EXECUTION" />"#;
+
+const CASH: &str = r#"
+<CashReportCurrency accountId="U1234567" currency="BASE_SUMMARY" endingCash="595.0" endingSettledCash="595.0" />
+<CashReportCurrency accountId="U1234567" currency="USD" endingCash="250.004" endingSettledCash="248.5" />
+<CashReportCurrency accountId="U1234567" currency="NZD" endingCash="170" endingSettledCash="170" />"#;
+
+const MOVEMENTS: &str = r#"
+<CashTransaction accountId="U1234567" currency="USD" symbol="VTI" type="Dividends" amount="9.87" transactionID="8001"
+  dateTime="2026-12-17;202000" settleDate="2026-12-17" reportDate="2026-12-17" levelOfDetail="DETAIL"
+  description="VTI CASH DIVIDEND USD 0.79 PER SHARE" />
+<CashTransaction accountId="U1234567" currency="USD" symbol="VTI" type="Dividends" amount="9.87" transactionID=""
+  dateTime="2026-12-17" levelOfDetail="SUMMARY" />
+<CashTransaction accountId="U1234567" currency="USD" symbol="VTI" type="Withholding Tax" amount="-1.48"
+  transactionID="8002" dateTime="2026-12-17;202000" levelOfDetail="DETAIL" description="VTI TAX &lt;b&gt;" />"#;
+
+const VALUES: &str = r#"
+<EquitySummaryByReportDateInBase accountId="U1234567" currency="NZD" reportDate="2026-12-17" total="8590.129" />
+<EquitySummaryByReportDateInBase accountId="U1234567" currency="NZD" reportDate="2026-12-18" total="8618.875" />"#;
+
+fn statement(from: &str, sections: &str) -> String {
+    format!(
+        "<FlexStatement accountId=\"U1234567\" fromDate=\"{from}\" toDate=\"2026-12-18\" period=\"\">{sections}\
+         </FlexStatement>"
+    )
+}
+
+fn sections(positions: &str, trades: &str, cash: &str, movements: &str, values: &str) -> String {
+    format!(
+        "<OpenPositions>{positions}</OpenPositions><Trades>{trades}</Trades><CashReport>{cash}</CashReport>\
+         <CashTransactions>{movements}</CashTransactions><EquitySummaryInBase>{values}</EquitySummaryInBase>"
+    )
+}
+
+fn wrap(statements: &str) -> String {
+    format!(
+        "<FlexQueryResponse queryName=\"k\" type=\"AF\"><FlexStatements>{statements}</FlexStatements></FlexQueryResponse>"
+    )
+}
+
+/// The whole report, as the tests start with it.
+pub fn report() -> String {
+    wrap(&statement("2025-12-19", &sections(POSITIONS, TRADES, CASH, MOVEMENTS, VALUES)))
+}
+
+fn refusal(code: &str) -> String {
+    format!(
+        "<FlexStatementResponse><Status>Fail</Status><ErrorCode>{code}</ErrorCode><ErrorMessage>no</ErrorMessage>\
+         </FlexStatementResponse>"
+    )
+}
+
+#[derive(Default)]
+struct Script {
+    /// What the next answers are, by path; once used up, the usual ones.
+    next: Vec<(&'static str, u16, String)>,
+    report: String,
+    seen: Vec<(String, String)>,
+}
+
+pub struct Flex {
+    url: String,
+    token: String,
+    script: Arc<Mutex<Script>>,
+}
+
+impl Flex {
+    pub async fn start(token: &str) -> Flex {
+        let script = Arc::new(Mutex::new(Script { report: report(), ..Script::default() }));
+        let app = Router::new().fallback(answer).with_state(script.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Flex { url, token: token.into(), script }
+    }
+
+    fn then(&self, path: &'static str, status: u16, body: impl Into<String>) {
+        self.script.lock().unwrap().next.push((path, status, body.into()));
+    }
+
+    fn gives(&self, report: String) {
+        self.script.lock().unwrap().report = report;
+    }
+
+    fn seen(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.script.lock().unwrap().seen)
+    }
+
+    pub async fn sync(&self, world: &World, now: &str) -> Result<Report> {
+        self.sync_within(world, now, Duration::from_secs(20)).await
+    }
+
+    async fn sync_within(&self, world: &World, now: &str, budget: Duration) -> Result<Report> {
+        let deadline = tokio::time::Instant::now() + budget;
+        let token = FlexToken::new(&self.token).unwrap();
+        let mut client = client::Client::for_tests(&self.url, token, PACE, deadline, world.log.clone());
+        FlexSync {
+            conn: &world.conn,
+            client: &mut client,
+            settings: &world.settings,
+            now: now.parse().unwrap(),
+            log: world.log.clone(),
+        }
+        .run()
+        .await
+    }
+}
+
+async fn answer(State(script): State<Arc<Mutex<Script>>>, uri: Uri) -> impl IntoResponse {
+    let mut script = script.lock().unwrap();
+    script.seen.push((uri.path().into(), uri.query().unwrap_or_default().into()));
+    if let Some(at) = script.next.iter().position(|(path, ..)| *path == uri.path()) {
+        let (_, status, body) = script.next.remove(at);
+        return (axum::http::StatusCode::from_u16(status).unwrap(), body);
+    }
+    let body = if uri.path() == "/SendRequest" { READY.to_owned() } else { script.report.clone() };
+    (axum::http::StatusCode::OK, body)
+}
+
+const TOKEN: &str = "111122223333444455556666";
+
+async fn world() -> (World, Flex) {
+    let mut world = World::new().await;
+    world.settings = Settings::parse(&format!("{}{SETTING}", fixtures::SETTINGS)).unwrap();
+    (world, Flex::start(TOKEN).await)
+}
+
+fn ask(world: &World, question: Value, now: &str) -> Value {
+    let conn = query::open_read_only(&world.folder.path().join("finance.db")).unwrap();
+    let backups = world.folder.path().join("backups");
+    let ctx = Ctx { conn: &conn, settings: &world.settings, now: now.parse().unwrap(), backups: &backups };
+    query::answer(&ctx, &question).map(Value::Object).unwrap()
+}
+
+#[tokio::test]
+async fn a_run_asks_for_a_year_then_fetches_the_report_and_later_runs_ask_for_less() {
+    let (world, flex) = world().await;
+    let report = flex.sync(&world, NOW).await.unwrap();
+    assert_eq!(report.outcome, "ok");
+    let counts = &report.counts;
+    assert_eq!((counts.accounts, counts.holdings, counts.trades_new, counts.movements_new), (1, 2, 2, 2));
+    // The address in IBKR's answer is not one of IBKR's, so it was not followed.
+    assert_eq!(
+        flex.seen(),
+        [
+            ("/SendRequest".into(), format!("t={TOKEN}&q=987654&v=3&p=365")),
+            ("/GetStatement".into(), format!("t={TOKEN}&q=5550001&v=3")),
+        ]
+    );
+
+    // The next day, from 10 days before the newest report (18 December, and it is the 20th in New Zealand).
+    let report = flex.sync(&world, "2026-12-19T22:00:00Z").await.unwrap();
+    assert_eq!((report.counts.trades_new, report.counts.trades_changed), (0, 0));
+    assert_eq!((report.counts.movements_new, report.counts.movements_changed), (0, 0));
+    assert!(flex.seen()[0].1.ends_with("&p=12"));
+    // The same report again replaces its day, and adds nothing.
+    assert_eq!(world.count("SELECT count(*) FROM holdings_snapshots"), 2);
+    assert_eq!(world.count("SELECT count(*) FROM brokerage_cash"), 2);
+    assert_eq!(world.count("SELECT count(*) FROM brokerage_values"), 2);
+    assert_eq!(
+        world.count("SELECT count(*) FROM sync_runs WHERE kind = 'ibkr' AND outcome = 'ok' AND requests = 2"),
+        2
+    );
+}
+
+#[tokio::test]
+async fn the_holdings_question_shows_each_position_once_with_its_exact_price_and_the_cash() {
+    let (world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    let answer = ask(&world, json!({ "query": "holdings" }), NOW);
+    assert_eq!(answer["stale"], false);
+    let account = &answer["accounts"][0];
+    assert_eq!((&account["name"], &account["day"]), (&json!("Interactive Brokers"), &json!("2026-12-18")));
+    assert_eq!(account["holdings"].as_array().unwrap().len(), 2);
+    let vti = &account["holdings"][0];
+    assert_eq!(
+        (&vti["quantity"], &vti["current_price"], &vti["average_price"], &vti["market_value"], &vti["unrealized_pnl"]),
+        (&json!("12.5"), &json!("285.1234"), &json!("210.505050505"), &json!("3564.04"), &json!("932.73"))
+    );
+    assert_eq!(account["holdings"][1]["average_price"], "6.10");
+    assert_eq!(
+        account["cash"],
+        json!([
+            { "currency": "nzd", "amount": "170.00", "settled": "170.00" },
+            { "currency": "usd", "amount": "250.00", "settled": "248.50" },
+        ])
+    );
+    assert_eq!(
+        account["account_value"],
+        json!([
+            { "date": "2026-12-17", "value": "8590.13", "currency": "nzd" },
+            { "date": "2026-12-18", "value": "8618.88", "currency": "nzd" },
+        ])
+    );
+    let trade = &account["trades"][0];
+    assert_eq!(
+        (&trade["type"], &trade["price"], &trade["total_amount"], &trade["fees"], &trade["settlement_date"]),
+        (&json!("buy"), &json!("279.12345"), &json!("-140.56"), &json!("-1.00"), &json!("2026-12-11"))
+    );
+    let sold = &account["trades"][1];
+    assert_eq!(
+        (&sold["date"], &sold["type"], &sold["quantity"], &sold["fees_currency"], &sold["settlement_date"]),
+        (&json!("2026-11-12"), &json!("sell"), &json!("20"), &json!("nzd"), &json!(null))
+    );
+    let movements: Vec<(&str, &str)> = account["cash_movements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["type"].as_str().unwrap(), row["amount"].as_str().unwrap()))
+        .collect();
+    assert_eq!(movements, [("Withholding Tax", "-1.48"), ("Dividends", "9.87")]);
+    // The account number is nowhere in the database.
+    let dump = world.count(
+        "SELECT count(*) FROM holdings_snapshots WHERE raw_json LIKE '%U1234567%' OR account_id LIKE '%1234567%'",
+    );
+    assert_eq!(dump, 0);
+}
+
+#[tokio::test]
+async fn the_bank_runs_and_the_ibkr_run_leave_each_others_accounts_alone() {
+    let (mut world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    assert_eq!(world.sync(RunKind::Regular).await.unwrap().counts.accounts, 5);
+    let included = "SELECT count(*) FROM accounts WHERE included = 1 AND source = ";
+    assert_eq!((world.count(&format!("{included}'ibkr'")), world.count(&format!("{included}'redbark'"))), (1, 5));
+    flex.sync(&world, NOW).await.unwrap();
+    assert_eq!((world.count(&format!("{included}'ibkr'")), world.count(&format!("{included}'redbark'"))), (1, 5));
+    // The accounts answer is dated by the bank runs, and the holdings answer by the IBKR run.
+    assert_eq!(ask(&world, json!({ "query": "accounts" }), NOW)["accounts"].as_array().unwrap().len(), 6);
+
+    // Taken out of the settings: the next bank run leaves it out, and its rows stay.
+    world.settings = Settings::parse(fixtures::SETTINGS).unwrap();
+    world.sync(RunKind::Regular).await.unwrap();
+    assert_eq!(world.count(&format!("{included}'ibkr'")), 0);
+    assert_eq!(world.count("SELECT count(*) FROM holdings_snapshots"), 2);
+}
+
+#[tokio::test]
+async fn an_answer_with_both_brokerages_is_as_old_as_the_older_one() {
+    let (mut world, flex) = world().await;
+    let both = format!("{}{}{SETTING}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING);
+    world.settings = Settings::parse(&both).unwrap();
+    world.sync(RunKind::Regular).await.unwrap();
+    flex.sync(&world, NOW).await.unwrap();
+    let answer = ask(&world, json!({ "query": "holdings" }), NOW);
+    assert_eq!((&answer["as_of"], &answer["stale"]), (&json!(null), &json!(true)));
+    world.sync_at(RunKind::Holdings, "2026-12-16T22:00:00Z").await.unwrap();
+    let answer = ask(&world, json!({ "query": "holdings" }), NOW);
+    assert!(answer["as_of"].as_str().unwrap().starts_with("2026-12-16"), "{answer}");
+    assert_eq!(answer["accounts"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_report_that_is_not_ready_is_waited_for_and_a_refused_token_is_not() {
+    let (world, flex) = world().await;
+    flex.then("/SendRequest", 503, "");
+    flex.then("/SendRequest", 200, refusal("1018"));
+    for _ in 0..8 {
+        flex.then("/GetStatement", 200, refusal("1019"));
+    }
+    flex.sync(&world, NOW).await.unwrap();
+    assert_eq!(flex.seen().len(), 3 + 9);
+
+    for (code, kind, exit) in [("1012", Kind::Auth, 77), ("1015", Kind::Auth, 77), ("1014", Kind::Setup, 78)] {
+        flex.then("/SendRequest", 200, refusal(code));
+        let failure = flex.sync(&world, NOW).await.unwrap_err();
+        assert_eq!((failure.kind, failure.exit_code()), (kind, exit));
+        assert_eq!(failure.code, format!("ibkr_{code}"));
+        assert_eq!(flex.seen().len(), 1);
+    }
+    // Five faults in a row end it, and so does the deadline.
+    for _ in 0..5 {
+        flex.then("/SendRequest", 500, "");
+    }
+    assert_eq!(flex.sync(&world, NOW).await.unwrap_err().code, "ibkr_http");
+    assert_eq!(flex.seen().len(), 5);
+    for _ in 0..100 {
+        flex.then("/GetStatement", 200, refusal("1019"));
+    }
+    let failure = flex.sync_within(&world, NOW, Duration::from_millis(200)).await.unwrap_err();
+    assert!(["ibkr_1019", "deadline"].contains(&failure.code.as_str()), "{failure}");
+    // What was saved before is still there.
+    assert_eq!(world.count("SELECT count(*) FROM holdings_snapshots"), 2);
+}
+
+#[tokio::test]
+async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved() {
+    let (world, flex) = world().await;
+    let day = |positions, trades, cash, movements, values| {
+        wrap(&statement("2025-12-19", &sections(positions, trades, cash, movements, values)))
+    };
+    let lots = POSITIONS.replace("SUMMARY", "LOT");
+    let split = POSITIONS.replacen("reportDate=\"2026-12-18\"", "reportDate=\"2026-12-17\"", 1);
+    let twice = format!("{POSITIONS}{POSITIONS}");
+    let us_dates = TRADES.replace("2026-12-10", "12/10/2026");
+    let unticked = POSITIONS.replace("costBasisPrice", "somethingElse");
+    let odd = POSITIONS.replace("3564.0425", "SECRET");
+    let one = statement("2025-12-19", &sections(POSITIONS, TRADES, CASH, MOVEMENTS, VALUES));
+    let refused = [
+        (wrap(&statement("2025-12-19", "<OpenPositions/><Trades/>")), "Cash Report, Cash Transactions, Net Asset"),
+        (wrap(""), "no statement"),
+        (wrap(&format!("{one}{one}")), "Breakout by Day"),
+        (wrap(&format!("{one}{}", one.replace("U1234567", "U7654321"))), "more than one account"),
+        (day(&lots, TRADES, CASH, MOVEMENTS, VALUES), "tick Summary"),
+        (day(&split, TRADES, CASH, MOVEMENTS, VALUES), "Breakout by Day"),
+        (day(&twice, TRADES, CASH, MOVEMENTS, VALUES), "a position twice"),
+        (day(&unticked, TRADES, CASH, MOVEMENTS, VALUES), "lacks the field costBasisPrice"),
+        (day(&odd, TRADES, CASH, MOVEMENTS, VALUES), "positionValue in IBKR's Open Positions"),
+        (day(POSITIONS, "<Order levelOfDetail=\"ORDER\"/>", CASH, MOVEMENTS, VALUES), "tick Executions"),
+        (day(POSITIONS, &us_dates, CASH, MOVEMENTS, VALUES), "yyyy-MM-dd"),
+        (day(POSITIONS, TRADES, "<CashReportCurrency currency=\"BASE_SUMMARY\"/>", MOVEMENTS, VALUES), "by currency"),
+        (day(POSITIONS, TRADES, CASH, "<CashTransaction levelOfDetail=\"SUMMARY\"/>", VALUES), "tick Detail"),
+        ("<html>SECRET</html>".into(), "not a Flex report"),
+        ("SECRET,1,2".into(), "set the format to XML"),
+    ];
+    for (report, why) in refused {
+        flex.gives(report);
+        let said = flex.sync(&world, NOW).await.unwrap_err().to_string();
+        assert!(said.contains(why) && !said.contains("SECRET"), "{why}: {said}");
+    }
+    for table in ["accounts", "holdings_snapshots", "holdings_reads", "trades", "brokerage_cash", "cash_movements"] {
+        assert_eq!(world.count(&format!("SELECT count(*) FROM {table}")), 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_that_holds_nothing_is_read_as_empty() {
+    let (world, flex) = world().await;
+    flex.gives(wrap(&statement("2025-12-19", &sections("", "", CASH, "", VALUES))));
+    let report = flex.sync(&world, NOW).await.unwrap();
+    assert_eq!((report.counts.holdings, report.counts.trades_new), (0, 0));
+    let account = &ask(&world, json!({ "query": "holdings" }), NOW)["accounts"][0];
+    assert_eq!((&account["day"], &account["holdings"]), (&json!("2026-12-18"), &json!([])));
+}
+
+#[tokio::test]
+async fn a_query_moved_to_another_account_reads_a_year_of_it_and_drops_the_first() {
+    let (world, flex) = world().await;
+    flex.sync(&world, NOW).await.unwrap();
+    flex.seen();
+    flex.gives(report().replace("U1234567", "U7654321").replace("transactionID=\"", "transactionID=\"9"));
+    flex.sync(&world, NOW).await.unwrap();
+    let asked: Vec<String> =
+        flex.seen().into_iter().filter(|(path, _)| path == "/SendRequest").map(|seen| seen.1).collect();
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].ends_with("&p=365"), "{asked:?}");
+    assert_eq!(world.count("SELECT count(*) FROM accounts WHERE source = 'ibkr'"), 2);
+    assert_eq!(world.count("SELECT count(*) FROM accounts WHERE source = 'ibkr' AND included = 1"), 1);
+}
+
+#[tokio::test]
+async fn health_watches_the_ibkr_run_its_report_and_its_token() {
+    let (mut world, flex) = world().await;
+    let problems = |world: &World, now: &str| ask(world, json!({ "query": "health" }), now)["problems"].to_string();
+    world.sync(RunKind::Regular).await.unwrap();
+    assert!(problems(&world, NOW).contains("the IBKR account has not been read yet"));
+    flex.sync(&world, NOW).await.unwrap();
+    let answer = ask(&world, json!({ "query": "health" }), NOW);
+    assert_eq!(answer["problems"], json!(["there is no backup"]));
+    assert!(answer["last_good_sync"]["ibkr"].is_string());
+    assert_eq!(answer["ibkr_token_expires_on"], "2027-12-01");
+
+    // A failure still shows after a bank sync that worked, and once.
+    flex.then("/SendRequest", 200, refusal("1012"));
+    flex.sync(&world, NOW).await.unwrap_err();
+    assert_eq!(problems(&world, NOW).matches("ibkr_1012").count(), 1);
+    world.sync(RunKind::Regular).await.unwrap();
+    assert_eq!(problems(&world, NOW).matches("ibkr_1012").count(), 1);
+
+    // IBKR answers, but with the same old report.
+    let later = "2026-12-24T22:00:00Z";
+    flex.sync(&world, later).await.unwrap();
+    assert!(problems(&world, later).contains("the newest report of Interactive Brokers is from 2026-12-18"));
+
+    let soon = SETTING.replace("2027-12-01", "2026-12-29");
+    world.settings = Settings::parse(&format!("{}{soon}", fixtures::SETTINGS)).unwrap();
+    assert!(problems(&world, NOW).contains("the IBKR token expires on 2026-12-29, in 10 days"));
+}
+
+#[tokio::test]
+async fn neither_the_token_nor_the_account_reaches_the_log_an_error_or_the_database() {
+    let (world, flex) = world().await;
+    let mut said = Vec::new();
+    let mut keep = |failure: Failure| said.extend([failure.to_string(), format!("{failure:?}")]);
+    flex.sync(&world, NOW).await.unwrap();
+    // The fake says the token back in every way it can.
+    flex.then("/SendRequest", 403, TOKEN);
+    keep(flex.sync(&world, NOW).await.unwrap_err());
+    flex.then("/SendRequest", 200, refusal(TOKEN));
+    keep(flex.sync(&world, NOW).await.unwrap_err());
+    flex.then("/GetStatement", 200, format!("<{TOKEN}"));
+    keep(flex.sync(&world, NOW).await.unwrap_err());
+    flex.then("/GetStatement", 200, report().replace("3564.0425", TOKEN));
+    keep(flex.sync(&world, NOW).await.unwrap_err());
+    // No answer at all: reqwest's own error names the whole URL.
+    let gone = Flex { url: "http://127.0.0.1:1".into(), token: TOKEN.into(), script: Arc::default() };
+    keep(gone.sync(&world, NOW).await.unwrap_err());
+
+    let log = world.log.lines().join("\n");
+    assert!(log.contains("sync ibkr: ok") && log.contains("a report from 2025-12-19 to 2026-12-18"), "{log}");
+    for secret in ["U1234567", "Interactive Brokers", "VTI", "3564", "12.5", "8618", "9.87"] {
+        assert!(!log.contains(secret), "{secret} is in the log: {log}");
+    }
+    said.push(log);
+    for text in &said {
+        assert!(!text.contains(TOKEN), "the token is in: {text}");
+    }
+    drop(world.conn);
+    for file in std::fs::read_dir(world.folder.path()).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        for secret in [TOKEN, "U1234567"] {
+            assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()), "{secret} is in a file");
+        }
+    }
+}

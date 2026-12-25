@@ -22,7 +22,7 @@ Rust, and a short Python script that is all that runs as root.
 | `mcp/kaylee/kaylee` | The `kaylee` command, in Python. The only code that runs as root |
 | `mcp/kaylee/src/` | The MCP server, below |
 | `mcp/kaylee/example.env` | Every setting of the server, with what it does. Installed as `/usr/share/kaylee/kaylee.env` |
-| `finance/` | `kaylee-finance`, its own crate: the Redbark client, the database and the sync; `query/` and `serve.rs`, the read service; `dashboard/`, its pages. [finance.md](finance.md) |
+| `finance/` | `kaylee-finance`, its own crate: the Redbark client, `ibkr/` for Interactive Brokers, the database and the sync; `query/` and `serve.rs`, the read service; `dashboard/`, its pages. [finance.md](finance.md) |
 | `deploy/bin/` | The scripts in `/usr/lib/kaylee`: `rc-run.sh` keeps Claude running, `rc-reap.sh` stops one that was left over, `rc-panelog.sh` keeps the pane's log; `setup.sh`, `service.sh` and `finance.sh` are the `kaylee` commands; `unlock-mail.sh` and `claude-mail.sh` are for mail. `common.sh` is shared by setup, service, finance and unlock-mail |
 | `deploy/systemd/`, `deploy/share/` | The units, and the files that setup copies |
 | `deploy/finance/` | Kaylee Finance's system user and folders, for `sysusers.d` and `tmpfiles.d` |
@@ -69,6 +69,9 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 - **Only `finance/src/redbark/client.rs` talks to Redbark**, with GET only, to the paths in its `ALLOWED` list. Only
   `kaylee-finance` links it; the MCP server never holds the Redbark key. Its errors keep Redbark's code and request id,
   never an answer's text, and its log has no amounts, descriptions, account names or keys ([finance.md](finance.md)).
+- **Only `finance/src/ibkr/client.rs` talks to Interactive Brokers**, with GET only, to its fixed addresses. IBKR takes
+  the token in the URL, so no URL is ever logged or put in an error. `ibkr/mod.rs` reads the report into the same
+  holdings and trades as Redbark's, and `ibkr/sync.rs` saves them.
 - **Only `finance/src/query/` reads the bank data**, from a connection opened read only and `query_only`, and only for the
   kinds in `KINDS`. Each kind's parameters are a struct that refuses unknown fields; values are bound, never spliced
   into SQL. `finance/src/serve.rs` answers on the socket only the user that `owner_uid` names, and the MCP server's
@@ -95,7 +98,7 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 
 The tests run the real code against fakes of what is outside: a fake AuthKit, T3, Aboard and mail app in Rust, and fake
 commands for the scripts. Put a test next to the fakes it needs: `tests/` for the server over HTTP, `t3/tests/` for T3,
-`mail/tests.rs` for mail, `projects/tests.rs` for approvals, `finance/src/tests/` for the sync against a fake Redbark and for the read service, `tests/finance.rs` for the tools against a fake service, and a `mod tests` at the end of a file for a small unit
+`mail/tests.rs` for mail, `projects/tests.rs` for approvals, `finance/src/tests/` for the syncs against a fake Redbark and a fake IBKR and for the read service, `tests/finance.rs` for the tools against a fake service, and a `mod tests` at the end of a file for a small unit
 such as `limit.rs` or `mail/text.rs`.
 
 **Worth adding:**

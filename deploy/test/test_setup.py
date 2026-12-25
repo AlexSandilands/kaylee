@@ -66,6 +66,10 @@ case "$name $*" in
     "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service")
         [[ ! -e $FAKE/check-fails ]] || exit 1
         printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=0\n' "$(date +%s)" >"$FAKE/show-kaylee-finance-sync@check.service" ;;
+    "sudo /usr/bin/systemctl start kaylee-finance-ibkr.service")
+        [[ ! -e $FAKE/ibkr-fails ]] || exit 1
+        printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=%s\n' "$(date +%s)" "$(cat "$FAKE/ibkr-code" 2>/dev/null || echo 0)" \
+            >"$FAKE/show-kaylee-finance-ibkr.service" ;;
     "sudo /usr/bin/systemctl enable --now "*)
         for unit in "${@:4}"; do touch "$FAKE/system-enabled-$unit" "$FAKE/system-active-$unit"; done ;;
     "systemctl is-enabled --quiet "*) [[ -e $FAKE/system-enabled-${!#} ]] ;;
@@ -648,7 +652,8 @@ class FinanceSetup(ScriptTest):
         self.forget_calls()
         output = self.run_script("setup finance", ["y"] * 6)
         self.assertNotIn("[y/N] ", output)
-        self.assertNotIn("systemd-creds", output)
+        # But it still says how a new key goes in, as `kaylee status` sends people here for that.
+        self.assertIn(command, output)
         self.assertEqual(self.calls("sudo"), [])
 
     def test_the_settings_are_never_overwritten(self):
@@ -767,6 +772,82 @@ class FinanceSetup(ScriptTest):
 
         (self.fake / "system-enabled-kaylee-finance-backup.timer").unlink()
         self.assertIn("kaylee-finance-backup.timer is off", self.run_script("status finance", works=False))
+
+    def with_ibkr(self, expires="2099-01-01"):
+        """Settings with an account that is read from Interactive Brokers."""
+        self.etc.mkdir(parents=True, exist_ok=True)
+        settings = (REPO / "finance/example.toml").read_text()
+        for line in ("[ibkr]", 'query_id = "123456"', 'source = "ibkr"'):
+            self.assertIn(f"#{line}\n", settings)
+        settings = settings.replace('#[[account]]\n#name = "IBKR"\n#role = "brokerage"\n#source', '[[account]]\nname = "IBKR"\nrole = "brokerage"\nsource')
+        settings = settings.replace("#[ibkr]", "[ibkr]").replace("#query_id", "query_id")
+        settings = settings.replace('#token_expires_on = "2027-12-19"', f'token_expires_on = "{expires}"')
+        (self.etc / "finance.toml").write_text(settings.replace('#key_expires_on = "2027-12-19"', 'key_expires_on = "2099-01-01"'))
+
+    def test_an_account_at_ibkr_is_set_up_too(self):
+        command = (
+            'systemd-ask-password -n "IBKR token:" | sudo systemd-creds encrypt --name=ibkr-flex-token - '
+            "/etc/credstore.encrypted/ibkr-flex-token"
+        )
+        start = "sudo /usr/bin/systemctl start kaylee-finance-ibkr.service"
+        enable = "sudo /usr/bin/systemctl enable --now kaylee-finance-ibkr.timer"
+        # Nothing about it without such an account.
+        self.assertNotIn("IBKR token", self.run_script("setup finance", FINANCE_ALL))
+        self.assertNotIn("ibkr", " ".join(self.calls("sudo")))
+        self.with_ibkr()
+        # A run that fails leaves its timer off, and the rest as it was.
+        self.set("ibkr-fails", "")
+        output = self.run_script("setup finance", ["y", "y"])
+        self.assertIn(command, output)
+        self.assertIn("journalctl -u kaylee-finance-ibkr.service", output)
+        self.assertIn("The IBKR account is not read yet", output)
+        self.assertIn(start, self.calls("sudo"))
+        self.assertNotIn(enable, self.calls("sudo"))
+        (self.fake / "ibkr-fails").unlink()
+        # A run that found another sync at work read nothing, though systemd calls it a success.
+        self.set("ibkr-code", "75")
+        self.assertIn("nothing was read", self.run_script("setup finance", ["y", "y"]))
+        self.assertNotIn(enable, self.calls("sudo"))
+        (self.fake / "ibkr-code").unlink()
+        self.assertIn("ok     the IBKR account was read", self.run_script("setup finance", ["y"] * 3))
+        self.assertIn(enable, self.calls("sudo"))
+        # Again: nothing to ask, and how a new token goes in.
+        self.forget_calls()
+        output = self.run_script("setup finance")
+        self.assertNotIn("[y/N] ", output)
+        self.assertIn(command, output)
+        self.assertEqual(self.calls("sudo"), [])
+
+    def test_status_of_an_account_at_ibkr(self):
+        self.run_script("setup finance", FINANCE_ALL)
+        for unit in ("sync@regular", "sync@reread", "backup", "ibkr"):
+            self.ran(f"kaylee-finance-{unit}.service", 1)
+        self.with_ibkr()
+        output = self.run_script("status finance", works=False)
+        self.assertIn("kaylee-finance-ibkr.timer is off", output)
+        self.set("system-enabled-kaylee-finance-ibkr.timer", "")
+        output = self.run_script("status finance")
+        self.assertIn("ibkr:     60 minutes ago, ok", output)
+        self.assertIn("token:    expires 2099-01-01", output)
+        # Redbark has no brokerage account to read then.
+        self.assertNotIn("holdings:", output)
+        self.assertIn("All well", output)
+        self.ran("kaylee-finance-ibkr.service", 1, "exit-code", 77)
+        self.assertIn("IBKR refused the token", self.run_script("status finance", works=False))
+        self.ran("kaylee-finance-ibkr.service", 1, "exit-code", 78)
+        self.assertIn("Flex query need a fix", self.run_script("status finance", works=False))
+        self.ran("kaylee-finance-ibkr.service", 1)
+        self.with_ibkr(expires="2026-01-01")
+        self.assertIn("the IBKR token expired on 2026-01-01", self.run_script("status finance", works=False))
+
+    def test_the_ibkr_timer_is_stopped_for_a_restore_and_named_by_remove(self):
+        backup = "/var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
+        self.assertIn("start kaylee-finance-ibkr.service", self.run_script("finance ibkr"))
+        self.set("system-enabled-kaylee-finance-ibkr.timer", "")
+        output = self.run_script(f"finance restore {backup}")
+        for verb in ("stop", "start"):
+            self.assertIn(f"sudo /usr/bin/systemctl {verb} {FINANCE_TIMERS} kaylee-finance-ibkr.timer", output)
+        self.assertEqual(self.calls("sudo"), [])
 
     def test_the_finance_commands_only_show_what_to_run(self):
         self.assertIn(

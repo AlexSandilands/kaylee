@@ -78,6 +78,14 @@ pub fn money(minor: i64, currency: &str) -> String {
     format!("{sign}{}.{:0width$}", whole / unit, whole % unit, width = places as usize)
 }
 
+/// A price with every digit it has, and at least the currency's own: "21.05000" usd is "21.05", "285.5" is "285.50".
+pub fn price(exact: &str, currency: &str) -> String {
+    let places = decimals(currency) as usize;
+    let (whole, fraction) = exact.split_once('.').unwrap_or((exact, ""));
+    let fraction = format!("{:0<places$}", fraction.trim_end_matches('0'));
+    if fraction.is_empty() { whole.to_owned() } else { format!("{whole}.{fraction}") }
+}
+
 /// A decimal amount the caller gave, such as "20" or "20.5", in thousandths of a unit (20500), so that it fits a
 /// currency with 0, 2 or 3 decimals alike. Only digits and one point: no sign, no exponent, nothing a float could
 /// round.

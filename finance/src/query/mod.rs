@@ -116,12 +116,11 @@ pub fn answer(ctx: &Ctx, question: &Value) -> Answer {
     };
     // Holdings come from their own daily run, and the bank data from the regular and reread runs: neither makes
     // the other look fresh.
-    let (kinds, hours) = if kind == "holdings" {
-        (&["holdings"][..], HOLDINGS_STALE_HOURS)
+    let (as_of, hours) = if kind == "holdings" {
+        (last_holdings_sync(ctx.conn)?, HOLDINGS_STALE_HOURS)
     } else {
-        (&["regular", "reread"][..], STALE_HOURS)
+        (last_good_sync(ctx.conn, &["regular", "reread"])?, STALE_HOURS)
     };
-    let as_of = last_good_sync(ctx.conn, kinds)?;
     let stale = as_of.is_none_or(|at| ctx.now.duration_since(at).as_hours() >= hours);
     data.insert("as_of".into(), json!(as_of.map(|at| at.to_string())));
     data.insert("stale".into(), json!(stale));
@@ -146,6 +145,17 @@ pub fn last_good_sync(conn: &Connection, kinds: &[&str]) -> Answer<Option<Timest
         |row| row.get(0),
     )?;
     Ok(at.and_then(|at| at.parse().ok()))
+}
+
+/// The same for brokerage accounts. Redbark's and IBKR's are read by runs of their own, so with both, the older of
+/// the two dates the answer.
+fn last_holdings_sync(conn: &Connection) -> Answer<Option<Timestamp>> {
+    let mut query = conn.prepare("SELECT DISTINCT source FROM accounts WHERE included = 1 AND role = 'brokerage'")?;
+    let sources: Vec<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let ended =
+        sources.iter().map(|source| last_good_sync(conn, &[if source == "ibkr" { "ibkr" } else { "holdings" }]));
+    // None, for one that has never worked, is the smallest.
+    Ok(ended.collect::<Answer<Vec<_>>>()?.into_iter().min().flatten())
 }
 
 /// `from` and `to`, both `YYYY-MM-DD` and both counted, at most `MOST_DAYS` apart.
@@ -173,6 +183,8 @@ pub struct Account {
     pub role: String,
     pub kind: Option<String>,
     pub currency: Option<String>,
+    /// `redbark` or `ibkr`: where it is read from.
+    pub source: String,
 }
 
 impl Account {
@@ -184,7 +196,7 @@ impl Account {
 /// The included accounts: everyday first, then savings, cards and brokerage.
 pub fn included(conn: &Connection) -> Answer<Vec<Account>> {
     let mut query = conn.prepare(
-        "SELECT id, name, nickname, role, type, currency FROM accounts WHERE included = 1
+        "SELECT id, name, nickname, role, type, currency, source FROM accounts WHERE included = 1
          ORDER BY CASE role WHEN 'everyday' THEN 0 WHEN 'savings' THEN 1 WHEN 'card' THEN 2 ELSE 3 END, name, id",
     )?;
     let rows = query.query_map([], |row| {
@@ -195,6 +207,7 @@ pub fn included(conn: &Connection) -> Answer<Vec<Account>> {
             role: row.get(3)?,
             kind: text::clean_opt(row.get::<_, Option<String>>(4)?.as_deref()),
             currency: row.get(5)?,
+            source: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

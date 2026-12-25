@@ -13,11 +13,13 @@ pub type Result<T, E = Failure> = std::result::Result<T, E>;
 pub enum Kind {
     /// The settings, the key file or the folders. The owner fixes these.
     Setup,
-    /// Redbark refused the key: 401 or 403. Never retried.
+    /// Redbark refused the key (401 or 403), or IBKR the token. Never retried.
     Auth,
     /// Redbark answered with another error.
     Redbark,
-    /// Redbark's answer was not what its documentation describes.
+    /// IBKR answered with another error.
+    Ibkr,
+    /// An answer was not in the form this knows.
     Shape,
     /// No answer: a timeout, a dropped connection, or retries used up.
     Network,
@@ -32,7 +34,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub kind: Kind,
-    /// Redbark's error code, or one of ours such as `timeout` or `bad_shape`.
+    /// Redbark's error code, IBKR's as `ibkr_1019`, or one of ours such as `timeout` or `bad_shape`.
     pub code: String,
     pub request_id: Option<String>,
     detail: String,

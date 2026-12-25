@@ -31,15 +31,16 @@ in Rust that starts T3 threads and Aboard tasks, reads and files mail, and reads
 - **Keep secrets and `*.local.env` files out of commits.** They are git-ignored. CI fails on anything that looks like a
   Redbark key; tests make theirs at run time.
 - **Finance is read only by design** ([finance](docs/finance.md)). Nothing may move money or change anything at the bank:
-  the Redbark client sends GET only, to the paths in its list, and a key with more than read scopes is refused. Only
-  the sync ever holds the Redbark key, and nothing logs an amount, a description, an account name or the key. The MCP
+  the Redbark and Interactive Brokers clients send GET only, to the addresses in their lists, and a Redbark key with
+  more than read scopes is refused. Only the unit that uses it ever holds the Redbark key or IBKR's token, and nothing
+  logs an amount, a description, an account name, the key or the token. The MCP
   server only asks the read service's fixed questions over its socket, which answers the owner's user alone; if it
   is set up, signed-in remote callers can read the bank data.
 
 ## Layout
 
 - `mcp/kaylee/`: the MCP server (`src/`), the root script `kaylee`, and `example.env` with every setting.
-- `finance/`: `kaylee-finance`, which reads bank data from Redbark into a local database. Its own crate.
+- `finance/`: `kaylee-finance`, which reads bank data from Redbark, and a brokerage account from IBKR, into a local database. Its own crate.
 - `deploy/bin/`: the scripts behind `kaylee setup`, `status`, `restart`, `remove`, `finance` and Remote Control;
   `deploy/systemd/` and `deploy/share/` the units and the files setup copies; `deploy/finance/` Kaylee Finance's user
   and folders; `deploy/test/` their tests.
