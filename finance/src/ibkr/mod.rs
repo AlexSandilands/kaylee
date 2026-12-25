@@ -93,13 +93,6 @@ impl Report {
             .attribute("accountId")
             .filter(|number| !number.is_empty())
             .ok_or_else(|| Failure::shape("IBKR's report does not say which account it is of"))?;
-        // The account a row names is not kept, so one of another account could not be found again later.
-        if statement
-            .descendants()
-            .any(|row| row.attribute("accountId").is_some_and(|id| !id.is_empty() && id != number))
-        {
-            return Err(Failure::shape("IBKR's report has a row of another account in it"));
-        }
         let account = account_id(number, key);
 
         let section = |name: &str| statement.children().find(|node| node.has_tag_name(name));
@@ -107,6 +100,12 @@ impl Report {
             SECTIONS.iter().filter(|(name, _)| section(name).is_none()).map(|(_, shown)| *shown).collect();
         if !missing.is_empty() {
             return Err(Failure::setup(format!("add these sections to the Flex query: {}", missing.join(", "))));
+        }
+        // The account a row names is not kept, so one of another account could not be found again later.
+        let mut read = SECTIONS.iter().map(|(name, _)| *name).chain(["AccountInformation"]).filter_map(section);
+        let another = |id: &str| !id.is_empty() && id != number;
+        if read.any(|node| node.descendants().any(|row| row.attribute("accountId").is_some_and(another))) {
+            return Err(Failure::shape("IBKR's report has a row of another account in it"));
         }
         let rows = |name: &str, row: &str, shown: &'static str| -> Vec<Row> {
             let found = section(name).into_iter().flat_map(|node| node.children());
@@ -159,8 +158,10 @@ impl Report {
         let info = statement.children().find(|node| node.has_tag_name("AccountInformation"));
         let info = info.map(|node| Row { node, section: "Account Information" });
         let values = values.iter().map(|row| day_value(row, info.as_ref())).collect::<Result<Vec<_>>>()?;
-        // One before the period would do no harm, but a later one is not known yet.
-        if values.iter().any(|value| value.day > to) {
+        let trades = trades.iter().map(|row| trade(row, &account)).collect::<Result<Vec<_>>>()?;
+        // One before the period would do no harm, but a later one is not known yet. Settling can be
+        // later, and that may be the only date a cash transaction has.
+        if values.iter().map(|value| value.day).chain(trades.iter().map(|trade| trade.trade_date)).any(|day| day > to) {
             return Err(Failure::shape("the dates in IBKR's report do not fit together"));
         }
         let base_currency = match values.iter().max_by_key(|value| value.day) {
@@ -173,7 +174,7 @@ impl Report {
             to,
             day,
             holdings,
-            trades: trades.iter().map(|row| trade(row, &account)).collect::<Result<_>>()?,
+            trades,
             cash: cash.iter().map(cash_held).collect::<Result<_>>()?,
             movements: movements.iter().map(movement).collect::<Result<_>>()?,
             values,

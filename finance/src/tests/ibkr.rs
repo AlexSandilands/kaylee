@@ -394,6 +394,7 @@ async fn a_query_that_would_give_wrong_numbers_is_refused_and_nothing_is_saved()
         (report().replace("reportDate=\"2026-12-18\"", "reportDate=\"2026-12-28\""), "do not fit together"),
         (report().replace("fromDate=\"2025-12-19\"", "fromDate=\"2026-12-19\""), "do not fit together"),
         (report().replace("2026-12-18", "2026-12-28"), "in the future"),
+        (report().replace("tradeDate=\"2026-12-10\"", "tradeDate=\"2026-12-28\""), "do not fit together"),
         (report().replace("reportDate=\"2026-12-17\"", "reportDate=\"2026-12-28\""), "do not fit together"),
         (
             report().replacen("<CashTransaction accountId=\"U1234567\"", "<CashTransaction accountId=\"U7\"", 1),
