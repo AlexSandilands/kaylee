@@ -363,10 +363,25 @@ impl Settings {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use super::*;
+
+    #[test]
+    fn a_redbark_brokerage_is_found_by_its_id_if_it_has_one_and_else_by_a_name() {
+        let with =
+            |id: &str| Settings::parse(&format!("[[account]]\nname = \"Shares\"\nrole = \"brokerage\"\n{id}")).unwrap();
+        let named = with("");
+        assert!(named.has_redbark_brokerage("acct_a", &[Some("Other"), Some("Shares")]));
+        assert!(!named.has_redbark_brokerage("acct_a", &[Some("Other"), None]));
+        // Renamed in Redbark since the last sync.
+        let by_id = with("id = \"acct_a\"");
+        assert!(by_id.has_redbark_brokerage("acct_a", &[Some("Other"), None]));
+        assert!(!by_id.has_redbark_brokerage("acct_b", &[Some("Shares"), None]));
+    }
+
     /// However the file is written.
     #[test]
     fn the_facts_for_the_scripts() {
-        let facts = |text: &str| super::Settings::parse(text).unwrap().facts();
+        let facts = |text: &str| Settings::parse(text).unwrap().facts();
         let lines = "[[account]]\nname = \"S\"\nrole = \"savings\"\n";
         assert_eq!(facts(lines), "ibkr=no\nredbark_brokerage=no\n");
         let both = "account = [{\n name = 'I',\n role = 'brokerage', source = 'ibkr',\n}, {name='R', role='brokerage'}]\n\
@@ -376,8 +391,6 @@ mod tests {
             "ibkr=yes\nredbark_brokerage=yes\nkey_expires_on=2098-01-01\ntoken_expires_on=2099-01-01\n"
         );
     }
-
-    use super::*;
 
     const EXAMPLE: &str = r#"
 [redbark]

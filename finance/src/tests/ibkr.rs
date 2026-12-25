@@ -732,25 +732,20 @@ async fn an_answer_never_mixes_two_reports() {
 }
 
 #[tokio::test]
-async fn health_dates_and_ages_the_holdings_by_the_same_snapshot() {
+async fn a_newer_report_with_older_positions_does_not_make_the_saved_ones_look_fresh() {
     let (world, flex) = world().await;
     flex.sync(&world, NOW).await.unwrap();
-    // Three days later, positions of a day before those saved. Answers still show the newer ones.
     let older = POSITIONS.replace("2026-12-18", "2026-12-17");
     let report = wrap(&statement("2025-12-19", &sections(&older, TRADES, CASH, MOVEMENTS, VALUES)));
     flex.gives(report.replace("toDate=\"2026-12-18\"", "toDate=\"2026-12-21\""));
     let later = "2026-12-21T22:00:00Z";
-    flex.sync(&world, later).await.unwrap();
+    assert_eq!(flex.sync(&world, later).await.unwrap_err().code, "older_report");
+    let answer = ask(&world, json!({ "query": "holdings" }), later);
+    assert_eq!((&answer["stale"], &answer["accounts"][0]["cash_day"]), (&json!(true), &json!("2026-12-18")));
     let health = ask(&world, json!({ "query": "health" }), later);
     let accounts = health["accounts"].as_array().unwrap();
     let account = accounts.iter().find(|account| account["name"] == "Interactive Brokers").unwrap();
-    let holdings = ask(&world, json!({ "query": "holdings" }), later)["accounts"][0].clone();
-    assert_eq!(account["holdings_day"], "2026-12-18");
-    assert_eq!(
-        (&account["holdings_day"], &account["holdings_fetched_at"]),
-        (&holdings["day"], &holdings["fetched_at"])
-    );
-    assert_eq!(account["stale"], true);
+    assert_eq!((&account["holdings_day"], &account["stale"]), (&json!("2026-12-18"), &json!(true)));
 }
 
 #[tokio::test]

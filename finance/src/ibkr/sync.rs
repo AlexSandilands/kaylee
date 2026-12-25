@@ -64,12 +64,20 @@ impl FlexSync<'_> {
         // weekends and holidays can take some days off its start for good.
         let earliest = report.to.checked_sub((MOST_DAYS - 1).days()).unwrap_or(report.to);
         let last = newest(self.conn, Some(&report.account))?;
-        // An older one would put back what IBKR has corrected since.
-        if last.is_some_and(|last| report.to < last) {
+        // An older one would put back what IBKR has corrected since. One with older positions would leave the newer ones
+        // in the answers, looking as if they were read again.
+        let positions: Option<String> = self.conn.query_row(
+            "SELECT max(day) FROM holdings_reads WHERE account_id = ?1",
+            [&report.account],
+            |row| row.get(0),
+        )?;
+        let positions = positions.and_then(|day| day.parse::<Date>().ok());
+        if last.is_some_and(|last| report.to < last) || positions.is_some_and(|last| report.day < last) {
             return Err(Failure::new(
                 Kind::Ibkr,
                 "older_report",
-                "IBKR gave a report older than the last one saved, so it was not saved. The next run tries again",
+                "IBKR gave a report older than the last one saved, or with older positions, so it was not saved. \
+                 The next run tries again",
             ));
         }
         let leaves_gap = last.is_some_and(|last| {
