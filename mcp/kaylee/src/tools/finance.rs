@@ -145,7 +145,9 @@ impl Kaylee {
     }
 
     /// What each brokerage account holds (quantity, prices, market value, unrealized gain or loss), its value
-    /// each day, and its trades over a range, newest first. Per currency; nothing is converted. An account read
+    /// each day, and its trades over a range, newest first. Per currency; nothing is converted. A null value or
+    /// gain is not known, not zero: if a total's holdings_without_value or holdings_without_pnl, or a day's
+    /// holdings_without_value, is above 0, that sum lacks as many holdings, so say it is incomplete. An account read
     /// from Interactive Brokers also has its cash, its dividends, tax, fees and deposits, and account_value: what
     /// all of it was worth each day, in its base currency as IBKR converted it. `day` is the day the holdings are
     /// of, usually the last trading day, and `cash_day` the day of the cash.

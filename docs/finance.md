@@ -409,6 +409,9 @@ change anything at a bank, and all are marked read only.
   are both, stale after 48 hours. Each account's `day` is the day its holdings are of, and `cash_day` the day of its
   cash. An IBKR account that was never read, or whose newest report is more than 6 days old, makes the answer stale too,
   however lately it was fetched.
+- **Incomplete totals say so.** A broker can leave out what a holding is worth or has gained, as for one moved in
+  without its cost. That amount is null, not zero. Each total has `holdings_without_value` and `holdings_without_pnl`,
+  and each day of the history `holdings_without_value`: how many holdings the sum lacks. A sum of none is null.
 - **Ranges** are New Zealand days, both ends counted, at most 366 days.
 - **Transfers** between included accounts (the same amount out of one and into another, at most 3 days apart) are
   left out of spending and of subscriptions, and counted apart.
@@ -455,7 +458,9 @@ The read service also draws three pages, for the owner to look at in a browser o
 - **Health**: the same as `kaylee_finance_health`.
 
 It asks the same fixed questions as the tools, in the same process, so it reads what they read and nothing else.
-"Hide amounts" blurs every amount, for showing the screen to someone; the browser remembers it.
+A total that lacks a holding's value or gain says so. It has no chart, and the charts leave out days that lacked a value.
+"Hide amounts" blurs every amount, for showing the screen to someone; the browser remembers it. It blurs the quantity of
+a trade too, as that of a currency conversion is money.
 
 **Turn it on** with both settings in `finance.toml`'s `[dashboard]`, then put it on the tailnet:
 

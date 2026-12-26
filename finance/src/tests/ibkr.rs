@@ -133,7 +133,7 @@ impl Flex {
         self.script.lock().unwrap().next.push((path, status, body.into()));
     }
 
-    fn gives(&self, report: String) {
+    pub fn gives(&self, report: String) {
         self.script.lock().unwrap().report = report;
     }
 
@@ -268,6 +268,46 @@ async fn the_holdings_question_shows_each_position_once_with_its_exact_price_and
         "SELECT count(*) FROM holdings_snapshots WHERE raw_json LIKE '%U1234567%' OR account_id LIKE '%1234567%'",
     );
     assert_eq!(dump, 0);
+}
+
+/// The whole report, with two more holdings in USD: one with no known gain, and one with no value either.
+pub fn report_with_unknowns() -> String {
+    let more = |id: &str, symbol: &str, value: &str| {
+        format!(
+            "<OpenPosition currency=\"USD\" assetCategory=\"STK\" symbol=\"{symbol}\" conid=\"{id}\" \
+             reportDate=\"2026-12-18\" position=\"10\" markPrice=\"\" positionValue=\"{value}\" costBasisPrice=\"\" \
+             fifoPnlUnrealized=\"\" levelOfDetail=\"SUMMARY\" />"
+        )
+    };
+    let positions = format!("{POSITIONS}{}{}", more("1", "MOVED", "100"), more("2", "HALTED", ""));
+    wrap(&statement("2025-12-19", &sections(&positions, TRADES, CASH, MOVEMENTS, VALUES)))
+}
+
+#[tokio::test]
+async fn a_total_says_how_many_holdings_it_lacks_and_an_unknown_amount_is_not_zero() {
+    let (world, flex) = world().await;
+    flex.gives(report_with_unknowns());
+    flex.sync(&world, NOW).await.unwrap();
+    let account = &ask(&world, json!({ "query": "holdings" }), NOW)["accounts"][0];
+    assert_eq!(
+        account["totals"],
+        json!([
+            { "currency": "nzd", "market_value": "1965.00", "holdings_without_value": 0,
+              "unrealized_pnl": "135.00", "holdings_without_pnl": 0 },
+            { "currency": "usd", "market_value": "3664.04", "holdings_without_value": 1,
+              "unrealized_pnl": "932.73", "holdings_without_pnl": 2 },
+        ])
+    );
+    let history = account["history"].as_array().unwrap();
+    let lacking: Vec<&Value> = history.iter().map(|point| &point["holdings_without_value"]).collect();
+    assert_eq!(lacking, [&json!(0), &json!(1)]);
+
+    // The only holding in a currency: its total is not known, rather than 0.
+    let alone = report().replace("fifoPnlUnrealized=\"135\"", "fifoPnlUnrealized=\"\"");
+    flex.gives(alone);
+    flex.sync(&world, NOW).await.unwrap();
+    let total = &ask(&world, json!({ "query": "holdings" }), NOW)["accounts"][0]["totals"][0];
+    assert_eq!((&total["market_value"], &total["unrealized_pnl"]), (&json!("1965.00"), &json!(null)));
 }
 
 #[tokio::test]
@@ -602,16 +642,23 @@ async fn the_base_currency_comes_from_each_day_or_the_account_and_is_never_guess
     assert_eq!(world.count("SELECT count(*) FROM accounts WHERE source = 'ibkr' AND currency = 'nzd'"), 1);
 }
 
+/// NZD 1,000 sold for USD.
+fn conversion(id: &str, net: &str) -> String {
+    format!(
+        "<Trade currency=\"USD\" assetCategory=\"CASH\" symbol=\"NZD.USD\" tradeDate=\"2026-12-1{id}\" \
+         transactionID=\"{id}\" buySell=\"SELL\" quantity=\"-1000\" tradePrice=\"0.58\" proceeds=\"580\" \
+         netCash=\"{net}\" settleDateTarget=\"\" ibCommission=\"\" ibCommissionCurrency=\"\" levelOfDetail=\"EXECUTION\" />"
+    )
+}
+
+/// The whole report, with a currency conversion as its only trade.
+pub fn report_with_a_conversion() -> String {
+    wrap(&statement("2025-12-19", &sections(POSITIONS, &conversion("1", "579"), CASH, MOVEMENTS, VALUES)))
+}
+
 #[tokio::test]
 async fn a_currency_conversion_has_its_amount_and_may_have_no_commission() {
     let (world, flex) = world().await;
-    let conversion = |id: &str, net: &str| {
-        format!(
-            "<Trade currency=\"USD\" assetCategory=\"CASH\" symbol=\"NZD.USD\" tradeDate=\"2026-12-1{id}\" \
-             transactionID=\"{id}\" buySell=\"SELL\" quantity=\"-1000\" tradePrice=\"0.58\" proceeds=\"580\" \
-             netCash=\"{net}\" settleDateTarget=\"\" ibCommission=\"\" ibCommissionCurrency=\"\" levelOfDetail=\"EXECUTION\" />"
-        )
-    };
     // Without the proceeds its amount is not known, and 0 would be wrong.
     for (proceeds, why) in [("", "lacks the field proceeds"), ("proceeds=\"\"", "the field proceeds in")] {
         let trade = conversion("1", "0").replace("proceeds=\"580\"", proceeds);

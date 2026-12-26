@@ -195,8 +195,10 @@ async fn the_holdings_question_gives_the_newest_snapshot_its_history_and_trades(
     assert_eq!(
         account["totals"],
         json!([
-            { "currency": "nzd", "market_value": "1965.00", "unrealized_pnl": "135.00" },
-            { "currency": "usd", "market_value": "3564.01", "unrealized_pnl": "932.75" },
+            { "currency": "nzd", "market_value": "1965.00", "holdings_without_value": 0,
+              "unrealized_pnl": "135.00", "holdings_without_pnl": 0 },
+            { "currency": "usd", "market_value": "3564.01", "holdings_without_value": 0,
+              "unrealized_pnl": "932.75", "holdings_without_pnl": 0 },
         ])
     );
     let trades: Vec<&str> = account["trades"].as_array().unwrap().iter().map(|t| t["date"].as_str().unwrap()).collect();
@@ -211,7 +213,10 @@ async fn the_holdings_question_gives_the_newest_snapshot_its_history_and_trades(
     let account = &answer["accounts"][0];
     assert_eq!(account["day"], "2026-12-20");
     assert_eq!(account["history"].as_array().unwrap().len(), 4);
-    assert_eq!(account["history"][3], json!({ "date": "2026-12-20", "currency": "usd", "market_value": "3600.01" }));
+    assert_eq!(
+        account["history"][3],
+        json!({ "date": "2026-12-20", "currency": "usd", "market_value": "3600.01", "holdings_without_value": 0 })
+    );
     assert_eq!(account["trades"].as_array().unwrap().len(), 3);
 
     let refused = |question| ask(&world, question, NOW).unwrap_err().0;
@@ -219,6 +224,28 @@ async fn the_holdings_question_gives_the_newest_snapshot_its_history_and_trades(
     assert!(said.contains("account number 1 is not a brokerage account"), "{said}");
     assert!(refused(json!({ "query": "holdings", "from": "2026-01-01" })).contains("give both"));
     assert!(refused(json!({ "query": "holdings", "to": "2026-12-01", "sql": "1" })).contains("unknown field"));
+}
+
+#[tokio::test]
+async fn a_holding_without_any_amounts_is_counted_under_its_own_currency() {
+    let world = with_brokerage().await;
+    world.fake.with(|data| {
+        for field in ["average_price", "current_price", "market_value", "unrealized_pnl"] {
+            data.holdings[1][field] = json!(null);
+        }
+    });
+    world.sync(RunKind::Holdings).await.unwrap();
+    let account = &ask(&world, json!({ "query": "holdings" }), NOW).unwrap()["accounts"][0];
+    assert_eq!(
+        account["totals"][0],
+        json!({ "currency": "nzd", "market_value": null, "holdings_without_value": 1,
+                "unrealized_pnl": null, "holdings_without_pnl": 1 })
+    );
+    assert_eq!(account["totals"][1]["market_value"], "3564.01");
+    assert_eq!(
+        account["history"][0],
+        json!({ "date": "2026-12-19", "currency": "nzd", "market_value": null, "holdings_without_value": 1 })
+    );
 }
 
 #[tokio::test]

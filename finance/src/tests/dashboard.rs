@@ -347,6 +347,54 @@ async fn the_pages_match_their_snapshots() {
     assert!(overview_now().contains(">Cash, "));
 }
 
+/// The overview of an account at IBKR with this report, and no other brokerage.
+async fn overview_of(report: String) -> String {
+    let mut world = World::new().await;
+    world.settings = Settings::parse(&format!("{}{}", fixtures::SETTINGS, ibkr::SETTING)).unwrap();
+    let flex = ibkr::Flex::start("111122223333").await;
+    flex.gives(report);
+    flex.sync(&world, NOW).await.unwrap();
+    let conn = query::open_read_only(&world.folder.path().join("finance.db")).unwrap();
+    let backups = world.folder.path().join("backups");
+    let ctx = Ctx { conn: &conn, settings: &world.settings, now: NOW.parse().unwrap(), backups: &backups };
+    pages::overview(&ctx).unwrap()
+}
+
+#[tokio::test]
+async fn hide_amounts_covers_what_was_converted_between_currencies() {
+    let page = overview_of(ibkr::report_with_a_conversion()).await;
+    let row = page.split("Sell NZD.USD").nth(1).expect("the conversion").split("</tr>").next().unwrap();
+    assert!(row.contains("<span class=\"amt\">1000</span> at "), "{row}");
+    // Nothing with a digit is left once what the switch hides is taken out.
+    let shown: String =
+        row.split("<span class=\"amt").map(|part| part.split_once("</span>").map_or(part, |p| p.1)).collect();
+    assert!(!shown.contains(|c: char| c.is_ascii_digit()), "{shown}");
+}
+
+#[tokio::test]
+async fn a_total_that_lacks_a_holding_says_so_and_draws_no_chart() {
+    let page = overview_of(ibkr::report_with_unknowns()).await;
+    let tile = |page: &str, currency: &str| {
+        let tile = page.split(&format!("Worth, in {currency}")).nth(1).expect("the tile").to_owned();
+        tile.split("<div class=\"tile\">").next().unwrap().split("<table").next().unwrap().to_owned()
+    };
+    let usd = tile(&page, "USD");
+    assert!(usd.contains("3,664.04 USD") && usd.contains("1 holding has no known value"), "{usd}");
+    assert!(usd.contains("+932.73 USD") && usd.contains("2 holdings have no known gain"), "{usd}");
+    assert!(!usd.contains("spark"), "{usd}");
+    let nzd = tile(&page, "NZD");
+    assert!(!nzd.contains("no known") && nzd.contains("spark"), "{nzd}");
+    let halted = page.split("HALTED").nth(1).unwrap().split("</tr>").next().unwrap();
+    assert!(halted.contains("Value not known") && halted.contains("Gain not known"), "{halted}");
+
+    // Nothing known at all is not shown as zero.
+    let unknown = ibkr::report()
+        .replace("positionValue=\"1965\"", "positionValue=\"\"")
+        .replace("fifoPnlUnrealized=\"135\"", "fifoPnlUnrealized=\"\"");
+    let nzd = tile(&overview_of(unknown).await, "NZD");
+    assert!(nzd.contains("Not known") && nzd.contains("Gain not known") && !nzd.contains("$0.00"), "{nzd}");
+}
+
 /// Not a check: serves the made-up data on 127.0.0.1:8799 as if every request came from the owner through Tailscale,
 /// for ten minutes, so a person can look at the pages in a browser:
 /// `cargo test the_dashboard_for_a_person -- --ignored --nocapture`

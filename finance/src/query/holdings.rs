@@ -2,6 +2,9 @@
 //! the account each day over the range, and the trades in it, newest first. Quantities are text, exactly as they were
 //! given. Currencies are never converted here, so every sum is per currency.
 //!
+//! A broker can leave out what a position is worth or has gained. A sum adds up only the ones it knows, says how many it
+//! left out, and is null when it knows none, so that an unknown amount never passes for zero.
+//!
 //! An account read from IBKR also has its cash, its dividends, fees and deposits, and what the whole account was worth
 //! each day in its base currency, which IBKR converted itself. For one read from Redbark these are empty.
 
@@ -63,6 +66,22 @@ pub fn holdings(ctx: &Ctx, ask: Holdings) -> Answer {
     Ok(into_map(json!({ "from": from.to_string(), "to": to.to_string(), "accounts": list })))
 }
 
+/// A sum of the amounts that are known, and how many are not.
+#[derive(Default)]
+struct Sum {
+    known: Option<i64>,
+    unknown: usize,
+}
+
+impl Sum {
+    fn add(&mut self, amount: Option<i64>) {
+        match amount {
+            Some(amount) => self.known = Some(self.known.unwrap_or(0).saturating_add(amount)),
+            None => self.unknown += 1,
+        }
+    }
+}
+
 /// The newest snapshot of one account on or before `to`, with its totals.
 fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
     // The newest read, which may have found nothing: then the account is empty, not as it was before.
@@ -76,7 +95,7 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
         .optional()?;
     let (day, fetched_at) = read.unzip();
     let mut holdings = Vec::new();
-    let mut totals: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+    let mut totals: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
     if let Some(day) = &day {
         let mut query = ctx.conn.prepare(
             "SELECT symbol, name, exchange, currency, quantity, average_price, current_price, market_value,
@@ -98,15 +117,15 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
                     None => amount(at),
                 }
             };
-            let value: Option<i64> = row.get(7)?;
-            let pnl: Option<i64> = row.get(8)?;
+            // One with no amounts at all has no currency for them, only its own.
+            let currency: String = row.get(3)?;
             Ok((
-                value_currency.clone().zip(value).map(|(currency, value)| (currency, value, pnl.unwrap_or(0))),
+                (value_currency.clone().unwrap_or_else(|| currency.clone()), row.get(7)?, row.get(8)?),
                 json!({
                     "symbol": text::clean(&row.get::<_, String>(0)?),
                     "name": text::clean_opt(row.get::<_, Option<String>>(1)?.as_deref()),
                     "exchange": text::clean_opt(row.get::<_, Option<String>>(2)?.as_deref()),
-                    "currency": row.get::<_, String>(3)?,
+                    "currency": currency,
                     "quantity": row.get::<_, String>(4)?,
                     "average_price": priced(5, 10)?,
                     "current_price": priced(6, 11)?,
@@ -117,19 +136,23 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
             ))
         })?;
         for row in rows {
-            let (sum, holding) = row?;
-            if let Some((currency, value, pnl)) = sum {
-                let total = totals.entry(currency).or_default();
-                total.0 = total.0.saturating_add(value);
-                total.1 = total.1.saturating_add(pnl);
-            }
+            let ((currency, value, pnl), holding) = row?;
+            let total = totals.entry(currency).or_default();
+            total.0.add(value);
+            total.1.add(pnl);
             holdings.push(holding);
         }
     }
     let totals: Vec<Value> = totals
         .iter()
         .map(|(currency, (value, pnl))| {
-            json!({ "currency": currency, "market_value": money(*value, currency), "unrealized_pnl": money(*pnl, currency) })
+            json!({
+                "currency": currency,
+                "market_value": value.known.map(|value| money(value, currency)),
+                "holdings_without_value": value.unknown,
+                "unrealized_pnl": pnl.known.map(|pnl| money(pnl, currency)),
+                "holdings_without_pnl": pnl.unknown,
+            })
         })
         .collect();
     Ok(json!({
@@ -142,19 +165,21 @@ fn snapshot(ctx: &Ctx, account: &Account, to: Date) -> Answer<Value> {
     }))
 }
 
-/// The market value of one account on each day with a snapshot, per currency. Days with none are left out.
+/// The market value of one account on each day with a snapshot, per currency, and how many holdings had no
+/// value that day. Days with no snapshot are left out.
 fn history(ctx: &Ctx, account: &Account, from: Date, to: Date) -> Answer<Value> {
     let mut query = ctx.conn.prepare(
-        "SELECT day, value_currency, sum(market_value) FROM holdings_snapshots
-         WHERE account_id = ?1 AND day BETWEEN ?2 AND ?3 AND value_currency IS NOT NULL AND market_value IS NOT NULL
-         GROUP BY day, value_currency ORDER BY day, value_currency",
+        "SELECT day, coalesce(value_currency, currency) AS held_in, sum(market_value), count(*) - count(market_value)
+         FROM holdings_snapshots WHERE account_id = ?1 AND day BETWEEN ?2 AND ?3
+         GROUP BY day, held_in ORDER BY day, held_in",
     )?;
     let rows = query.query_map(params![account.id, from.to_string(), to.to_string()], |row| {
         let currency: String = row.get(1)?;
         Ok(json!({
             "date": row.get::<_, String>(0)?,
             "currency": currency,
-            "market_value": money(row.get(2)?, &currency),
+            "market_value": row.get::<_, Option<i64>>(2)?.map(|value| money(value, &currency)),
+            "holdings_without_value": row.get::<_, i64>(3)?,
         }))
     })?;
     Ok(Value::Array(rows.collect::<Result<_, _>>()?))
