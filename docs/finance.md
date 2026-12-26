@@ -458,7 +458,8 @@ The read service also draws three pages, for the owner to look at in a browser o
 - **Health**: the same as `kaylee_finance_health`.
 
 It asks the same fixed questions as the tools, in the same process, so it reads what they read and nothing else.
-A total that lacks a holding's value or gain says so. It has no chart, and the charts leave out days that lacked a value.
+A total that lacks a holding's value or gain says so. Only a missing value touches the chart: a total that lacks one now
+has no chart, and the charts leave out days that lacked one. A missing gain leaves the chart as it is.
 "Hide amounts" blurs every amount, for showing the screen to someone; the browser remembers it. It blurs the quantity of
 a trade too, as that of a currency conversion is money.
 
