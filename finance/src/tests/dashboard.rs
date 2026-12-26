@@ -8,7 +8,7 @@ use std::{collections::HashMap, os::unix::fs::MetadataExt, path::PathBuf, sync::
 use reqwest::{Method, StatusCode};
 use tokio::net::TcpListener;
 
-use super::{NOW, World, fixtures};
+use super::{NOW, World, fixtures, ibkr};
 use crate::{
     dashboard::{self, pages},
     log::Log,
@@ -28,7 +28,7 @@ fn settings_text(dashboard: bool) -> String {
     );
     let dashboard =
         if dashboard { format!("[dashboard]\nhost = \"{HOST}\"\nlogin = \"{LOGIN}\"\n") } else { String::new() };
-    format!("[serve]\nowner_uid = 1000\n{dashboard}{cards}{}", fixtures::BROKERAGE_SETTING)
+    format!("[serve]\nowner_uid = 1000\n{dashboard}{cards}{}{}", fixtures::BROKERAGE_SETTING, ibkr::SETTING)
 }
 
 struct Site {
@@ -40,10 +40,12 @@ struct Site {
 
 async fn filled() -> World {
     let mut world = World::new().await;
-    world.settings = Settings::parse(&format!("{}{}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING)).unwrap();
+    let brokerages = format!("{}{}{}", fixtures::SETTINGS, fixtures::BROKERAGE_SETTING, ibkr::SETTING);
+    world.settings = Settings::parse(&brokerages).unwrap();
     world.sync(RunKind::Regular).await.unwrap();
     world.sync(RunKind::Backfill).await.unwrap();
     world.sync(RunKind::Holdings).await.unwrap();
+    ibkr::Flex::start("111122223333").await.sync(&world, NOW).await.unwrap();
     // The holdings of the 89 days before, worth a little less the further back.
     for back in 1..90i64 {
         let day = jiff::civil::date(2026, 12, 19).checked_sub(jiff::Span::new().days(back)).unwrap();
@@ -56,6 +58,19 @@ async fn filled() -> World {
                     current_price, market_value - market_value * ?2 / 1000, unrealized_pnl, value_currency, raw_json,
                     fetched_at
                  FROM holdings_snapshots WHERE day = '2026-12-19'",
+                rusqlite::params![day.to_string(), back + (back * 7919 % 23)],
+            )
+            .unwrap();
+    }
+    // And what the account at IBKR was worth on the 88 days before its two.
+    for back in 2..90i64 {
+        let day = jiff::civil::date(2026, 12, 18).checked_sub(jiff::Span::new().days(back)).unwrap();
+        world
+            .conn
+            .execute(
+                "INSERT INTO brokerage_values (account_id, day, value, currency, raw_json, fetched_at)
+                 SELECT account_id, ?1, value - value * ?2 / 1000, currency, raw_json, fetched_at
+                 FROM brokerage_values WHERE day = '2026-12-18'",
                 rusqlite::params![day.to_string(), back + (back * 7919 % 23)],
             )
             .unwrap();
@@ -315,6 +330,69 @@ async fn the_pages_match_their_snapshots() {
     assert_safe(&health);
     assert!(health.contains("There is no backup"));
     snapshot("health", &health);
+
+    // The account's whole value can be a day older than its holdings. Then it says so.
+    assert!(overview.contains("Holdings and cash</div>"));
+    world.conn.execute("DELETE FROM brokerage_values WHERE day = '2026-12-18'", []).unwrap();
+    let overview_now = || {
+        let conn = query::open_read_only(&world.folder.path().join("finance.db")).unwrap();
+        pages::overview(&Ctx { conn: &conn, ..ctx }).unwrap()
+    };
+    assert!(overview_now().contains("Holdings and cash, Thu 17 Dec</div>"));
+    // Its cash can be a day newer.
+    assert!(overview.contains(">Cash</th>"));
+    for table in ["brokerage_reports", "brokerage_cash"] {
+        world.conn.execute(&format!("UPDATE {table} SET day = '2026-12-19'"), []).unwrap();
+    }
+    assert!(overview_now().contains(">Cash, "));
+}
+
+/// The overview of an account at IBKR with this report, and no other brokerage.
+async fn overview_of(report: String) -> String {
+    let mut world = World::new().await;
+    world.settings = Settings::parse(&format!("{}{}", fixtures::SETTINGS, ibkr::SETTING)).unwrap();
+    let flex = ibkr::Flex::start("111122223333").await;
+    flex.gives(report);
+    flex.sync(&world, NOW).await.unwrap();
+    let conn = query::open_read_only(&world.folder.path().join("finance.db")).unwrap();
+    let backups = world.folder.path().join("backups");
+    let ctx = Ctx { conn: &conn, settings: &world.settings, now: NOW.parse().unwrap(), backups: &backups };
+    pages::overview(&ctx).unwrap()
+}
+
+#[tokio::test]
+async fn hide_amounts_covers_what_was_converted_between_currencies() {
+    let page = overview_of(ibkr::report_with_a_conversion()).await;
+    let row = page.split("Sell NZD.USD").nth(1).expect("the conversion").split("</tr>").next().unwrap();
+    assert!(row.contains("<span class=\"amt\">1000</span> at "), "{row}");
+    // Nothing with a digit is left once what the switch hides is taken out.
+    let shown: String =
+        row.split("<span class=\"amt").map(|part| part.split_once("</span>").map_or(part, |p| p.1)).collect();
+    assert!(!shown.contains(|c: char| c.is_ascii_digit()), "{shown}");
+}
+
+#[tokio::test]
+async fn a_total_that_lacks_a_holding_says_so_and_draws_no_chart() {
+    let page = overview_of(ibkr::report_with_unknowns()).await;
+    let tile = |page: &str, currency: &str| {
+        let tile = page.split(&format!("Worth, in {currency}")).nth(1).expect("the tile").to_owned();
+        tile.split("<div class=\"tile\">").next().unwrap().split("<table").next().unwrap().to_owned()
+    };
+    let usd = tile(&page, "USD");
+    assert!(usd.contains("3,664.04 USD") && usd.contains("1 holding has no known value"), "{usd}");
+    assert!(usd.contains("+932.73 USD") && usd.contains("2 holdings have no known gain"), "{usd}");
+    assert!(!usd.contains("spark"), "{usd}");
+    let nzd = tile(&page, "NZD");
+    assert!(!nzd.contains("no known") && nzd.contains("spark"), "{nzd}");
+    let halted = page.split("HALTED").nth(1).unwrap().split("</tr>").next().unwrap();
+    assert!(halted.contains("Value not known") && halted.contains("Gain not known"), "{halted}");
+
+    // Nothing known at all is not shown as zero.
+    let unknown = ibkr::report()
+        .replace("positionValue=\"1965\"", "positionValue=\"\"")
+        .replace("fifoPnlUnrealized=\"135\"", "fifoPnlUnrealized=\"\"");
+    let nzd = tile(&overview_of(unknown).await, "NZD");
+    assert!(nzd.contains("Not known") && nzd.contains("Gain not known") && !nzd.contains("$0.00"), "{nzd}");
 }
 
 /// Not a check: serves the made-up data on 127.0.0.1:8799 as if every request came from the owner through Tailscale,

@@ -7,6 +7,14 @@
 # with read-only scopes, so it goes here, and `kaylee status` and every sync warn 30 days before.
 #key_expires_on = "2027-12-19"
 
+# Only for a brokerage account that is read straight from Interactive Brokers (source = "ibkr", at the end).
+# docs/finance.md says which Flex query to make in IBKR's portal. The token does not go here.
+#[ibkr]
+# The number IBKR shows beside the Flex query.
+#query_id = "123456"
+# When the token expires, as IBKR showed it when you made it: a year at most.
+#token_expires_on = "2027-12-19"
+
 [backup]
 # Nightly backups are encrypted to these age public keys. Make the key pair on another device with age-keygen, and
 # keep the private key in your password manager, never on this machine. Without one, nothing is backed up.
@@ -57,7 +65,9 @@ role = "card"
 #statement_day = 25
 #pays_from = "Joint Streamline"
 
-# Once Redbark's Professional plan is on and the brokerage is connected:
+# A brokerage account. With source = "ibkr" it is read straight from Interactive Brokers, with [ibkr] above, and the
+# name is yours to choose. Without source it is read from Redbark, once its Professional plan is on.
 #[[account]]
 #name = "IBKR"
 #role = "brokerage"
+#source = "ibkr"

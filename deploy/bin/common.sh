@@ -21,6 +21,9 @@ FINANCE_SETTINGS="$ETC/finance.toml"
 FINANCE_TIMERS=(kaylee-finance-sync.timer kaylee-finance-reread.timer kaylee-finance-holdings.timer
     kaylee-finance-backup.timer)
 FINANCE_KEY=/etc/credstore.encrypted/redbark-api-key
+# The same for an account read straight from Interactive Brokers. On only if the settings have one.
+FINANCE_IBKR_TIMER=kaylee-finance-ibkr.timer
+FINANCE_IBKR_TOKEN=/etc/credstore.encrypted/ibkr-flex-token
 # The read service behind Kaylee's finance tools, and the socket it answers on.
 FINANCE_SERVE=kaylee-finance-serve.service
 FINANCE_SOCKET=/run/kaylee-finance/query.sock
@@ -84,19 +87,40 @@ is_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 # The same for system units, which belong to root: Kaylee Finance's. Reading their state needs no root.
 system_is_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 system_is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+# Whether a timer runs its unit: on after the next start of the host, and now.
+system_timer_is_on() { system_is_enabled "$1" && system_is_active "$1"; }
+# Whether a timer can start its unit, now or after the next start of the host.
+system_timer_is_in_use() { system_is_enabled "$1" || system_is_active "$1"; }
+# finance_fact <name>: one thing finance.toml says, or nothing. The program reads the file for this, so that a script
+# never understands it differently. Nothing either if the program refuses the file: finance_settings_wrong says why.
+finance_fact() { "$LIB/kaylee-finance" settings --facts 2>/dev/null | sed -n "s/^$1=//p" || true; }
+finance_settings_wrong() { { "$LIB/kaylee-finance" settings --facts 2>&1 >/dev/null || true; } | sed 's/^kaylee-finance: //'; }
+# Whether the settings have an account that is read straight from Interactive Brokers.
+finance_has_ibkr() { [[ "$(finance_fact ibkr)" == yes ]]; }
 finance_is_set_up() { [[ -e "$FINANCE_SETTINGS" ]] || system_is_enabled kaylee-finance-sync.timer; }
 
-# last_run <unit>: "<unix time> <result> <exit status>" of its last run, or nothing if it has not run.
+# last_run <unit>: "<unix time> <result> <exit status> <unix time it started>" of its last run, or nothing if it has
+# not run, or is running. All from one answer of systemd, so that they are of the same run. systemd forgets a run that
+# worked at once, unless a timer that is on belongs to the unit.
 last_run() {
-    local key value at="" result="" code=""
+    local key value at="" result="" code="" started=""
     while IFS='=' read -r key value; do
         case "$key" in
             ExecMainExitTimestamp) at="${value#@}" ;;
             Result) result="$value" ;;
             ExecMainStatus) code="$value" ;;
+            ExecMainStartTimestamp) started="${value#@}" ;;
         esac
-    done < <(systemctl show --timestamp=unix -p ExecMainExitTimestamp -p Result -p ExecMainStatus "$1" 2>/dev/null)
-    if [[ "$at" =~ ^[0-9]+$ ]]; then echo "$at $result $code"; fi
+    done < <(systemctl show --timestamp=unix -p ExecMainStartTimestamp -p ExecMainExitTimestamp -p Result -p ExecMainStatus "$1" 2>/dev/null)
+    if [[ "$at" =~ ^[0-9]+$ ]]; then echo "$at $result $code ${started:-0}"; fi
+}
+
+# last_start <unit>: the unix time a system unit last started, or 0.
+last_start() {
+    local at
+    at="$(systemctl show --timestamp=unix -p ExecMainStartTimestamp "$1" 2>/dev/null |
+        sed -n 's/^ExecMainStartTimestamp=@\([0-9]\{1,\}\)$/\1/p')"
+    echo "${at:-0}"
 }
 
 is_enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }

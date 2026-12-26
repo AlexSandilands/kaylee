@@ -122,7 +122,7 @@ fn spent(sums: &Period, currency: &str) -> i64 {
 
 pub fn summary(ctx: &Ctx, ask: Summary) -> Answer {
     let (from, to) = range(&ask.from, &ask.to)?;
-    let chosen = chosen(ctx.conn, &ask.accounts)?;
+    let chosen = chosen(ctx, &ask.accounts)?;
     let names: HashSet<&str> = chosen.iter().map(|account| account.id.as_str()).collect();
     let days = (to - from).get_days();
     // Dates at the ends of the calendar are refused, not a panic.
@@ -133,7 +133,7 @@ pub fn summary(ctx: &Ctx, ask: Summary) -> Answer {
     let margin = Span::new().days(TRANSFER_DAYS);
     let rows = posted(
         ctx.conn,
-        &included(ctx.conn)?,
+        &included(ctx)?,
         previous_from.checked_sub(margin).map_err(out)?,
         to.checked_add(margin).map_err(out)?,
     )?;

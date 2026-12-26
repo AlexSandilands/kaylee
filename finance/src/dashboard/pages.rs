@@ -20,6 +20,8 @@ const HOME: &str = "nzd";
 /// The transactions on one page of the search.
 const PAGE: usize = 100;
 const CATEGORIES: usize = 8;
+/// The newest trades and cash movements shown for an account.
+const TRADES: usize = 10;
 
 type Drawn = Result<String, Refused>;
 
@@ -34,6 +36,15 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 /// An amount field of an answer, in minor units, if it is there and in that currency.
 fn money(value: &Value, key: &str, currency: &str) -> Option<i64> {
     value[key].as_str().and_then(|amount| minor(amount, currency))
+}
+
+/// A price, which can have more digits than an amount.
+fn price(value: &Value, key: &str, currency: &str) -> Option<String> {
+    let shown = value[key].as_str()?;
+    Some(match minor(shown, currency) {
+        Some(price) => amount(price, currency),
+        None => format!("<span class=\"amt\">{}</span>", esc(&html::show_exact(shown, currency))),
+    })
 }
 
 fn list(value: &Value) -> &[Value] {
@@ -288,15 +299,14 @@ fn accounts_list(ctx: &Ctx, accounts: &Map<String, Value>, today: Date) -> Drawn
 }
 
 /// Each brokerage account: what it is worth and has gained, per currency, its value over 90 days, what it holds,
-/// and its recent trades.
+/// and its recent trades. One read from IBKR also has its whole value, its cash, and its dividends and fees.
 fn investments(ctx: &Ctx, today: Date) -> Drawn {
     const DAYS: i64 = 90;
-    const TRADES: usize = 10;
     let from = today.checked_sub((DAYS - 1).days()).map_err(|_| Refused("a date out of range".into()))?;
     let answer = ask(ctx, json!({ "query": "holdings", "from": from.to_string(), "to": today.to_string() }))?;
     let mut out = String::from(
-        "<p class=\"note\">Read once a day. Each currency apart; nothing is converted. A gain is against the average \
-         price paid.</p>\n",
+        "<p class=\"note\">Read once a day. Each currency apart; only an account's whole value is converted, by the \
+         broker. A gain is against the average price paid.</p>\n",
     );
     for account in list(&answer["accounts"]) {
         let _ = writeln!(
@@ -308,14 +318,42 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
                 .and_then(html::parse_day)
                 .map_or("Nothing read yet".into(), |seen| format!("As of {}", esc(&day(seen, today)))),
         );
+        // The day of something else in the account, when that is not the day of the holdings.
+        let own_day = |seen: &Value| {
+            let seen = seen.as_str().filter(|seen| account["day"].as_str() != Some(*seen));
+            seen.and_then(html::parse_day).map_or(String::new(), |seen| format!(", {}", day(seen, today)))
+        };
         let totals = list(&account["totals"]);
-        if !totals.is_empty() {
+        let values = list(&account["account_value"]);
+        if !totals.is_empty() || !values.is_empty() {
             out.push_str("<div class=\"tiles\">");
-            for total in totals {
-                let currency = text(total, "currency");
-                let points: Vec<(i64, i64)> = list(&account["history"])
+            if let Some(newest) = values.last() {
+                let currency = text(newest, "currency");
+                let seen = own_day(&newest["date"]);
+                let points: Vec<(i64, i64)> = values
                     .iter()
                     .filter(|point| point["currency"] == currency)
+                    .filter_map(|point| {
+                        let date = point["date"].as_str().and_then(html::parse_day)?;
+                        Some(((date - from).get_days() as i64, money(point, "value", currency)?))
+                    })
+                    .collect();
+                let _ = write!(
+                    out,
+                    "<div class=\"tile\"><div class=\"label\">Whole account, in {}</div><div class=\"value\">{}</div>\
+                     <div class=\"sub\">Holdings and cash{}</div>{}</div>",
+                    esc(&currency.to_uppercase()),
+                    amount(money(newest, "value", currency).unwrap_or(0), currency),
+                    esc(&seen),
+                    charts::sparkline(&points, DAYS - 1, currency, "Value"),
+                );
+            }
+            for total in totals {
+                let currency = text(total, "currency");
+                // A day that lacks the value of a holding would be a fall that never was.
+                let points: Vec<(i64, i64)> = list(&account["history"])
+                    .iter()
+                    .filter(|point| point["currency"] == currency && point["holdings_without_value"] == 0)
                     .filter_map(|point| {
                         let date = point["date"].as_str().and_then(html::parse_day)?;
                         Some(((date - from).get_days() as i64, money(point, "market_value", currency)?))
@@ -324,11 +362,21 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
                 let _ = write!(
                     out,
                     "<div class=\"tile\"><div class=\"label\">Worth, in {}</div><div class=\"value\">{}</div>\
-                     <div class=\"sub\">{} unrealized</div>{}</div>",
+                     {}<div class=\"sub\">{}</div>{}{}</div>",
                     esc(&currency.to_uppercase()),
-                    amount(money(total, "market_value", currency).unwrap_or(0), currency),
-                    signed_amount(money(total, "unrealized_pnl", currency).unwrap_or(0), currency),
-                    charts::sparkline(&points, DAYS - 1, currency, "Value"),
+                    money(total, "market_value", currency).map_or("Not known".into(), |value| amount(value, currency)),
+                    left_out(&total["holdings_without_value"], "value"),
+                    money(total, "unrealized_pnl", currency).map_or("Gain not known".into(), |gain| format!(
+                        "{} unrealized",
+                        signed_amount(gain, currency)
+                    )),
+                    left_out(&total["holdings_without_pnl"], "gain"),
+                    // Its last point is called the value now, which is not known in full.
+                    if total["holdings_without_value"] == 0 {
+                        charts::sparkline(&points, DAYS - 1, currency, "Value")
+                    } else {
+                        String::new()
+                    },
                 );
             }
             out.push_str("</div>\n");
@@ -344,8 +392,8 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
             );
             for holding in holdings {
                 let currency = holding["value_currency"].as_str().unwrap_or(text(holding, "currency"));
-                let price = money(holding, "current_price", currency)
-                    .map_or(String::new(), |price| format!(" at {}", amount(price, currency)));
+                let price =
+                    price(holding, "current_price", currency).map_or(String::new(), |price| format!(" at {price}"));
                 let name = holding["name"].as_str().map_or(String::new(), |name| format!(", {}", esc(name)));
                 let _ = writeln!(
                     out,
@@ -353,31 +401,94 @@ fn investments(ctx: &Ctx, today: Date) -> Drawn {
                      </td></tr>",
                     esc(text(holding, "symbol")),
                     esc(text(holding, "quantity")),
-                    money(holding, "market_value", currency).map_or(String::new(), |value| amount(value, currency)),
-                    money(holding, "unrealized_pnl", currency).map_or(String::new(), |gain| format!(
-                        "<div class=\"muted\">{}</div>",
-                        signed_amount(gain, currency)
-                    )),
+                    money(holding, "market_value", currency)
+                        .map_or("<span class=\"muted\">Value not known</span>".into(), |value| amount(value, currency)),
+                    money(holding, "unrealized_pnl", currency).map_or(
+                        "<div class=\"muted\">Gain not known</div>".into(),
+                        |gain| format!("<div class=\"muted\">{}</div>", signed_amount(gain, currency))
+                    ),
                 );
             }
             out.push_str("</tbody></table></div>\n");
         }
+        let cash = list(&account["cash"]);
+        if !cash.is_empty() {
+            let rows: String = cash
+                .iter()
+                .map(|cash| {
+                    let currency = text(cash, "currency");
+                    format!(
+                        "<tr><th scope=\"row\">{}</th><td class=\"num\">{}</td></tr>\n",
+                        esc(&currency.to_uppercase()),
+                        amount(money(cash, "amount", currency).unwrap_or(0), currency),
+                    )
+                })
+                .collect();
+            let _ = writeln!(
+                out,
+                "<div class=\"scroll\"><table class=\"rows\"><thead><tr><th scope=\"col\">Cash{}</th>\
+                 <th scope=\"col\" class=\"num\">Amount</th></tr></thead><tbody>\n{rows}</tbody></table></div>",
+                esc(&own_day(&account["cash_day"])),
+            );
+        }
         let trades = list(&account["trades"]);
         if !trades.is_empty() {
             let rows: String = trades.iter().take(TRADES).map(|trade| trade_row(trade, today)).collect();
-            let _ = writeln!(
-                out,
-                "<details><summary>Recent trades ({}{})</summary><div class=\"scroll\"><table class=\"rows\">\
-                 <tbody>{rows}</tbody></table></div></details>",
-                trades.len().min(TRADES),
-                if trades.len() > TRADES { format!(" of {} in 90 days", trades.len()) } else { String::new() },
-            );
+            out.push_str(&recent("Recent trades", trades.len(), account["more_trades"] == true, &rows));
+        }
+        let movements = list(&account["cash_movements"]);
+        if !movements.is_empty() {
+            let rows: String = movements.iter().take(TRADES).map(|movement| movement_row(movement, today)).collect();
+            out.push_str(&recent(
+                "Dividends, fees and deposits",
+                movements.len(),
+                account["more_cash_movements"] == true,
+                &rows,
+            ));
         }
         out.push_str("</article>\n");
     }
     Ok(out)
 }
 
+/// A warning under a total that lacks some holdings, as the broker did not give their value or gain.
+fn left_out(holdings: &Value, what: &str) -> String {
+    match holdings.as_u64().unwrap_or(0) {
+        0 => String::new(),
+        1 => format!("<div class=\"sub\">{}</div>", status("warning", &format!("1 holding has no known {what}"))),
+        some => {
+            format!("<div class=\"sub\">{}</div>", status("warning", &format!("{some} holdings have no known {what}")))
+        }
+    }
+}
+
+/// The newest rows of a list, folded away. `more` says that the answer left some out, so its count is not all.
+fn recent(title: &str, there: usize, more: bool, rows: &str) -> String {
+    let plus = if more { "+" } else { "" };
+    format!(
+        "<details><summary>{} ({}{})</summary><div class=\"scroll\"><table class=\"rows\">\
+         <tbody>{rows}</tbody></table></div></details>\n",
+        esc(title),
+        there.min(TRADES),
+        if there > TRADES { format!(" of {there}{plus} in 90 days") } else { String::new() },
+    )
+}
+
+/// The broker writes amounts into the description, such as a dividend per share, so it is hidden with them.
+fn movement_row(movement: &Value, today: Date) -> String {
+    let currency = text(movement, "currency");
+    let symbol = movement["symbol"].as_str().map_or(String::new(), |symbol| format!(" {}", esc(symbol)));
+    format!(
+        "<tr><td class=\"date\">{}</td><th scope=\"row\">{}{symbol}<div class=\"muted amt\">{}</div></th>\
+         <td class=\"num\">{}</td></tr>\n",
+        movement["date"].as_str().and_then(html::parse_day).map_or(String::new(), |date| esc(&day(date, today))),
+        esc(text(movement, "type")),
+        esc(text(movement, "description")),
+        money(movement, "amount", currency).map_or(String::new(), |moved| signed_amount(moved, currency)),
+    )
+}
+
+/// The quantity of a currency conversion is an amount of money, so every trade's is hidden with the amounts.
 fn trade_row(trade: &Value, today: Date) -> String {
     let price_currency = text(trade, "price_currency");
     let total_currency = text(trade, "total_currency");
@@ -386,14 +497,13 @@ fn trade_row(trade: &Value, today: Date) -> String {
         .filter(|fees| *fees != 0)
         .map_or(String::new(), |fees| format!(", fees {}", amount(fees.saturating_abs(), fees_currency)));
     format!(
-        "<tr><td class=\"date\">{}</td><th scope=\"row\">{} {}<div class=\"muted\">{}{}{fees}</div></th>\
+        "<tr><td class=\"date\">{}</td><th scope=\"row\">{} {}<div class=\"muted\"><span class=\"amt\">{}</span>{}{fees}</div></th>\
          <td class=\"num\">{}</td></tr>\n",
         trade["date"].as_str().and_then(html::parse_day).map_or(String::new(), |date| esc(&day(date, today))),
         esc(&cadence(text(trade, "type"))),
         esc(text(trade, "symbol")),
         esc(text(trade, "quantity")),
-        money(trade, "price", price_currency)
-            .map_or(String::new(), |price| format!(" at {}", amount(price, price_currency))),
+        price(trade, "price", price_currency).map_or(String::new(), |price| format!(" at {price}")),
         money(trade, "total_amount", total_currency)
             .map_or(String::new(), |total| signed_amount(total, total_currency)),
     )
@@ -699,15 +809,24 @@ pub fn health(ctx: &Ctx) -> Drawn {
     body.push_str(&section("state", "State", &state));
 
     let mut syncs = String::from("<dl class=\"facts\">");
-    // Holdings only once a brokerage account has been read: without one there are none to read.
-    let brokerage = list(&answer["accounts"]).iter().any(|account| account.get("holdings_fetched_at").is_some());
+    // Each brokerage run only if it reads something: without such an account it has no news to show. The IBKR account
+    // is in the answer only once a run has worked, so before that the settings say it.
+    let reads = |kind: &str| {
+        if kind == "ibkr" && ctx.settings.ibkr_account().is_some() {
+            return true;
+        }
+        let brokerages =
+            list(&answer["accounts"]).iter().filter(|account| account.get("holdings_fetched_at").is_some());
+        brokerages.into_iter().any(|account| text(account, "id").starts_with("ibkr_") == (kind == "ibkr"))
+    };
     let kinds = [
         ("regular", "Last regular sync"),
         ("reread", "Last reread"),
         ("backfill", "Backfill"),
         ("holdings", "Last holdings"),
+        ("ibkr", "Last IBKR report"),
     ];
-    for (kind, name) in kinds.into_iter().filter(|(kind, _)| brokerage || *kind != "holdings") {
+    for (kind, name) in kinds.into_iter().filter(|(kind, _)| !matches!(*kind, "holdings" | "ibkr") || reads(kind)) {
         let at = answer["last_good_sync"][kind].as_str();
         let _ = write!(
             syncs,
@@ -715,11 +834,17 @@ pub fn health(ctx: &Ctx) -> Drawn {
             at.map_or("never".into(), |at| format!("{} ({})", esc(&moment(at)), esc(&html::ago(at, ctx.now))))
         );
     }
-    let key = match (answer["key_expires_on"].as_str().and_then(html::parse_day), answer["key_days_left"].as_i64()) {
+    let expiry = |on: &str, left: &str| match (answer[on].as_str().and_then(html::parse_day), answer[left].as_i64()) {
         (Some(on), Some(left)) if left < 0 => status("critical", &format!("Expired on {}", day(on, today))),
         (Some(on), Some(left)) if left <= 30 => status("warning", &format!("Expires {} ({left} days)", day(on, today))),
         (Some(on), Some(left)) => format!("{} ({left} days)", esc(&day(on, today))),
         _ => "<span class=\"muted\">Not written down in finance.toml</span>".into(),
+    };
+    let key = expiry("key_expires_on", "key_days_left");
+    let token = if reads("ibkr") {
+        format!("<dt>IBKR token</dt><dd>{}</dd>", expiry("ibkr_token_expires_on", "ibkr_token_days_left"))
+    } else {
+        String::new()
     };
     let backup = answer["newest_backup"]
         .as_str()
@@ -727,7 +852,7 @@ pub fn health(ctx: &Ctx) -> Drawn {
         .map_or_else(|| status("warning", "There is no backup"), |on| esc(&day(on, today)));
     let _ = writeln!(
         syncs,
-        "<dt>Redbark key</dt><dd>{key}</dd><dt>Newest backup</dt><dd>{backup}</dd>\
+        "<dt>Redbark key</dt><dd>{key}</dd>{token}<dt>Newest backup</dt><dd>{backup}</dd>\
          <dt>Pending transactions</dt><dd>{}</dd><dt>Dropped by the bank</dt><dd>{}</dd></dl>",
         answer["pending_transactions"].as_i64().unwrap_or(0),
         answer["vanished_transactions"].as_i64().unwrap_or(0),
@@ -786,6 +911,13 @@ pub fn health(ctx: &Ctx) -> Drawn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_was_cut_short_says_that_there_are_more() {
+        assert!(recent("Trades", 3, false, "").contains("Trades (3)"));
+        assert!(recent("Trades", 12, false, "").contains("Trades (10 of 12 in 90 days)"));
+        assert!(recent("Trades", 500, true, "").contains("Trades (10 of 500+ in 90 days)"));
+    }
 
     #[test]
     fn a_card_is_covered_only_when_both_amounts_are_in_one_currency() {

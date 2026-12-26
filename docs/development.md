@@ -71,7 +71,8 @@ systemd, `sudo` and Proton's mail app. Check each in your own setup with the [se
   Bridge, December 2026), the IMAP commands they send were tried by hand on a test message: adding and taking off a
   label, moving to Archive and back, and the read and star flags. The tools themselves have not run against it yet.
 - [Step E6](setup.md#e-claude) comes from the documentation only.
-- Kaylee Finance was built and tested against a fake Redbark only, shaped by its documentation. What that leaves open
-  is in [finance.md](finance.md#not-checked-against-the-real-redbark).
+- Kaylee Finance was built and tested against a fake Redbark and a fake IBKR only. What that leaves open is in
+  finance.md, for [Redbark](finance.md#not-checked-against-the-real-redbark) and for
+  [IBKR](finance.md#not-checked-against-the-real-ibkr).
 - `kaylee setup` was checked with fakes for what it calls, and Remote Control's part also with real systemd in a
   container. `kaylee setup mail` has not run against the real Proton app yet.

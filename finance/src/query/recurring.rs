@@ -135,7 +135,7 @@ fn recurring(rows: &[&Row], today: Date, since: Date) -> Option<Value> {
 
 pub fn subscriptions(ctx: &Ctx, ask: Subscriptions) -> Answer {
     let today = ctx.today();
-    let accounts = included(ctx.conn)?;
+    let accounts = included(ctx)?;
     let from = today.checked_sub(Span::new().days(LOOKBACK_DAYS)).expect("in range");
     let rows = posted(ctx.conn, &accounts, from, today)?;
     let transfers = transfers(&rows);

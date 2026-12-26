@@ -173,6 +173,8 @@ ago() {
 # why_exit <status>: what kaylee-finance's exit statuses mean.
 why_exit() {
     case "$1:${2:-}" in
+        77:ibkr) echo "IBKR refused the token, which may have expired" ;;
+        78:ibkr) echo "the settings, the token's file or the Flex query need a fix" ;;
         77:*) echo "Redbark refused the key" ;;
         78:holdings) echo "the settings need a fix, or Redbark's plan gives no holdings (they need its Professional plan)" ;;
         78:*) echo "the settings, the key's file or the folders need a fix" ;;
@@ -184,12 +186,16 @@ why_exit() {
 # older than <hours>, as the timer should have run it by then.
 run_status() {
     local unit="$1" label="$2" hours="$3" at result code
-    read -r at result code <<<"$(last_run "$unit")"
+    read -r at result code _ <<<"$(last_run "$unit")"
     if [[ -z "$at" ]]; then
         printf '   %-9s has not run yet\n' "$label:"
         return
     fi
-    if [[ "$result" == success ]]; then
+    if [[ "$result" == success && "$code" == 75 ]]; then
+        # systemd counts this as a success, but nothing was read.
+        printf '   %-9s %s, skipped\n' "$label:" "$(ago "$at")"
+        notes+=("the last $label did nothing, as another sync was running. The next one catches up")
+    elif [[ "$result" == success ]]; then
         printf '   %-9s %s, ok\n' "$label:" "$(ago "$at")"
     else
         printf '   %-9s %s, FAILED\n' "$label:" "$(ago "$at")"
@@ -200,23 +206,19 @@ run_status() {
     fi
 }
 
-key_expiry_status() {
-    local day left
-    day="$(sed -n 's/^[[:space:]]*key_expires_on[[:space:]]*=[[:space:]]*"\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)".*/\1/p' \
-        "$FINANCE_SETTINGS" 2>/dev/null | head -n 1)"
+# expiry_status <label> <name> <setting>: when the Redbark key or the IBKR token ends.
+expiry_status() {
+    local label="$1:" name="$2" setting="$3" day left
+    printf -v label '%-9s' "$label"
+    day="$(finance_fact "$setting")"
     if [[ -z "$day" ]]; then
-        echo "   key:      its expiry is not in $FINANCE_SETTINGS"
-        notes+=("write the Redbark key's expiry into $FINANCE_SETTINGS (key_expires_on), so that Kaylee can warn before it ends")
+        echo "   $label its expiry is not in $FINANCE_SETTINGS"
+        notes+=("write the $name's expiry into $FINANCE_SETTINGS ($setting), so that Kaylee can warn before it ends")
         return
     fi
-    # Whole days from today's midnight, as the read service counts them. A date that does not exist is a problem
-    # to name, not a reason for status to stop.
+    # Whole days from today's midnight, as the read service counts them. The program has checked that it is a date.
     local expiry today
-    if ! expiry="$(date -d "$day" +%s 2>/dev/null)"; then
-        echo "   key:      its expiry in $FINANCE_SETTINGS, $day, is not a real date"
-        problems+=("key_expires_on in $FINANCE_SETTINGS is $day, which is not a real date. Correct it with sudoedit")
-        return
-    fi
+    expiry="$(date -d "$day" +%s)"
     today="$(date -d "$(date +%F)" +%s)"
     # Both are midnights, so the gap is whole days give or take a daylight saving hour. Round to the nearest day,
     # on both sides of zero: bash's division cuts toward zero, which would call yesterday "in 0 days".
@@ -227,13 +229,13 @@ key_expiry_status() {
         left=$(((gap + 43200) / 86400))
     fi
     if ((left < 0)); then
-        echo "   key:      expired $day, ${left#-} days ago"
-        problems+=("the Redbark key expired on $day. Make a new one; \`kaylee setup finance\` shows how to install it")
+        echo "   $label expired $day, ${left#-} days ago"
+        problems+=("the $name expired on $day. Make a new one; \`kaylee setup finance\` shows how to install it")
         return
     fi
-    echo "   key:      expires $day, in $left days"
+    echo "   $label expires $day, in $left days"
     if ((left <= 30)); then
-        notes+=("the Redbark key expires on $day. Rotate it in Redbark, then install the new one as \`kaylee setup finance\` shows")
+        notes+=("the $name expires on $day. Make a new one, then install it as \`kaylee setup finance\` shows")
     fi
 }
 
@@ -248,33 +250,54 @@ sys.exit(0 if any(name.endswith(":" + sys.argv[1]) and on for name, on in funnel
     fi
 }
 
+# Whether the read service started before its program was last installed. An update does not restart it.
+finance_serve_is_old() {
+    local started installed
+    started="$(last_start "$FINANCE_SERVE")"
+    installed="$(stat -Lc %Z "$LIB/kaylee-finance" 2>/dev/null)"
+    ((started > 0 && started < ${installed:-0}))
+}
+
 finance_status() {
-    local timer
+    local timer wrong
     echo "== Kaylee Finance"
     if ! finance_is_set_up; then
         not_in_use finance
         return
     fi
     for timer in "${FINANCE_TIMERS[@]}"; do
-        system_is_enabled "$timer" || problems+=("$timer is off, so that part does not run. To turn it on: kaylee setup finance")
+        system_timer_is_on "$timer" || problems+=("$timer is off, so that part does not run. To turn it on: kaylee setup finance")
     done
     # The regular sync runs every 2 hours by day, so 12 hours means several were missed. The others are nightly.
     run_status kaylee-finance-sync@regular.service sync 12
     run_status kaylee-finance-sync@reread.service reread 36
-    # Only with a brokerage account: without one the holdings run reads nothing.
-    if grep -Eq '^[[:space:]]*role[[:space:]]*=[[:space:]]*"brokerage"' "$FINANCE_SETTINGS" 2>/dev/null; then
-        run_status kaylee-finance-sync@holdings.service holdings 36
+    # Only with a brokerage account at Redbark: without one the holdings run reads nothing. One at IBKR has a run
+    # of its own.
+    if finance_has_ibkr; then
+        system_timer_is_on "$FINANCE_IBKR_TIMER" || problems+=("$FINANCE_IBKR_TIMER is off, so the IBKR account is not read. To turn it on: kaylee setup finance")
+        run_status kaylee-finance-ibkr.service ibkr 36
     fi
+    if [[ "$(finance_fact redbark_brokerage)" == yes ]]; then run_status kaylee-finance-sync@holdings.service holdings 36; fi
     run_status kaylee-finance-backup.service backup 36
     if ! system_is_enabled "$FINANCE_SERVE"; then
         echo "   tools:    off; the read service is not set up (kaylee setup finance)"
     elif system_is_active "$FINANCE_SERVE"; then
         echo "   tools:    the read service is running"
+        if finance_serve_is_old; then
+            notes+=("$FINANCE_SERVE still runs the version from before the last update, and answers nothing once a sync has updated the database. To change over: sudo /usr/bin/systemctl restart $FINANCE_SERVE")
+        fi
     else
         echo "   tools:    the read service is not running"
         problems+=("$FINANCE_SERVE is not running, so the finance tools get no answers. Why: journalctl -u $FINANCE_SERVE -n 20")
     fi
-    key_expiry_status
+    wrong="$(finance_settings_wrong)"
+    if [[ -n "$wrong" ]]; then
+        echo "   settings: need a fix, so nothing is read"
+        problems+=("$wrong. Correct it: sudoedit $FINANCE_SETTINGS")
+    else
+        expiry_status key "Redbark key" key_expires_on
+    fi
+    if finance_has_ibkr; then expiry_status token "IBKR token" token_expires_on; fi
     funnel_status
     echo "   log:      journalctl -u 'kaylee-finance-*'"
     echo
@@ -364,6 +387,10 @@ remove() {
             echo "stopped and disabled $unit"
         fi
     done
+    # Only if it is in use, as most have no account at IBKR. Its token is named below in any case.
+    if finance_has_ibkr || system_timer_is_in_use "$FINANCE_IBKR_TIMER"; then
+        FINANCE_TIMERS+=("$FINANCE_IBKR_TIMER")
+    fi
     cat <<EOF
 
 Left in place: settings in $CONFIG, logs in $LOGS, the folder ~/kaylee, and mail in ~/.local/share/kaylee-mail.
@@ -377,6 +404,7 @@ Kaylee Finance is not stopped by this. To stop it, and then to delete the bank d
 
     sudo /usr/bin/systemctl disable --now ${FINANCE_TIMERS[*]} $FINANCE_SERVE
     sudo /usr/bin/rm -r /var/lib/kaylee-finance $FINANCE_KEY
+    sudo /usr/bin/rm -f $FINANCE_IBKR_TOKEN    # if there was one
 EOF
     return "$failed"
 }

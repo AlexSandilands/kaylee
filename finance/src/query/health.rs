@@ -1,12 +1,12 @@
 //! `health`: whether the data can be trusted. The last good sync of each kind, the latest runs, accounts whose
-//! balance (or, for a brokerage, whose holdings) are old, rows Redbark dropped, the key's expiry and the newest backup. `problems` lists what needs the
-//! owner, in words, so a scheduled task can just pass it on.
+//! balance (or, for a brokerage, whose holdings) are old, rows Redbark dropped, when the key and IBKR's token expire,
+//! and the newest backup. `problems` lists what needs the owner, in words, so a scheduled task can just pass it on.
 
 use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
-use super::{Answer, Ctx, Nothing, STALE_HOURS, included, into_map};
+use super::{Answer, Ctx, Nothing, STALE_HOURS, ibkr_unread, included, into_map, old_report};
 use crate::{backup, sync};
 
 /// A balance older than this is stale.
@@ -22,7 +22,7 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
     let mut problems: Vec<String> = Vec::new();
 
     let mut good = serde_json::Map::new();
-    for kind in ["regular", "reread", "backfill", "holdings"] {
+    for kind in ["regular", "reread", "backfill", "holdings", "ibkr"] {
         let at: Option<String> = ctx.conn.query_row(
             "SELECT max(finished_at) FROM sync_runs WHERE kind = ?1 AND outcome IN ('ok', 'partial')",
             [kind],
@@ -57,23 +57,55 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
         problems.push(format!("the last sync failed ({code})"));
     }
 
+    let included = included(ctx)?;
+    if ctx.settings.ibkr_account().is_some() {
+        // A bank sync that worked since would hide it above.
+        let last: Option<(Option<String>, Option<String>)> = ctx
+            .conn
+            .query_row(
+                "SELECT outcome, error_code FROM sync_runs WHERE kind = 'ibkr' ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((Some(outcome), Some(code))) = last
+            && outcome == "failed"
+            && runs.first().is_none_or(|run| run["kind"] != "ibkr")
+        {
+            problems.push(format!("the last run that read IBKR failed ({code})"));
+        }
+        if ibkr_unread(ctx)? {
+            problems.push("the IBKR account has not been read yet".into());
+        }
+    }
+
     let mut accounts = Vec::new();
-    for account in included(ctx.conn)? {
+    for account in included {
         if account.role == "brokerage" {
-            let fetched: Option<String> = ctx.conn.query_row(
-                "SELECT max(fetched_at) FROM holdings_reads WHERE account_id = ?1",
-                [&account.id],
-                |row| row.get(0),
-            )?;
+            // Both of the newest snapshot, which is the one that answers show.
+            let read: Option<(String, String)> = ctx
+                .conn
+                .query_row(
+                    "SELECT day, fetched_at FROM holdings_reads WHERE account_id = ?1 ORDER BY day DESC LIMIT 1",
+                    [&account.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let (day, fetched) = read.unzip();
             let stale = fetched.as_deref().and_then(hours_since).is_none_or(|hours| hours >= HOLDINGS_HOURS);
             if stale {
                 problems.push(format!("the holdings of {} are more than {HOLDINGS_HOURS} hours old", account.name));
             }
+            let old = old_report(ctx, &account)?;
+            if let Some(day) = old.filter(|_| !stale) {
+                problems.push(format!("the newest report of {} is from {day}", account.name));
+            }
             accounts.push(json!({
                 "id": account.id,
                 "name": account.name,
+                "holdings_day": day,
                 "holdings_fetched_at": fetched,
-                "stale": stale,
+                "stale": stale || old.is_some(),
             }));
             continue;
         }
@@ -110,6 +142,11 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
         problems.push(warning.clone());
     }
 
+    let token_expires = ctx.settings.ibkr_account().and_then(|_| ctx.settings.ibkr.token_expires_on());
+    if let Some(warning) = sync::token_warning(ctx.settings, today) {
+        problems.push(warning);
+    }
+
     let newest_backup = std::fs::read_dir(ctx.backups)
         .ok()
         .into_iter()
@@ -134,6 +171,8 @@ pub fn health(ctx: &Ctx, _: Nothing) -> Answer {
         "pending_transactions": pending,
         "key_expires_on": expires.map(|day| day.to_string()),
         "key_days_left": expires.map(|day| (day - today).get_days()),
+        "ibkr_token_expires_on": token_expires.map(|day| day.to_string()),
+        "ibkr_token_days_left": token_expires.map(|day| (day - today).get_days()),
         "newest_backup": newest_backup.map(|day| day.to_string()),
     })))
 }

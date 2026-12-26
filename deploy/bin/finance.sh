@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# finance.sh check | sync | backfill | backup | restore FILE — what `kaylee finance` runs.
+# finance.sh check | sync | ibkr | backfill | backup | restore FILE — what `kaylee finance` runs.
 #
-# Kaylee Finance runs as its own system user, and only the unit of its sync gets the Redbark key. So none of
+# Kaylee Finance runs as its own system user, and each key goes only to the unit that uses it. So none of
 # these can run as you: each says the command that does it, for you to run with sudo. Nothing here needs root,
 # and nothing here runs sudo.
 set -euo pipefail
@@ -13,6 +13,7 @@ usage() {
     cat >&2 <<EOF
 usage: kaylee finance check          how to check the Redbark key: one request, which can only read
        kaylee finance sync           how to sync now, rather than at the next timer
+       kaylee finance ibkr           how to read the account at Interactive Brokers now
        kaylee finance backfill       how to read the older history, once
        kaylee finance backup         how to make a backup now
        kaylee finance restore FILE   the steps to put an encrypted backup back
@@ -37,6 +38,10 @@ restore() {
         fail "give the backup's full path, like /var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
     # Step 1 stops the read service too, so step 3 starts it again if setup turned it on.
     again=("${units[@]}")
+    if system_timer_is_in_use "$FINANCE_IBKR_TIMER"; then
+        units+=("$FINANCE_IBKR_TIMER")
+        again+=("$FINANCE_IBKR_TIMER")
+    fi
     if system_is_enabled "$FINANCE_SERVE"; then
         again+=("$FINANCE_SERVE")
         again_words="timers and the read service"
@@ -67,6 +72,7 @@ EOF
 case "${1:-}" in
     check) (($# == 1)) || usage; run_unit kaylee-finance-sync@check.service "One GET /v2/me checks the key: that it works, and holds read scopes only." ;;
     sync) (($# == 1)) || usage; run_unit kaylee-finance-sync@regular.service "A sync, as the timer would run it." ;;
+    ibkr) (($# == 1)) || usage; run_unit kaylee-finance-ibkr.service "The report from Interactive Brokers, as the daily timer would read it. It can take some minutes." ;;
     backfill) (($# == 1)) || usage; run_unit kaylee-finance-sync@backfill.service "Older months, back to as far as Redbark goes. It takes a while; with --no-block after start, it goes on in the background." ;;
     backup) (($# == 1)) || usage; run_unit kaylee-finance-backup.service "A backup, as the nightly timer would make it." ;;
     restore) (($# == 2)) || usage; restore "$2" ;;

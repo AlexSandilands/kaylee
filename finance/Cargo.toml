@@ -5,13 +5,15 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 publish = false
-description = "Kaylee Finance: reads bank data from Redbark into a local database, and never moves money"
+description = "Kaylee Finance: reads bank data from Redbark and IBKR into a local database, and never moves money"
 
 [dependencies]
-# Reading from Redbark: HTTPS GET only, see src/redbark/client.rs
+# Reading from Redbark and IBKR: HTTPS GET only, see src/redbark/client.rs and src/ibkr/client.rs
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }
 url = "2"
+# IBKR's reports are XML. It refuses a DTD, so a report cannot define entities or name a file.
+roxmltree = "0.21"
 
 # The dashboard, on 127.0.0.1 only, behind Tailscale
 axum = { version = "0.8", default-features = false, features = ["http1", "query", "tokio"] }

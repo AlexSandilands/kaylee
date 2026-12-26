@@ -98,7 +98,7 @@ pub struct Transactions {
 
 pub fn transactions(ctx: &Ctx, ask: Transactions) -> Answer {
     let (from, to) = range(&ask.from, &ask.to)?;
-    let accounts = chosen(ctx.conn, &ask.accounts)?;
+    let accounts = chosen(ctx, &ask.accounts)?;
     let limit = ask.limit.unwrap_or(100);
     if !(1..=MOST_ROWS).contains(&limit) {
         return refuse(format!("limit is 1 to {MOST_ROWS}"));
