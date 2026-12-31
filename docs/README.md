@@ -20,7 +20,8 @@ package installs all of these in `/usr/share/doc/kaylee/docs/`.
 - [T3](t3.md): the monthly sign-in, and what a thread may do
 - [Other machines](other-machines.md): agents on machines that T3 on the host is linked to
 - [Mail](mail.md): reading Proton mail, and marking, labelling and moving it
-- [Finance](finance.md): reading bank accounts from Redbark into a database on the host, read only
+- [Finance](finance.md): reading bank accounts from Redbark, and a brokerage account from Interactive Brokers, into a
+  database on the host, read only
 - [Setup](setup.md): steps A to G, and what to do after an update
 
 ### Changing Kaylee

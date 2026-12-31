@@ -5,6 +5,7 @@ mod brokerage;
 mod dashboard;
 mod fake;
 mod fixtures;
+mod ibkr;
 mod leak;
 mod query;
 mod serve;

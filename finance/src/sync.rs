@@ -8,9 +8,10 @@
 //!   posted rows that Redbark no longer returns with `vanished_at`. Nothing is ever deleted from `transactions`.
 //! - The backfill reads month by month, back to as far as Redbark goes.
 //! - Every run is a row in `sync_runs`, written first, so a run that died shows as one that never finished.
-//! - Brokerage accounts have no balances or transactions in Redbark. The daily holdings run reads their holdings, as
-//!   one snapshot a day, and their trades, upserted on Redbark's id like posted transactions. The other runs leave
-//!   them out.
+//! - Brokerage accounts read from Redbark have no balances or transactions in Redbark. The daily holdings run reads
+//!   their holdings, as one snapshot a day, and their trades, upserted on Redbark's id like posted transactions. The
+//!   other runs leave them out. An account with `source = "ibkr"` is not Redbark's: `ibkr/sync.rs` reads it, with the
+//!   functions here that record a run and save holdings and trades.
 //!
 //! It never logs an amount, a description or an account name: only counts, codes and durations.
 
@@ -29,7 +30,7 @@ use crate::{
     error::{Failure, Kind, Result},
     log::Log,
     redbark::{Account, AccountId, Balance, Client, Connection as Link, Endpoint, Holding, Me, Trade, Transaction},
-    settings::{AccountSetting, Role, Settings},
+    settings::{AccountSetting, Role, Settings, Source},
 };
 
 /// The time zone when Redbark does not say the owner's.
@@ -78,6 +79,9 @@ pub struct Counts {
     pub holdings: u32,
     pub trades_new: u32,
     pub trades_changed: u32,
+    /// Dividends, fees, deposits and the like, in a brokerage account.
+    pub movements_new: u32,
+    pub movements_changed: u32,
 }
 
 /// What a run did. `skipped` accounts make it `partial`.
@@ -85,6 +89,91 @@ pub struct Counts {
 pub struct Report {
     pub counts: Counts,
     pub outcome: &'static str,
+}
+
+/// A row in `sync_runs`, written when a run starts and completed when it ends.
+pub struct Run {
+    id: i64,
+    kind: &'static str,
+    now: Timestamp,
+    started: std::time::Instant,
+}
+
+impl Run {
+    pub fn start(conn: &Connection, kind: &'static str, now: Timestamp, expires: Option<Date>) -> Result<Run> {
+        conn.execute(
+            "INSERT INTO sync_runs (kind, started_at, key_expires_on) VALUES (?1, ?2, ?3)",
+            params![kind, stamp(now), expires.map(|day| day.to_string())],
+        )?;
+        Ok(Run { id: conn.last_insert_rowid(), kind, now, started: std::time::Instant::now() })
+    }
+
+    pub fn finish(
+        self,
+        conn: &Connection,
+        log: &Log,
+        result: Result<()>,
+        counts: Counts,
+        requests: u32,
+    ) -> Result<Report> {
+        let outcome = match &result {
+            Ok(()) if counts.skipped > 0 => "partial",
+            Ok(()) => "ok",
+            Err(_) => "failed",
+        };
+        let failure = result.as_ref().err();
+        conn.execute(
+            "UPDATE sync_runs SET finished_at = ?2, outcome = ?3, error_code = ?4, request_id = ?5, requests = ?6,
+                accounts = ?7, accounts_skipped = ?8, transactions_new = ?9, transactions_changed = ?10,
+                pending = ?11, vanished = ?12, holdings = ?13, trades_new = ?14, trades_changed = ?15,
+                movements_new = ?16, movements_changed = ?17
+             WHERE id = ?1",
+            params![
+                self.id,
+                // The run's start and how long it took: the real time, and the fake one in tests.
+                stamp(
+                    jiff::SignedDuration::try_from(self.started.elapsed())
+                        .ok()
+                        .and_then(|took| self.now.checked_add(took).ok())
+                        .unwrap_or(self.now),
+                ),
+                outcome,
+                failure.map(|failure| failure.code.clone()),
+                failure.and_then(|failure| failure.request_id.clone()),
+                requests,
+                counts.accounts,
+                counts.skipped,
+                counts.new,
+                counts.changed,
+                counts.pending,
+                counts.vanished,
+                counts.holdings,
+                counts.trades_new,
+                counts.trades_changed,
+                counts.movements_new,
+                counts.movements_changed,
+            ],
+        )?;
+        log.line(format!(
+            "sync {}: {outcome}; {} accounts, {} skipped; {} new, {} changed, {} pending, {} vanished; {} balances; \
+             {} holdings, {} new trades, {} changed; {} new cash movements, {} changed; {requests} requests in {:.1} s",
+            self.kind,
+            counts.accounts,
+            counts.skipped,
+            counts.new,
+            counts.changed,
+            counts.pending,
+            counts.vanished,
+            counts.balances,
+            counts.holdings,
+            counts.trades_new,
+            counts.trades_changed,
+            counts.movements_new,
+            counts.movements_changed,
+            self.started.elapsed().as_secs_f64()
+        ));
+        result.map(|()| Report { counts, outcome })
+    }
 }
 
 pub struct Sync<'a> {
@@ -99,68 +188,10 @@ pub struct Sync<'a> {
 impl Sync<'_> {
     /// One run of `kind`, recorded in `sync_runs` whatever happens.
     pub async fn run(&mut self, kind: RunKind) -> Result<Report> {
-        let started = std::time::Instant::now();
-        let expires = self.settings.redbark.key_expires_on();
-        self.conn.execute(
-            "INSERT INTO sync_runs (kind, started_at, key_expires_on) VALUES (?1, ?2, ?3)",
-            params![kind.as_str(), stamp(self.now), expires.map(|day| day.to_string())],
-        )?;
-        let run_id = self.conn.last_insert_rowid();
+        let run = Run::start(self.conn, kind.as_str(), self.now, self.settings.redbark.key_expires_on())?;
         let mut counts = Counts::default();
         let result = self.work(kind, &mut counts).await;
-        let outcome = match &result {
-            Ok(()) if counts.skipped > 0 => "partial",
-            Ok(()) => "ok",
-            Err(_) => "failed",
-        };
-        let failure = result.as_ref().err();
-        self.conn.execute(
-            "UPDATE sync_runs SET finished_at = ?2, outcome = ?3, error_code = ?4, request_id = ?5, requests = ?6,
-                accounts = ?7, accounts_skipped = ?8, transactions_new = ?9, transactions_changed = ?10,
-                pending = ?11, vanished = ?12, holdings = ?13, trades_new = ?14, trades_changed = ?15
-             WHERE id = ?1",
-            params![
-                run_id,
-                // The run's start and how long it took: the real time, and the fake one in tests.
-                stamp(
-                    jiff::SignedDuration::try_from(started.elapsed())
-                        .ok()
-                        .and_then(|took| self.now.checked_add(took).ok())
-                        .unwrap_or(self.now),
-                ),
-                outcome,
-                failure.map(|failure| failure.code.clone()),
-                failure.and_then(|failure| failure.request_id.clone()),
-                self.client.sent,
-                counts.accounts,
-                counts.skipped,
-                counts.new,
-                counts.changed,
-                counts.pending,
-                counts.vanished,
-                counts.holdings,
-                counts.trades_new,
-                counts.trades_changed,
-            ],
-        )?;
-        self.log.line(format!(
-            "sync {}: {outcome}; {} accounts, {} skipped; {} new, {} changed, {} pending, {} vanished; {} balances; \
-             {} holdings, {} new trades, {} changed; {} requests in {:.1} s",
-            kind.as_str(),
-            counts.accounts,
-            counts.skipped,
-            counts.new,
-            counts.changed,
-            counts.pending,
-            counts.vanished,
-            counts.balances,
-            counts.holdings,
-            counts.trades_new,
-            counts.trades_changed,
-            self.client.sent,
-            started.elapsed().as_secs_f64()
-        ));
-        result.map(|()| Report { counts, outcome })
+        run.finish(self.conn, &self.log, result, counts, self.client.sent)
     }
 
     async fn work(&mut self, kind: RunKind, counts: &mut Counts) -> Result<()> {
@@ -268,11 +299,7 @@ impl Sync<'_> {
             for holding in &holdings {
                 insert_holding(&tx, holding, today, self.now)?;
             }
-            tx.execute(
-                "INSERT INTO holdings_reads (account_id, day, fetched_at, holdings) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (account_id, day) DO UPDATE SET fetched_at = excluded.fetched_at, holdings = excluded.holdings",
-                params![id.as_str(), today.to_string(), stamp(self.now), holdings.len() as i64],
-            )?;
+            record_read(&tx, id.as_str(), today, self.now, holdings.len())?;
             let (new, changed) = upsert_trades(&tx, &trades, self.now)?;
             tx.commit()?;
             counts.holdings += holdings.len() as u32;
@@ -377,7 +404,11 @@ impl Sync<'_> {
     /// The chosen accounts, included; any other account the database has is no longer included, and keeps its rows.
     fn save_accounts(&self, chosen: &[(&Account, &AccountSetting)]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("UPDATE accounts SET included = 0", [])?;
+        // An IBKR account is its own run's to include. It is left out here once the settings have none, or another query.
+        tx.execute(
+            "UPDATE accounts SET included = 0 WHERE source = 'redbark' OR flex_query IS NOT ?1",
+            [self.settings.flex_query()],
+        )?;
         for (account, setting) in chosen {
             tx.execute(
                 "INSERT INTO accounts (id, connection_id, name, nickname, type, currency, status, included, role,
@@ -441,14 +472,17 @@ impl Sync<'_> {
     }
 }
 
-/// The accounts named in the settings, each matched to exactly one account in Redbark. Refusals name the entry's
-/// number in finance.toml, not the account, so that names stay out of the journal.
+/// The accounts to read from Redbark that the settings name, each matched to exactly one account in Redbark. Refusals
+/// name the entry's number in finance.toml, not the account, so that names stay out of the journal.
 pub fn choose<'a, 's>(
     settings: &'s [AccountSetting],
     found: &'a [Account],
 ) -> Result<Vec<(&'a Account, &'s AccountSetting)>> {
     let mut chosen: Vec<(&Account, &AccountSetting)> = Vec::new();
     for (number, setting) in settings.iter().enumerate() {
+        if setting.source != Source::Redbark {
+            continue;
+        }
         let number = number + 1;
         let matches: Vec<&Account> = found
             .iter()
@@ -499,15 +533,25 @@ pub fn choose<'a, 's>(
     Ok(chosen)
 }
 
-/// The settings' warning about the key's expiry, if there is one to give.
+/// The settings' warning about the Redbark key's expiry, if there is one to give.
 pub fn key_warning(settings: &Settings, today: Date) -> Option<String> {
-    let Some(expires) = settings.redbark.key_expires_on() else {
-        return Some("finance.toml does not say when the Redbark key expires (key_expires_on)".into());
+    expiry_warning("Redbark key", "key_expires_on", settings.redbark.key_expires_on(), today)
+}
+
+/// The same for IBKR's token, if an account is read with it.
+pub fn token_warning(settings: &Settings, today: Date) -> Option<String> {
+    settings.ibkr_account()?;
+    expiry_warning("IBKR token", "token_expires_on", settings.ibkr.token_expires_on(), today)
+}
+
+fn expiry_warning(what: &str, setting: &str, expires: Option<Date>, today: Date) -> Option<String> {
+    let Some(expires) = expires else {
+        return Some(format!("finance.toml does not say when the {what} expires ({setting})"));
     };
     let left = (expires - today).get_days();
     match left {
-        ..0 => Some(format!("the Redbark key expired on {expires}. Make a new one and install it")),
-        0..=KEY_WARNING_DAYS => Some(format!("the Redbark key expires on {expires}, in {left} days. Rotate it")),
+        ..0 => Some(format!("the {what} expired on {expires}. Make a new one and install it")),
+        0..=KEY_WARNING_DAYS => Some(format!("the {what} expires on {expires}, in {left} days. Rotate it")),
         _ => None,
     }
 }
@@ -538,12 +582,13 @@ pub fn stamp(at: Timestamp) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-fn insert_holding(tx: &Connection, row: &Holding, day: Date, now: Timestamp) -> Result<()> {
+pub fn insert_holding(tx: &Connection, row: &Holding, day: Date, now: Timestamp) -> Result<()> {
     // The same holding twice in one answer is kept once.
     tx.execute(
         "INSERT INTO holdings_snapshots (account_id, day, holding_id, symbol, name, exchange, currency, quantity,
-            average_price, current_price, market_value, unrealized_pnl, value_currency, raw_json, fetched_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            average_price, current_price, market_value, unrealized_pnl, value_currency, raw_json, fetched_at,
+            average_price_exact, current_price_exact)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (account_id, day, holding_id) DO NOTHING",
         params![
             row.account,
@@ -561,13 +606,25 @@ fn insert_holding(tx: &Connection, row: &Holding, day: Date, now: Timestamp) -> 
             row.value_currency,
             canonical(&row.raw),
             stamp(now),
+            row.average_price_exact,
+            row.current_price_exact,
         ],
     )?;
     Ok(())
 }
 
-/// Inserts or updates trades on Redbark's id. Returns how many were new, and how many had changed.
-fn upsert_trades(tx: &Connection, rows: &[Trade], now: Timestamp) -> Result<(u32, u32)> {
+/// Marks a day of a brokerage account as read, even one with no holdings.
+pub fn record_read(tx: &Connection, account: &str, day: Date, now: Timestamp, holdings: usize) -> Result<()> {
+    tx.execute(
+        "INSERT INTO holdings_reads (account_id, day, fetched_at, holdings) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (account_id, day) DO UPDATE SET fetched_at = excluded.fetched_at, holdings = excluded.holdings",
+        params![account, day.to_string(), stamp(now), holdings as i64],
+    )?;
+    Ok(())
+}
+
+/// Inserts or updates trades on their id. Returns how many were new, and how many had changed.
+pub fn upsert_trades(tx: &Connection, rows: &[Trade], now: Timestamp) -> Result<(u32, u32)> {
     let (mut new, mut changed) = (0, 0);
     let now = stamp(now);
     for row in rows {
@@ -583,12 +640,12 @@ fn upsert_trades(tx: &Connection, rows: &[Trade], now: Timestamp) -> Result<(u32
         tx.execute(
             "INSERT INTO trades (id, account_id, trade_date, settlement_date, symbol, name, type, quantity, currency,
                 price, price_currency, total_amount, total_currency, fees, fees_currency, description, raw_json,
-                content_hash, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)
+                content_hash, first_seen, last_seen, price_exact)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20)
              ON CONFLICT (id) DO UPDATE SET account_id = excluded.account_id, trade_date = excluded.trade_date,
                 settlement_date = excluded.settlement_date, symbol = excluded.symbol, name = excluded.name,
                 type = excluded.type, quantity = excluded.quantity, currency = excluded.currency,
-                price = excluded.price, price_currency = excluded.price_currency,
+                price = excluded.price, price_exact = excluded.price_exact, price_currency = excluded.price_currency,
                 total_amount = excluded.total_amount, total_currency = excluded.total_currency, fees = excluded.fees,
                 fees_currency = excluded.fees_currency, description = excluded.description,
                 raw_json = excluded.raw_json, content_hash = excluded.content_hash, last_seen = excluded.last_seen",
@@ -612,6 +669,7 @@ fn upsert_trades(tx: &Connection, rows: &[Trade], now: Timestamp) -> Result<(u32
                 raw,
                 hash,
                 now,
+                row.price_exact,
             ],
         )?;
     }
@@ -742,7 +800,7 @@ pub fn canonical(value: &Value) -> String {
     sorted(value).to_string()
 }
 
-fn hash(text: &str) -> String {
+pub fn hash(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

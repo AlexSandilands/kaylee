@@ -46,6 +46,13 @@ kaylee restart       # all that is in use. Asks first: it ends the Remote Contro
 kaylee restart mcp   # only the MCP server; threads and tasks go on
 ```
 
+Kaylee Finance's read service is a system service, which `kaylee restart` leaves alone. An older one refuses a database
+that a newer sync has updated, so the finance tools and the dashboard answer nothing until you restart it too:
+
+```sh
+sudo systemctl restart kaylee-finance-serve.service
+```
+
 **Go back a version:** every release has its own signed package. The pacman repo has only the newest.
 
 ```sh
@@ -77,6 +84,7 @@ Your settings and logs stay until you delete them. To take out the pacman repo t
 | Approved projects and machines, and requests for projects | `/etc/kaylee/`, `/var/lib/kaylee/` |
 | Kaylee Finance's settings | `/etc/kaylee/finance.toml` |
 | Kaylee Finance's Redbark key, encrypted | `/etc/credstore.encrypted/redbark-api-key` |
+| Its Interactive Brokers token, encrypted, if you use one | `/etc/credstore.encrypted/ibkr-flex-token` |
 | Bank data and its encrypted backups | `/var/lib/kaylee-finance/`, only for the `kaylee-finance` user |
 | Kaylee Finance's log | `journalctl -u 'kaylee-finance-*'` |
 

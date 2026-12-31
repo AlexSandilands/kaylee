@@ -42,8 +42,13 @@ pub fn minor(amount: &str, currency: &str) -> Option<i64> {
 
 /// Minor units for people: "$1,234.50", "−$12.00", or "1,234.50 USD" for another currency than the home one.
 pub fn show(minor: i64, currency: &str) -> String {
-    let exact = text::money(minor.saturating_abs(), currency);
-    let (whole, fraction) = exact.split_once('.').map_or((exact.as_str(), None), |(whole, rest)| (whole, Some(rest)));
+    show_exact(&text::money(minor, currency), currency)
+}
+
+/// The same for an exact decimal, such as a price with more digits than the currency has.
+pub fn show_exact(exact: &str, currency: &str) -> String {
+    let (sign, exact) = exact.strip_prefix('-').map_or(("", exact), |rest| ("−", rest));
+    let (whole, fraction) = exact.split_once('.').map_or((exact, None), |(whole, rest)| (whole, Some(rest)));
     let mut grouped = String::new();
     for (index, digit) in whole.chars().enumerate() {
         if index > 0 && (whole.len() - index) % 3 == 0 {
@@ -54,7 +59,6 @@ pub fn show(minor: i64, currency: &str) -> String {
     if let Some(fraction) = fraction {
         grouped = format!("{grouped}.{fraction}");
     }
-    let sign = if minor < 0 { "−" } else { "" };
     if currency == "nzd" { format!("{sign}${grouped}") } else { format!("{sign}{grouped} {}", currency.to_uppercase()) }
 }
 
@@ -213,6 +217,8 @@ mod tests {
         assert_eq!(show(5, "nzd"), "$0.05");
         assert_eq!(show(-1000, "usd"), "−10.00 USD");
         assert_eq!(show(1234, "jpy"), "1,234 JPY");
+        assert_eq!(show_exact("6.555", "nzd"), "$6.555");
+        assert_eq!(show_exact("-1234.5678", "usd"), "−1,234.5678 USD");
         assert_eq!(signed(520000, "nzd"), "+$5,200.00");
         assert_eq!(compact(250000, "nzd"), "2,500");
         assert_eq!(compact(1250000, "nzd"), "12.5K");

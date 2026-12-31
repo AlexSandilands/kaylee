@@ -63,9 +63,17 @@ case "$name $*" in
         [[ ! -e $FAKE/settings-wrong ]] || { echo "kaylee-finance: finance.toml: it names no [[account]]" >&2; exit 78; }
         echo "5 accounts to sync (1 card, 1 everyday, 3 savings)."
         [[ -e $FAKE/no-owner-uid ]] || echo "The read service answers user $(id -u)." ;;
+    "kaylee-finance settings --facts") exec /usr/bin/python3 -Ic "$(cat "$FAKE/facts.py")" "$KAYLEE_TEST_ETC/finance.toml" ;;
     "sudo /usr/bin/systemctl start kaylee-finance-sync@check.service")
-        [[ ! -e $FAKE/check-fails ]] || exit 1
-        printf 'Result=success\nExecMainExitTimestamp=@%s\nExecMainStatus=0\n' "$(date +%s)" >"$FAKE/show-kaylee-finance-sync@check.service" ;;
+        # It has no timer, so systemd forgets a check that passed at once.
+        [[ ! -e $FAKE/check-fails ]] ;;
+    "sudo /usr/bin/systemctl start kaylee-finance-ibkr.service")
+        [[ ! -e $FAKE/ibkr-fails ]] || exit 1
+        # As systemd does: without a timer that is on, how the run ended is forgotten at once.
+        [[ -e $FAKE/system-active-kaylee-finance-ibkr.timer ]] || exit 0
+        printf 'Result=success\nExecMainStartTimestamp=@%s\nExecMainExitTimestamp=@%s\nExecMainStatus=%s\n' \
+            "$(cat "$FAKE/ibkr-started" 2>/dev/null || date +%s)" "$(date +%s)" "$(cat "$FAKE/ibkr-code" 2>/dev/null || echo 0)" \
+            >"$FAKE/show-kaylee-finance-ibkr.service" ;;
     "sudo /usr/bin/systemctl enable --now "*)
         for unit in "${@:4}"; do touch "$FAKE/system-enabled-$unit" "$FAKE/system-active-$unit"; done ;;
     "systemctl is-enabled --quiet "*) [[ -e $FAKE/system-enabled-${!#} ]] ;;
@@ -97,6 +105,22 @@ case "$name $*" in
             show) echo 0 ;;
         esac ;;
 esac
+"""
+
+# `kaylee-finance settings --facts`, near enough: the program's own tests have the ways to write the file.
+FACTS = """
+import datetime, sys, tomllib
+try:
+    settings = tomllib.load(open(sys.argv[1], "rb"))
+    dates = {**settings.get("redbark", {}), **settings.get("ibkr", {})}
+    dates = {name: datetime.date.fromisoformat(dates[name]) for name in ("key_expires_on", "token_expires_on") if name in dates}
+except (OSError, ValueError):
+    sys.exit("kaylee-finance: finance.toml: it is wrong")
+brokerages = [account.get("source", "redbark") for account in settings.get("account", []) if account["role"] == "brokerage"]
+print("ibkr=" + ("yes" if "ibkr" in brokerages else "no"))
+print("redbark_brokerage=" + ("yes" if "redbark" in brokerages else "no"))
+for name, date in dates.items():
+    print(f"{name}={date}")
 """
 
 SIGNED_IN = '{"loggedIn": true, "authMethod": "claude.ai"}'
@@ -617,6 +641,7 @@ class FinanceSetup(ScriptTest):
     def setUp(self):
         super().setUp()
         self.set("finance-user", "")
+        self.set("facts.py", FACTS)
 
     def ran(self, unit, hours_ago, result="success", code=0):
         """What systemd would say about the last run of a system unit."""
@@ -644,11 +669,17 @@ class FinanceSetup(ScriptTest):
         self.assertIn("5 accounts to sync", output)
         self.assertIn("kaylee-finance-sync@backfill.service", output)
         self.assertEqual((self.etc / "finance.toml").read_text(), (REPO / "finance/example.toml").read_text())
-        # Again: nothing left to ask, and nothing runs as root.
+        # Again, before any sync: only the key is asked for and checked once more.
+        self.forget_calls()
+        self.run_script("setup finance", ["y"] * 2)
+        self.assertEqual(self.calls("sudo"), ["sudo /usr/bin/systemctl start kaylee-finance-sync@check.service"])
+        # Once one has worked: nothing left to ask, and nothing runs as root.
+        self.ran("kaylee-finance-sync@regular.service", 1)
         self.forget_calls()
         output = self.run_script("setup finance", ["y"] * 6)
         self.assertNotIn("[y/N] ", output)
-        self.assertNotIn("systemd-creds", output)
+        # But it still says how a new key goes in, as `kaylee status` sends people here for that.
+        self.assertIn(command, output)
         self.assertEqual(self.calls("sudo"), [])
 
     def test_the_settings_are_never_overwritten(self):
@@ -690,6 +721,7 @@ class FinanceSetup(ScriptTest):
         self.assertIn(f"owner_uid = {os.getuid()}", output)
         self.assertIn("finance tools stay off", output)
         self.assertNotIn("kaylee-finance-serve", " ".join(self.calls("sudo")))
+        self.ran("kaylee-finance-sync@regular.service", 1)
 
         (self.fake / "no-owner-uid").unlink()
         env = self.home / ".config/kaylee/kaylee.env"
@@ -742,10 +774,11 @@ class FinanceSetup(ScriptTest):
         self.assertIn(f"note: the Redbark key expires on {soon}", output)
         # Counted in whole days from today, so ten days ahead is ten, not nine.
         self.assertIn(f"expires {soon}, in 10 days", output)
-        # A date that does not exist is named, and the rest of the status still runs.
+        # Settings that the program refuses are a problem, in its words, and the rest of the status still runs.
         settings.write_text(settings.read_text().replace(soon, "2027-02-30"))
         output = self.run_script("status finance", works=False)
-        self.assertIn("2027-02-30, which is not a real date", output)
+        self.assertIn("finance.toml: it is wrong. Correct it: sudoedit", output)
+        self.assertNotIn("its expiry is not in", output)
         self.assertIn("tools:    the read service is running", output)
         # A key that ended yesterday has expired, a day ago, as the read service says.
         yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
@@ -760,6 +793,13 @@ class FinanceSetup(ScriptTest):
         self.set("serve", '{"AllowFunnel": {"box.example.ts.net:443": true}}')
         self.run_script("status finance")
 
+        # An update does not restart it, and it cannot read a database that a newer sync has updated.
+        installed = int((self.lib / "kaylee-finance").stat().st_ctime)
+        for started, old in ((installed - 60, True), (installed + 60, False)):
+            self.set("show-kaylee-finance-serve.service", f"ExecMainStartTimestamp=@{started}")
+            output = self.run_script("status finance")
+            self.assertEqual("sudo /usr/bin/systemctl restart kaylee-finance-serve.service" in output, old, output)
+
         (self.fake / "system-active-kaylee-finance-serve.service").unlink()
         self.assertIn("kaylee-finance-serve.service is not running", self.run_script("status finance", works=False))
         (self.fake / "system-enabled-kaylee-finance-serve.service").unlink()
@@ -767,6 +807,133 @@ class FinanceSetup(ScriptTest):
 
         (self.fake / "system-enabled-kaylee-finance-backup.timer").unlink()
         self.assertIn("kaylee-finance-backup.timer is off", self.run_script("status finance", works=False))
+
+    def with_ibkr(self, expires="2099-01-01"):
+        """Settings with an account that is read from Interactive Brokers."""
+        self.etc.mkdir(parents=True, exist_ok=True)
+        settings = (REPO / "finance/example.toml").read_text()
+        for line in ("[ibkr]", 'query_id = "123456"', 'source = "ibkr"'):
+            self.assertIn(f"#{line}\n", settings)
+        start = settings.index('#[[account]]\n#name = "IBKR"')
+        settings = settings[:start] + settings[start:].replace("#", "")
+        settings = settings.replace("#[ibkr]", "[ibkr]").replace("#query_id", "query_id")
+        settings = settings.replace('#token_expires_on = "2027-12-19"', f'token_expires_on = "{expires}"')
+        settings = settings.replace('#key_expires_on = "2027-12-19"', 'key_expires_on = "2099-01-01"')
+        (self.etc / "finance.toml").write_text(settings)
+
+    def test_an_account_at_ibkr_is_set_up_too(self):
+        command = (
+            'systemd-ask-password -n "IBKR token:" | sudo systemd-creds encrypt --name=ibkr-flex-token - '
+            "/etc/credstore.encrypted/ibkr-flex-token"
+        )
+        start = "sudo /usr/bin/systemctl start kaylee-finance-ibkr.service"
+        enable = "sudo /usr/bin/systemctl enable --now kaylee-finance-ibkr.timer"
+        # Nothing about it without such an account.
+        self.assertNotIn("IBKR token", self.run_script("setup finance", FINANCE_ALL))
+        self.assertNotIn("ibkr", " ".join(self.calls("sudo")))
+        self.ran("kaylee-finance-sync@regular.service", 1)
+        self.with_ibkr()
+        os.utime(self.etc / "finance.toml", (time.time() - 3600,) * 2)
+        # A run that fails is said. The timer is on by then, as systemd would forget the run without it.
+        self.set("ibkr-fails", "")
+        output = self.run_script("setup finance", ["y"] * 3)
+        self.assertIn(command, output)
+        self.assertIn("journalctl -u kaylee-finance-ibkr.service", output)
+        self.assertIn("The IBKR account is not read yet", output)
+        self.assertEqual(self.calls("sudo")[-2:], [enable, start])
+        (self.fake / "ibkr-fails").unlink()
+        # A run that found another sync at work read nothing, though systemd calls it a success.
+        self.set("ibkr-code", "75")
+        self.assertIn("Nothing was read with these settings", self.run_script("setup finance", ["y", "y"]))
+        (self.fake / "ibkr-code").unlink()
+        # `systemctl start` waits for a run that is going already. If that began before the settings changed, it read
+        # the earlier ones.
+        self.set("ibkr-started", str(int(time.time()) - 7200))
+        self.assertIn("Nothing was read with these settings", self.run_script("setup finance", ["y", "y"]))
+        (self.fake / "ibkr-started").unlink()
+        # All in one go, as the first time.
+        for name in ("system-enabled", "system-active"):
+            (self.fake / f"{name}-kaylee-finance-ibkr.timer").unlink()
+        (self.fake / "show-kaylee-finance-ibkr.service").unlink()
+        self.assertIn("ok     the IBKR account was read", self.run_script("setup finance", ["y"] * 3))
+        # Again: nothing to ask, and how a new token goes in.
+        self.forget_calls()
+        output = self.run_script("setup finance")
+        self.assertNotIn("[y/N] ", output)
+        self.assertIn(command, output)
+        self.assertEqual(self.calls("sudo"), [])
+        # The settings changed since that run started, perhaps to another query: it is read again. A run that had
+        # started already when they changed read the earlier ones, though it ended later.
+        now = int(time.time())
+        for started, ended in ((now - 300, now - 200), (now - 120, now - 60)):
+            os.utime(self.etc / "finance.toml", (now - 90, now - 90))
+            self.set(
+                "show-kaylee-finance-ibkr.service",
+                f"Result=success\nExecMainStartTimestamp=@{started}\nExecMainExitTimestamp=@{ended}\nExecMainStatus=0",
+            )
+            self.forget_calls()
+            self.run_script("setup finance", ["y", "y"])
+            self.assertEqual(self.calls("sudo"), [start])
+
+    def test_status_of_an_account_at_ibkr(self):
+        self.run_script("setup finance", FINANCE_ALL)
+        for unit in ("sync@regular", "sync@reread", "backup", "ibkr"):
+            self.ran(f"kaylee-finance-{unit}.service", 1)
+        self.with_ibkr()
+        output = self.run_script("status finance", works=False)
+        self.assertIn("kaylee-finance-ibkr.timer is off", output)
+        # On from the next start of the host, but stopped now, it reads nothing either.
+        self.set("system-enabled-kaylee-finance-ibkr.timer", "")
+        self.assertIn("kaylee-finance-ibkr.timer is off", self.run_script("status finance", works=False))
+        self.set("system-active-kaylee-finance-ibkr.timer", "")
+        output = self.run_script("status finance")
+        self.assertIn("ibkr:     60 minutes ago, ok", output)
+        self.assertIn("token:    expires 2099-01-01", output)
+        # Redbark has no brokerage account to read then.
+        self.assertNotIn("holdings:", output)
+        self.assertIn("All well", output)
+        self.ran("kaylee-finance-ibkr.service", 1, "exit-code", 77)
+        self.assertIn("IBKR refused the token", self.run_script("status finance", works=False))
+        self.ran("kaylee-finance-ibkr.service", 1, "exit-code", 78)
+        self.assertIn("Flex query need a fix", self.run_script("status finance", works=False))
+        # Another sync held the lock: systemd calls it a success, but nothing was read.
+        self.ran("kaylee-finance-ibkr.service", 1, code=75)
+        output = self.run_script("status finance")
+        self.assertIn("ibkr:     60 minutes ago, skipped", output)
+        self.assertIn("the last ibkr did nothing", output)
+        self.ran("kaylee-finance-ibkr.service", 1)
+        self.with_ibkr(expires="2026-01-01")
+        self.assertIn("the IBKR token expired on 2026-01-01", self.run_script("status finance", works=False))
+
+    def test_the_ibkr_timer_is_stopped_for_a_restore_and_named_by_remove(self):
+        token = "/etc/credstore.encrypted/ibkr-flex-token"
+        self.run_script("setup rc", RC_ALL)
+        self.forget_calls()
+        # Without any finance settings, and no timer: but a token from before can still be there.
+        output = self.run_script("remove", ["y"])
+        self.assertNotIn("kaylee-finance-ibkr.timer", output)
+        self.assertIn(f"sudo /usr/bin/rm -f {token} ", output)
+        self.assertNotIn("error", output)
+        self.with_ibkr()
+        output = self.run_script("remove", ["y"])
+        self.assertIn(f"disable --now {FINANCE_TIMERS} kaylee-finance-ibkr.timer kaylee-finance-serve.service", output)
+        # Out of the settings, but with its timer still on.
+        (self.etc / "finance.toml").unlink()
+        self.set("system-enabled-kaylee-finance-ibkr.timer", "")
+        output = self.run_script("remove", ["y"])
+        self.assertIn("kaylee-finance-ibkr.timer", output)
+        self.assertNotIn("error", output)
+        (self.fake / "system-enabled-kaylee-finance-ibkr.timer").unlink()
+        backup = "/var/lib/kaylee-finance/backups/finance-2027-01-31.db.age"
+        self.assertIn("start kaylee-finance-ibkr.service", self.run_script("finance ibkr"))
+        # Also a timer that runs now, but is off from the next start of the host.
+        for state in ("enabled", "active"):
+            self.set(f"system-{state}-kaylee-finance-ibkr.timer", "")
+            output = self.run_script(f"finance restore {backup}")
+            for verb in ("stop", "start"):
+                self.assertIn(f"sudo /usr/bin/systemctl {verb} {FINANCE_TIMERS} kaylee-finance-ibkr.timer", output)
+            (self.fake / f"system-{state}-kaylee-finance-ibkr.timer").unlink()
+        self.assertEqual(self.calls("sudo"), [])
 
     def test_the_finance_commands_only_show_what_to_run(self):
         self.assertIn(
@@ -786,7 +953,7 @@ class FinanceSetup(ScriptTest):
             self.run_script(wrong, works=False)
         self.assertEqual(self.calls("sudo"), [])
         # It only asks systemd; it changes nothing.
-        self.assertEqual({call.split()[1] for call in self.calls("systemctl")}, {"is-enabled"})
+        self.assertEqual({call.split()[1] for call in self.calls("systemctl")}, {"is-enabled", "is-active"})
 
 
 class Supervisor(unittest.TestCase):

@@ -1,5 +1,5 @@
-# Once a day: what each brokerage account holds, and its new trades. 10:30 in New Zealand is after the US market
-# has closed. With no account of role "brokerage" in finance.toml, the run reads nothing and ends.
+# Once a day: what each brokerage account at Redbark holds, and its new trades. 10:30 in New Zealand is after
+# the US market has closed. With no such account in finance.toml, the run reads nothing and ends.
 [Unit]
 Description=Kaylee Finance: read the brokerage holdings and trades, daily
 Documentation=file:///usr/share/doc/kaylee/docs/finance.md

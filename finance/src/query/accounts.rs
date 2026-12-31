@@ -13,7 +13,7 @@ use crate::text::money;
 
 pub fn accounts(ctx: &Ctx, _: Nothing) -> Answer {
     let mut list = Vec::new();
-    for account in included(ctx.conn)? {
+    for account in included(ctx)? {
         let balance = ctx
             .conn
             .query_row(
@@ -60,7 +60,7 @@ pub fn balances(ctx: &Ctx, ask: Balances) -> Answer {
     let (from, to) = range(&ask.from, &ask.to)?;
     let zone = zone();
     let mut list = Vec::new();
-    for account in chosen(ctx.conn, &ask.accounts)? {
+    for account in chosen(ctx, &ask.accounts)? {
         // A day either side, as observed_at is in UTC and the days are New Zealand's.
         let mut query = ctx.conn.prepare(
             "SELECT observed_at, current, available, currency FROM balance_snapshots

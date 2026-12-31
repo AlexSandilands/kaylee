@@ -50,7 +50,7 @@ usage: kaylee serve     serve Claude over HTTP on 127.0.0.1
                         unlock the mail keyring, after each reboot
        kaylee claude-mail [QUESTION]
                         Claude Code with the mail tools and nothing else
-       kaylee finance check | sync | backfill | backup | restore FILE
+       kaylee finance check | sync | ibkr | backfill | backup | restore FILE
                         the root commands for Kaylee Finance, to run with sudo";
 
 /// The release this was built from, or "dev". `packaging/PKGBUILD` sets it.

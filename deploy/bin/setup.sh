@@ -449,6 +449,13 @@ offer_age() {
         echo "note   without age, the nightly backup fails"
 }
 
+# install_command <words> <name> <file>: how the owner installs a key, the first time or a new one.
+install_command() {
+    printf '    systemd-ask-password -n "%s:" | sudo systemd-creds encrypt --name=%s - %s\n' "$1" "$2" "$3"
+}
+key_command() { install_command "Redbark key" redbark-api-key "$FINANCE_KEY"; }
+token_command() { install_command "IBKR token" ibkr-flex-token "$FINANCE_IBKR_TOKEN"; }
+
 # The key never passes through this script. The owner types it into systemd-ask-password, and systemd-creds
 # encrypts it with this machine's own key.
 show_key_command() {
@@ -459,18 +466,21 @@ expiring in 12 months, with no IP pin. Write its expiry into $FINANCE_SETTINGS a
 Then install it with this, in a terminal here. It asks for the key without showing it, and stores it
 encrypted, for the sync alone. This script never sees it:
 
-    systemd-ask-password -n "Redbark key:" | sudo systemd-creds encrypt --name=redbark-api-key - $FINANCE_KEY
+$(key_command)
 
 The same command replaces a key that was rotated. Skip it if the key is installed already.
 EOF
     confirm "Is the key installed?" || fail "install the key, then run this again"
 }
 
+# Every sync checks the key as the check does. So the last regular one says whether it works: systemd forgets the check
+# itself, which has no timer, as soon as it has passed.
 check_finance_key() {
-    local at result
-    read -r at result _ <<<"$(last_run kaylee-finance-sync@check.service)"
-    if [[ -n "$at" && "$result" == success ]]; then
-        echo "ok     the Redbark key passed its check. After a new key: kaylee finance check"
+    local result code
+    read -r _ result code _ <<<"$(last_run kaylee-finance-sync@regular.service)"
+    if [[ "$result" == success && "$code" == 0 ]]; then
+        echo "ok     the Redbark key worked in the last sync. A new key goes in with this; then: kaylee finance check"
+        key_command
         return
     fi
     show_key_command
@@ -484,7 +494,7 @@ check_finance_key() {
 enable_finance_timers() {
     local timer missing=()
     for timer in "${FINANCE_TIMERS[@]}"; do
-        system_is_enabled "$timer" || missing+=("$timer")
+        system_timer_is_on "$timer" || missing+=("$timer")
     done
     if ((${#missing[@]} == 0)); then
         echo "ok     the timers: a sync every 2 hours from 06:00, the reread at 03:00, the backup at 03:30, holdings at 10:30"
@@ -492,6 +502,65 @@ enable_finance_timers() {
     fi
     as_root "The timers: a sync every 2 hours from 06:00 to midnight, the last 90 days again at 03:00, a backup at 03:30, and brokerage holdings at 10:30." \
         /usr/bin/systemctl enable --now "${missing[@]}"
+}
+
+# Whether the last run read the IBKR account, with the settings as they are now. systemd counts 75 as a success too:
+# another sync was running, so that run read nothing. And a run reads the settings as it starts, so one that started
+# before they last changed says nothing of the query they name now.
+ibkr_was_read() {
+    local result code started
+    read -r _ result code started <<<"$(last_run kaylee-finance-ibkr.service)"
+    [[ "$result" == success && "$code" == 0 ]] && (($(stat -Lc %Y "$FINANCE_SETTINGS") < started))
+}
+
+# Only for an account with source = "ibkr" in the settings. Its first run is the check: it says what to change in the
+# token or in the Flex query, and otherwise the account is read. The timer goes on before it, as systemd forgets how a
+# run ended at once when no timer that is on belongs to it. If the run fails, `kaylee status` then shows that too.
+setup_ibkr() {
+    local read=false
+    finance_has_ibkr || return 0
+    if ibkr_was_read; then
+        read=true
+        echo "ok     the IBKR account was read. A new token goes in with this; then: kaylee finance ibkr"
+        token_command
+    else
+        show_token_command
+        confirm "Is the token installed?" || return 1
+    fi
+    if system_timer_is_on "$FINANCE_IBKR_TIMER"; then
+        echo "ok     the timer for the IBKR account, at 21:20"
+    else
+        as_root "The timer reads the IBKR account every day at 21:20." \
+            /usr/bin/systemctl enable --now "$FINANCE_IBKR_TIMER" || return 1
+    fi
+    if $read; then return 0; fi
+    as_root "One run reads the account from Interactive Brokers, and shows whether the token and the Flex query work. It can take some minutes." \
+        /usr/bin/systemctl start kaylee-finance-ibkr.service || {
+        echo "It failed, or did not run. To see what to change:"
+        echo "    journalctl -u kaylee-finance-ibkr.service -n 20"
+        return 1
+    }
+    if ! ibkr_was_read; then
+        echo "Nothing was read with these settings: another sync was running, or this one had started before they"
+        echo "changed. Wait some minutes."
+        return 1
+    fi
+    echo "ok     the IBKR account was read"
+}
+
+# As with the Redbark key, this script never sees the token.
+show_token_command() {
+    cat <<EOF
+
+The IBKR token. $FINANCE_DOCS says which Flex query to make in IBKR's portal
+(under "An account at Interactive Brokers"). There, turn on the Flex Web Service, and make a token with the longest
+expiry it offers. Write the expiry into $FINANCE_SETTINGS as token_expires_on.
+Then install it with this, in a terminal here. It asks for the token without showing it:
+
+$(token_command)
+
+The same command replaces a token that ran out. Skip it if the token is installed already.
+EOF
 }
 
 # The read service answers only the user that owner_uid in the settings names, and Kaylee's MCP server asks it
@@ -550,6 +619,7 @@ setup_finance() {
     else
         echo "Nothing syncs until the timers are on. Run this again for them."
     fi
+    setup_ibkr || echo "The IBKR account is not read yet. Run this again once that is corrected."
     start_finance_tools || echo "Kaylee's finance tools stay off until then."
     echo
     echo "To check it later: kaylee status. More in $FINANCE_DOCS"

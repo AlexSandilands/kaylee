@@ -1,0 +1,57 @@
+# Reads the brokerage account straight from Interactive Brokers: one report that the owner defined there. The only
+# unit that gets IBKR's token, and it does not get the Redbark key. kaylee-finance-ibkr.timer starts it.
+# It runs as the kaylee-finance system user, writes only its own folder, and talks only to IBKR.
+[Unit]
+Description=Kaylee Finance: read the brokerage account from Interactive Brokers
+Documentation=file:///usr/share/doc/kaylee/docs/finance.md
+Wants=network-online.target
+After=network-online.target nss-lookup.target
+
+[Service]
+Type=oneshot
+User=kaylee-finance
+Group=kaylee-finance
+ExecStart=/usr/lib/kaylee/kaylee-finance run ibkr
+# Made with systemd-creds, and found in /etc/credstore.encrypted. systemd decrypts it into memory that only this
+# run of this unit can read, and removes it when the run ends.
+LoadCredentialEncrypted=ibkr-flex-token
+StateDirectory=kaylee-finance
+StateDirectoryMode=0700
+# A run ends itself after 30 minutes. This is only the last resort.
+TimeoutStartSec=1h
+# 75: another sync holds the lock, so this one had nothing to do.
+SuccessExitStatus=75
+
+# Hardening. `systemd-analyze security kaylee-finance-ibkr.service` scores it; packaging/test-package.sh
+# keeps that at 2.0 or below.
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+DevicePolicy=closed
+# AF_UNIX for name lookups through systemd-resolved; the internet for IBKR.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

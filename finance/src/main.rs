@@ -1,13 +1,16 @@
-//! Kaylee Finance: reads the owner's bank accounts from Redbark into a local SQLite database, read only.
+//! Kaylee Finance: reads the owner's bank accounts from Redbark, and a brokerage account from Redbark or straight from
+//! Interactive Brokers, into a local SQLite database, read only.
 //!
 //! It never moves money: Redbark has no endpoint for that, the key may only hold read scopes (checked on every run),
-//! and the client can only send GET to a short list of paths (`src/redbark/client.rs`). It runs as its own system
-//! user, and only its sync unit has the Redbark key. `docs/finance.md` in the repo explains the design.
+//! and the client can only send GET to a short list of paths (`src/redbark/client.rs`). IBKR's token can only fetch
+//! reports (`src/ibkr/client.rs`). It runs as its own system user, and each key goes to the one unit that uses it.
+//! `docs/finance.md` in the repo explains the design.
 
 mod backup;
 mod dashboard;
 mod db;
 mod error;
+mod ibkr;
 mod log;
 mod query;
 mod redbark;
@@ -31,8 +34,8 @@ use crate::{
     error::{Failure, Kind, Result},
     log::Log,
     redbark::{Client, Endpoint, Me},
-    secret::Secret,
-    settings::{Role, Settings},
+    secret::{FlexToken, Secret},
+    settings::{Role, Settings, Source},
     sync::{RunKind, Sync},
 };
 
@@ -45,16 +48,19 @@ usage: kaylee-finance check        one request to Redbark: the key works, and ho
                                    read older months, back to as far as Redbark goes
        kaylee-finance sync --holdings
                                    read the holdings and trades of the brokerage accounts (Redbark Professional)
+       kaylee-finance sync --ibkr  read the account that finance.toml says to read from Interactive Brokers
        kaylee-finance sync [...] --dry-run
                                    the same, on a copy in memory: the database is not changed
-       kaylee-finance run regular|reread|backfill|holdings|check
-                                   what the unit kaylee-finance-sync@INSTANCE runs: sync, sync --reread, ...
+       kaylee-finance run regular|reread|backfill|holdings|check|ibkr
+                                   what the units run: kaylee-finance-sync@INSTANCE, and kaylee-finance-ibkr
        kaylee-finance backup       an encrypted copy of the database, to the age keys in finance.toml
        kaylee-finance restore      put back a plain database read from stdin, once it checks out:
                                    age -d -i IDENTITY FILE | kaylee-finance restore
        kaylee-finance serve        answer the owner's questions over /run/kaylee-finance/query.sock, and show
                                    the dashboard on 127.0.0.1:8790, read only
        kaylee-finance settings     check /etc/kaylee/finance.toml, and say what it asks for (no names)
+       kaylee-finance settings --facts
+                                   the same for kaylee's scripts, as NAME=VALUE lines
        kaylee-finance version";
 
 /// Where the database is when systemd does not say (`StateDirectory=kaylee-finance`).
@@ -90,12 +96,19 @@ fn main() -> ExitCode {
             "backfill" => sync(RunKind::Backfill, false),
             "holdings" => sync(RunKind::Holdings, false),
             "check" => check(),
+            // The one unit that gets IBKR's token, and not Redbark's key.
+            "ibkr" => sync_ibkr(false),
             _ => return usage(),
         },
         ["backup"] => backup(),
         ["serve"] => serve(),
         ["restore"] => restore(),
         ["settings"] => Settings::load(Path::new(settings::PATH), 0).map(|settings| println!("{}", settings.summary())),
+        ["settings", "--facts"] => {
+            Settings::load(Path::new(settings::PATH), 0).map(|settings| print!("{}", settings.facts()))
+        }
+        ["sync", "--ibkr"] => sync_ibkr(false),
+        ["sync", "--ibkr", "--dry-run"] | ["sync", "--dry-run", "--ibkr"] => sync_ibkr(true),
         ["sync", ref flags @ ..] => match sync_kind(flags) {
             Some((kind, dry)) => sync(kind, dry),
             None => return usage(),
@@ -133,14 +146,14 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("the async runtime starts")
 }
 
-/// The key, from the folder systemd decrypted it into for this unit only.
-fn key() -> Result<Secret> {
-    let folder = std::env::var_os("CREDENTIALS_DIRECTORY").ok_or_else(|| {
+/// The folder systemd decrypts a unit's key into, for that unit only.
+fn credentials() -> Result<PathBuf> {
+    std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from).ok_or_else(|| {
         Failure::setup(
-            "no Redbark key here: it is given only to the kaylee-finance-sync service (LoadCredentialEncrypted)",
+            "no key here: the kaylee-finance-sync and kaylee-finance-ibkr services alone get theirs \
+             (LoadCredentialEncrypted)",
         )
-    })?;
-    Secret::from_credentials(Path::new(&folder))
+    })
 }
 
 fn state() -> PathBuf {
@@ -154,7 +167,7 @@ fn state() -> PathBuf {
 /// `check`: one `GET /v2/me`. Says the plan, the scopes and the time zone, and warns about the key's expiry.
 fn check() -> Result<()> {
     let settings = Settings::load(Path::new(settings::PATH), 0)?;
-    let key = key()?;
+    let key = Secret::from_credentials(&credentials()?)?;
     let log = Log::to_stderr();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10 * 60);
     let me = runtime().block_on(async {
@@ -181,15 +194,14 @@ fn check() -> Result<()> {
 fn sync(kind: RunKind, dry: bool) -> Result<()> {
     let settings = Settings::load(Path::new(settings::PATH), 0)?;
     // The holdings timer runs every day; without a brokerage account it has nothing to ask Redbark.
-    if kind == RunKind::Holdings && !settings.accounts.iter().any(|account| account.role == Role::Brokerage) {
-        println!("No [[account]] in finance.toml has role = \"brokerage\", so there are no holdings to read.");
+    if kind == RunKind::Holdings
+        && !settings.accounts.iter().any(|account| account.role == Role::Brokerage && account.source == Source::Redbark)
+    {
+        println!("finance.toml has no brokerage [[account]] to read from Redbark, so there are no holdings to read.");
         return Ok(());
     }
-    let key = key()?;
-    let state = state();
-    let path = state.join("finance.db");
-    let _lock = if dry { None } else { Some(lock(&state)?) };
-    let conn = if dry { db::copy_in_memory(&path)? } else { db::open(&path)? };
+    let key = Secret::from_credentials(&credentials()?)?;
+    let (conn, _lock) = database(dry)?;
     // A regular run must end before the next timer, two hours on. The backfill can take its time.
     let budget = if kind == RunKind::Backfill { 6 * 3600 } else { 100 * 60 };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(budget);
@@ -199,9 +211,7 @@ fn sync(kind: RunKind, dry: bool) -> Result<()> {
         let mut run = Sync { conn: &conn, client: &mut client, settings: &settings, now: jiff::Timestamp::now(), log };
         run.run(kind).await
     })?;
-    if dry {
-        println!("Dry run: nothing was written. It would have saved {:?}", report.counts);
-    }
+    say_if_dry(dry, &report);
     if report.outcome == "partial" {
         return Err(Failure::new(
             Kind::Redbark,
@@ -210,6 +220,43 @@ fn sync(kind: RunKind, dry: bool) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// `sync --ibkr`: one run, under the same lock. A report that IBKR is still making is waited for, up to half an hour.
+fn sync_ibkr(dry: bool) -> Result<()> {
+    let settings = Settings::load(Path::new(settings::PATH), 0)?;
+    if settings.ibkr_account().is_none() {
+        println!("No [[account]] in finance.toml has source = \"ibkr\", so there is nothing to read from IBKR.");
+        return Ok(());
+    }
+    let token = FlexToken::from_credentials(&credentials()?)?;
+    let (conn, _lock) = database(dry)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+    let log = Log::to_stderr();
+    let report = runtime().block_on(async {
+        let mut client = ibkr::client::Client::new(token, deadline, log.clone())?;
+        let now = jiff::Timestamp::now();
+        ibkr::sync::FlexSync { conn: &conn, client: &mut client, settings: &settings, now, log }.run().await
+    })?;
+    say_if_dry(dry, &report);
+    Ok(())
+}
+
+/// The database and the lock that a run holds until it ends, or a copy in memory for a dry run.
+fn database(dry: bool) -> Result<(rusqlite::Connection, Option<File>)> {
+    let state = state();
+    let path = state.join("finance.db");
+    if dry {
+        return Ok((db::copy_in_memory(&path)?, None));
+    }
+    let lock = lock(&state)?;
+    Ok((db::open(&path)?, Some(lock)))
+}
+
+fn say_if_dry(dry: bool, report: &sync::Report) {
+    if dry {
+        println!("Dry run: nothing was written. It would have saved {:?}", report.counts);
+    }
 }
 
 /// `backup`: tonight's encrypted copy, in `backups/` beside the database. No key, no network.

@@ -33,7 +33,7 @@
 - **The mail change tools** are the eight that [change mail](mail.md#changing-mail). Like the acting tools, they are
   marked possibly destructive.
 - **The finance tools** only read, and are marked so. They ask Kaylee Finance's read service on the host, which
-  checks every parameter itself; the server has neither the bank data nor the Redbark key.
+  checks every parameter itself; the server has neither the bank data, the Redbark key nor IBKR's token.
 - **Pull requests.** Kaylee shows the links that T3 has, not how the checks or reviews are doing. Try Claude's own GitHub
   connector for that.
 - **Long jobs.** Starting returns an id in seconds, and the work runs on in T3 or Aboard. A status
