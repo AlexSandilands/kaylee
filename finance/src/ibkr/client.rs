@@ -264,7 +264,8 @@ fn refusal(code: &str) -> Retry {
         1011 => never(Kind::Auth, "the Flex Web Service is not turned on in IBKR"),
         1010 | 1014 | 1016 | 1020 => never(
             Kind::Setup,
-            "IBKR refused the request for the Flex query. Check first [ibkr] query_id in finance.toml",
+            "IBKR refused the request for the Flex query. Check [ibkr] query_id in finance.toml, and that the token \
+             was copied whole",
         ),
         // Not generated yet, some of the day's data is not in, the server is busy, or too many requests.
         1001 | 1004..=1009 | 1018 | 1019 | 1021 => {
@@ -318,6 +319,8 @@ mod tests {
         };
         assert!(matches!(refused("1012"), Retry::Never(f) if f.kind == Kind::Auth && f.code == "ibkr_1012"));
         assert!(matches!(refused("1014"), Retry::Never(f) if f.kind == Kind::Setup));
+        // What the real IBKR answers for a token it does not know, so the token has to be named too.
+        assert!(matches!(refused("1020"), Retry::Never(f) if f.kind == Kind::Setup && f.to_string().contains("token")));
         assert!(matches!(refused("1019"), Retry::NotReady(_)));
         assert!(matches!(refused("SECRET"), Retry::Never(f) if f.code == "unrecognised"));
         for body in ["", "a,b,c\nSECRET", "<html>SECRET</html>", "<!DOCTYPE x [<!ENTITY a \"SECRET\">]><x>&a;</x>"] {

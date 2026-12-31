@@ -168,7 +168,7 @@ old. It is not for prices during the day.
    | - | - | - |
    | Open Positions | Summary | Select All |
    | Trades | Execution | Select All |
-   | Cash Report | By currency, if it is offered | Select All |
+   | Cash Report | Currency Breakout | Select All |
    | Cash Transactions | All types, and Detail | Select All |
    | Net Asset Value (NAV) in Base | | Select All |
    | Account Information | | Currency only: the rest is your name and address, which nothing here needs |
@@ -519,21 +519,25 @@ and a restore drill are the owner's to try.
 
 ## Not checked against the real IBKR
 
-The IBKR part was built and tested against a fake Flex Web Service. IBKR's own reference refuses automated reading, so
-the fake is shaped by IBKR's public user guides and by open-source clients that read real reports. The owner's first
-report should settle:
+The IBKR part was built against a fake Flex Web Service, shaped by IBKR's public user guides and by open-source clients,
+as IBKR's own reference refuses automated reading. It then read a year of one real account in January 2027, with
+holdings in another currency than the account's own: share trades, currency conversions, dividends, tax and deposits.
+The holdings and the cash came to IBKR's own totals, and the trades, fees and cash movements explained the whole change
+in cash, in both currencies. That settled the names of the sections and fields, the signs of `netCash`, `proceeds` and
+`ibCommission`, and that IBKR honours `p`, the parameter that sets how many days a report covers.
 
-- The names of the sections, options and fields in the portal, and that Select All gives every field this needs.
-- Which currency each amount is in. Each is taken to be in its row's own `currency`, and the account's value in the
-  base currency, which that row or Account Information names.
-- The kinds of rows in each section, and the levels of detail that they name (`levelOfDetail`). A report with one that
-  this does not know is refused.
-- How a currency conversion appears. It is taken from `proceeds` when `netCash` is empty or 0.
-- That IBKR honours `p`, the parameter that sets how many days a report covers. If it does not, the run gets the period
-  that the query has, and warns if that is shorter. If it refuses the request because of `p`, the error is about the
-  request (`ibkr_1020`), though the query's number is right.
-- How long IBKR takes to make a year's report, and when a day's data is in.
-- The signs of `ibCommission` and `netCash`, and how a corrected or cancelled trade appears.
+Learned from it:
 
-For a first look, compare the holdings, the cash and the whole value on the dashboard with IBKR's own page for the same
-day.
+- Without Currency Breakout, the Cash Report has one row in the base currency only, and the report is refused.
+- IBKR answered a token that it does not know with `ibkr_1020`, which it also gives for other faults in a request. So
+  that error can be about the token, though it reads as one about the query.
+- A year's report was ready in about 10 seconds. In the morning in New Zealand, the newest day in it was two days back
+  by the calendar there.
+
+Not seen yet:
+
+- How a corrected or cancelled trade appears, and rows of interest or of fees that are not a trade's.
+- Other kinds of rows, and other levels of detail (`levelOfDetail`). A report with one that this does not know is
+  refused.
+- Positions in more than one currency, options, bonds and funds.
+- What IBKR sends while a report is not ready, or a day's data is not in.
