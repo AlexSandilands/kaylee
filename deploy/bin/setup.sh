@@ -15,7 +15,7 @@ DOCS=/usr/share/doc/kaylee/docs/setup.md
 usage() {
     cat >&2 <<EOF
 usage: kaylee setup rc [INSTANCE]   Remote Control: Claude Code sessions you start from Claude (default: kaylee)
-       kaylee setup mcp             Kaylee's MCP server: lets Claude start and check threads and tasks
+       kaylee setup mcp             Kaylee's MCP server: lets Claude start and check threads
        kaylee setup mail            mail for that server, from Proton Mail Bridge
        kaylee setup finance         Kaylee Finance: reads your bank accounts from Redbark, read only
 EOF

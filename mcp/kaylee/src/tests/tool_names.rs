@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn every_tool_is_named_by_the_rule() {
     // The rule is in AGENTS.md. A new area is added here and there.
-    let rule = regex::Regex::new("^kaylee_(t3|aboard|projects|mail|finance)_[a-z0-9]+(_[a-z0-9]+)*$").unwrap();
+    let rule = regex::Regex::new("^kaylee_(t3|projects|mail|finance)_[a-z0-9]+(_[a-z0-9]+)*$").unwrap();
     for tool in tools::all_tools() {
         assert!(rule.is_match(&tool), "{tool} is not named kaylee_<area>_<action>");
     }
@@ -34,4 +34,42 @@ fn the_script_knows_exactly_the_tools_there_are() {
         assert!(switch_tool(&projects, "off", name).contains("there is no tool"), "{name:?}");
     }
     assert!(!projects.list.parent().unwrap().exists());
+}
+
+#[tokio::test]
+async fn a_caller_gets_every_area_and_no_aboard_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut settings = mail_settings(temp.path());
+    settings.push(("KAYLEE_FINANCE_SOCKET", "/nowhere/query.sock".into()));
+    let settings: Vec<_> = settings.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let kaylee = Kaylee::start(&settings).await;
+
+    let tools = kaylee.tools().await;
+    assert_eq!(tools, tools::all_tools());
+    for area in ["t3", "projects", "mail", "finance"] {
+        assert!(tools.iter().any(|tool| tool.starts_with(&format!("kaylee_{area}_"))), "{area}");
+    }
+    for gone in ["create_task", "get_task", "list_tasks", "run_task"].map(|name| format!("kaylee_aboard_{name}")) {
+        assert!(!tools.contains(&gone), "{gone}");
+        let (_, answer) = kaylee.ask_new("tools/call", json!({ "name": gone, "arguments": {} }), &[]).await;
+        assert_eq!(answer["error"]["message"], "tool not found", "{gone}: {answer}");
+    }
+}
+
+/// An installation from before the Aboard tools were removed still has their settings and switches.
+#[tokio::test]
+async fn what_is_left_of_the_aboard_tools_does_no_harm() {
+    let left = [("KAYLEE_ABOARD_URL", "https://elsewhere.example/mcp"), ("KAYLEE_NEW_TASKS_PER_HOUR", "ten")];
+    let kaylee = Kaylee::start(&left).await;
+    let all = kaylee.tools().await;
+    let file = kaylee.projects.list.with_file_name("disabled-tools");
+    let switches = "kaylee_aboard_run_task\ncreate_aboard_task\n";
+    fs::write(&file, switches).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert_eq!(kaylee.tools().await, all);
+    kaylee.call("kaylee_projects_list", json!({})).await.unwrap();
+    assert!(switch_tool(&kaylee.projects, "off", "kaylee_mail_read").contains("now off"));
+    assert!(switch_tool(&kaylee.projects, "on", "kaylee_mail_read").contains("now on"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), switches);
 }

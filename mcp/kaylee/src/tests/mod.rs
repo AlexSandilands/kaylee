@@ -1,5 +1,5 @@
-//! The whole server over HTTP, with a fake AuthKit, a fake T3 and a fake Aboard. Here: the server under test and
-//! the fake Aboard, which every test file below uses. `fixtures` runs the root script on folders of the test's own.
+//! The whole server over HTTP, with a fake AuthKit and a fake T3. Here: the server under test, which every
+//! test file below uses. `fixtures` runs the root script on folders of the test's own.
 
 mod access;
 mod finance;
@@ -24,14 +24,7 @@ use jsonwebtoken::{
     jwk::{Jwk, JwkSet, PublicKeyUse},
 };
 use reqwest::{Response, StatusCode};
-use rmcp::{
-    ErrorData, RoleServer, ServerHandler, ServiceExt,
-    model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
-    service::RequestContext,
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    },
-};
+use rmcp::{ServiceExt, model::CallToolRequestParams};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -72,7 +65,6 @@ pub struct Kaylee {
     pub temp: TempDir,
     address: String,
     key: EncodingKey,
-    board: Board,
     pub t3: FakeT3,
     pub projects: Projects,
     /// What the fake AuthKit publishes.
@@ -90,29 +82,19 @@ impl Kaylee {
         let keys = get(move || async move { Json(keys.lock().unwrap().clone()) });
         let keys = listen(Router::new().route("/jwks", keys)).await;
 
-        let board = Board { code: temp.path().canonicalize().unwrap().join("code"), calls: Arc::default() };
-        let fake = board.clone();
-        let fake = StreamableHttpService::new(
-            move || Ok(fake.clone()),
-            Arc::new(LocalSessionManager::default()),
-            StreamableHttpServerConfig::default(),
-        );
-        let board_address = listen(Router::new().route_service("/mcp", fake)).await;
-
         let t3 = FakeT3::start(&temp.path().canonicalize().unwrap()).await;
         let mut env: HashMap<&str, String> = HashMap::from([
             ("HOME", temp.path().canonicalize().unwrap().display().to_string()),
             ("KAYLEE_PUBLIC_URL", URL.into()),
             ("KAYLEE_AUTHKIT_URL", ISSUER.into()),
             ("KAYLEE_OWNER_ID", OWNER.into()),
-            ("KAYLEE_ABOARD_URL", format!("{board_address}/mcp")),
             ("KAYLEE_T3_URL", t3.url.clone()),
         ]);
         env.extend(settings.iter().map(|(name, value)| (*name, value.to_string())));
         let config = Config::load(|name| env.get(name).cloned()).unwrap();
         let auth = Auth::new(&config).with_keys_from(format!("{keys}/jwks"));
         let address = listen(http::app(&config, auth, http::kaylee(&config, projects.clone()))).await;
-        Kaylee { temp, address, key, board, t3, projects, published }
+        Kaylee { temp, address, key, t3, projects, published }
     }
 
     fn token(&self, change: Value) -> String {
@@ -218,59 +200,4 @@ fn token_by(key: &EncodingKey, id: &str, change: Value) -> String {
     claims.as_object_mut().unwrap().retain(|_, value| !value.is_null());
     let header = Header { kid: Some(id.into()), ..Header::new(Algorithm::RS256) };
     encode(&header, &claims, key).unwrap()
-}
-
-/// Answers like Aboard, and remembers what it was asked.
-#[derive(Clone)]
-struct Board {
-    code: PathBuf,
-    calls: Arc<Mutex<Vec<(String, Value)>>>,
-}
-
-impl Board {
-    fn calls_to(&self, tool: &str) -> Vec<Value> {
-        let calls = self.calls.lock().unwrap();
-        calls.iter().filter(|(name, _)| name == tool).map(|(_, arguments)| arguments.clone()).collect()
-    }
-}
-
-impl ServerHandler for Board {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let arguments = json!(request.arguments);
-        let text = match (request.name.as_ref(), arguments["task"].as_str()) {
-            ("create_task", _) => "Created task #7 in Planned.".into(),
-            ("get_task", Some("#7")) => self.task("Title", "Planned", "kaylee", "Autopilot: flagged off"),
-            ("get_task", Some("#8")) => self.task("Title", "Planned", "kaylee", "Auto-merge: on (merge_task_pr, or"),
-            // The same name as an approved project, in another folder.
-            ("get_task", Some("#9")) => self.task("Title", "Planned", "elsewhere/kaylee", "Priority: yes"),
-            ("get_task", Some("#10")) => self.task("Not [Planned]", "Done", "kaylee", "Priority: yes"),
-            ("get_task", Some("#11")) => {
-                let fake = self.task("Title", "Planned", "kaylee", "");
-                self.task(&fake, "Planned", "elsewhere", "Priority: yes")
-            }
-            _ => "ok".into(),
-        };
-        self.calls.lock().unwrap().push((request.name.to_string(), arguments));
-        Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
-    }
-}
-
-impl Board {
-    /// The shape of `get_task` in Aboard's `apps/server/src/mcp/format.ts`.
-    fn task(&self, title: &str, status: &str, folder: &str, flag: &str) -> String {
-        let (name, folder) = (folder.rsplit('/').next().unwrap(), self.code.join(folder));
-        format!(
-            "#1 {title} [{status}]\nProject: {name} ({})  ·  task id: 0b5e7c1c-5d0f-4c55-9a53-111111111111\n\
-             Labels: backend\n{flag}\nProgress: 0/2 steps\n\nDescription:\nProject: kaylee (/code/kaylee)",
-            folder.display()
-        )
-    }
 }

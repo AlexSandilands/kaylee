@@ -6,7 +6,7 @@ Before you start, the host needs:
 
 - Arch Linux, or a distribution that is based on it, with Kaylee [installed](install.md).
 - [Tailscale](https://tailscale.com/docs), signed in, with MagicDNS on.
-- T3 Code, with its `t3` command, and [Aboard](https://github.com/AlexSandilands/aboard), both running.
+- T3 Code, with its `t3` command, running.
 - `jq`, for two commands in step A.
 
 ## A. WorkOS
@@ -92,14 +92,14 @@ To take it offline: **[sudo]** `sudo /usr/bin/tailscale funnel --https=443 off`
    [ignores `icons` in the server's own details](https://github.com/anthropics/claude-ai-mcp/issues/152). Anthropic documents those only for
    [MCP Apps](https://claude.com/docs/connectors/building/mcp-apps/design-guidelines#declare-an-app-icon-for-claude), which Kaylee has none of, and they have
    [broken connections](https://github.com/anthropics/claude-ai-mcp/issues/474). Do not loosen the address check for an icon.
-2. On the connector's Permissions tab, set the seven acting tools to "Always ask": `kaylee_t3_start_thread`,
-   `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`, `kaylee_t3_stop_thread`, `kaylee_t3_settle_thread`,
-   `kaylee_aboard_create_task` and `kaylee_aboard_run_task`. Never choose "Always allow" for these. Of the mail tools,
+2. On the connector's Permissions tab, set the five acting tools to "Always ask": `kaylee_t3_start_thread`,
+   `kaylee_t3_start_scratch_thread`, `kaylee_t3_send_message`, `kaylee_t3_stop_thread` and
+   `kaylee_t3_settle_thread`. Never choose "Always allow" for these. Of the mail tools,
    set the eight that [change mail](mail.md#changing-mail) to "Always ask" too. The four that read can be allowed.
 3. Ask for the projects and for the threads of one. Then try a harmless start, also by voice, if you use that:
    custom connectors and approvals in voice mode are not documented.
 4. Reboot the host, log in nowhere, and ask again from your phone.
-5. For mail triage, after step F: start a new chat, turn the seven acting tools and the eight mail change tools off
+5. For mail triage, after step F: start a new chat, turn the five acting tools and the eight mail change tools off
    there, and have Claude create the scheduled task from it. Then run a trial task that is told to start a harmless thread, and
    check that it cannot.
 6. Optional, for a machine where you want to be stricter than its permission mode: keep the connector out of Claude
@@ -158,8 +158,7 @@ own entry in WorkOS.
    ```json
    {"permissions": {"ask": [
      "mcp__kaylee__kaylee_t3_start_thread", "mcp__kaylee__kaylee_t3_start_scratch_thread", "mcp__kaylee__kaylee_t3_send_message",
-     "mcp__kaylee__kaylee_t3_stop_thread", "mcp__kaylee__kaylee_t3_settle_thread",
-     "mcp__kaylee__kaylee_aboard_create_task", "mcp__kaylee__kaylee_aboard_run_task"
+     "mcp__kaylee__kaylee_t3_stop_thread", "mcp__kaylee__kaylee_t3_settle_thread"
    ]}}
    ```
 
@@ -205,3 +204,16 @@ can no longer be called. When you update from a version with the old names:
 Tools that were switched off with `kaylee tool off` stay off. `kaylee check` lists them by their new names. If you
 go back to the older version, it does not know the new names: install it, switch those tools off again, and only then
 `kaylee restart mcp`.
+
+### After the Aboard tools were removed
+
+Kaylee no longer has the four `kaylee_aboard_*` tools. [Aboard](https://github.com/AlexSandilands/aboard) has an MCP
+server of its own; connect Claude to that for tasks on the board. After the update, run `kaylee restart mcp` and
+reconnect the connector in Claude.
+
+**Kaylee's settings and limits do not cover Aboard's connector.** Set its tools that create, change or start tasks to
+"Always ask" (as in step E2), and keep them out of scheduled mail triage (step E5), as they can set an agent to work too.
+
+Nothing else has to change here. In `kaylee.env`, `KAYLEE_ABOARD_URL` and `KAYLEE_NEW_TASKS_PER_HOUR` are no longer read, and in
+`/etc/kaylee/disabled-tools` the names of the old tools do no harm. You can delete them, and the rules for the old
+tools in Claude Code (step G2).

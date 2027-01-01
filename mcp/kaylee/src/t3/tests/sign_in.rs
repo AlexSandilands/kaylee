@@ -57,7 +57,7 @@ async fn without_a_good_sign_in_only_the_t3_tools_stop() {
             let said = kaylee.call(tool, arguments).await.unwrap_err();
             assert!(said.contains(why) && !said.contains(TOKEN), "{tool}: {said}");
         }
-        kaylee.call("kaylee_aboard_list_tasks", json!({ "project_name": "kaylee" })).await.unwrap();
+        kaylee.call("kaylee_projects_list", json!({})).await.unwrap();
         assert!(t3.calls().is_empty());
     };
 

@@ -43,7 +43,6 @@ Rust, and a short Python script that is all that runs as root.
 | `projects/` | The approved projects and machines, and requests; `git.rs` runs Git in an approved folder |
 | `switches.rs` | The tools that are switched off |
 | `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines, `cleanup.rs` finds the worktrees that `kaylee cleanup` removes; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
-| `aboard.rs` | Aboard |
 | `mail/` | `mod.rs` lists, searches and reads; `change.rs` marks, labels and moves; `imap.rs` talks to the app; `text.rs` and `html.rs` clean messages |
 | `finance.rs` | Asks Kaylee Finance's read service over its socket |
 | `tests/`, `t3/tests/`, `mail/tests.rs` | The server over HTTP, the T3 tools with a fake T3, and mail against a fake app |
@@ -53,7 +52,7 @@ Rust, and a short Python script that is all that runs as root.
 Each rule keeps a security property in one place, where a reviewer can see it.
 
 - **`tools/` is thin.** A tool checks its arguments, takes from the hourly limit if it starts, messages or changes something, and
-  calls the area modules: `t3`, `aboard`, `projects`, `mail` or `finance`. What it does lives there. A new tool goes in the file for its area, named
+  calls the area modules: `t3`, `projects`, `mail` or `finance`. What it does lives there. A new tool goes in the file for its area, named
   by the rule in [AGENTS.md](../AGENTS.md#conventions); a new area gets its own file here and its own module beside `t3/`.
 - **Only `t3/client.rs` calls T3's tools**, and only those in its `Tool` list; `t3/login.rs` only does the sign-in. The
   arguments are built in the other files of `t3/`, never from what a caller sent as is. Every call about a thread or a
@@ -81,7 +80,7 @@ Each rule keeps a security property in one place, where a reviewer can see it.
   `[dashboard]`. Every bit of bank text goes through `html::esc`; the snapshot tests in `finance/src/tests/dashboard.rs`
   keep a hostile description from ever coming out as markup (`UPDATE_SNAPSHOTS=1` rewrites them after a change).
 - **Refusals are sentences for the caller**: `crate::refuse` and `crate::Result` from `error.rs`. They say what happened
-  and who can change it. Do not pass on raw errors from T3, Aboard or IMAP without saying what they mean.
+  and who can change it. Do not pass on raw errors from T3 or IMAP without saying what they mean.
 - **Settings come from `config.rs`** only. A new one goes there, in `example.env`, and on the page that uses it.
 - **The shell scripts share `deploy/bin/common.sh`.** Anything that needs root goes through `as_root` there, which shows
   the command and runs it only after a yes in a terminal.
@@ -96,7 +95,7 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 
 ## Tests
 
-The tests run the real code against fakes of what is outside: a fake AuthKit, T3, Aboard and mail app in Rust, and
+The tests run the real code against fakes of what is outside: a fake AuthKit, T3 and mail app in Rust, and
 fake commands for the scripts. Put a test next to the fakes it needs: `tests/` for the server over HTTP, `t3/tests/`
 for T3, `mail/tests.rs` for mail, `projects/tests.rs` for approvals, `finance/src/tests/` for the syncs against a fake
 Redbark and a fake IBKR and for the read service, `tests/finance.rs` for the tools against a fake service, and a

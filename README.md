@@ -24,7 +24,7 @@ Control only.
 
 - **Remote Control as a service.** `claude remote-control` runs under systemd in tmux, comes back after a crash or a
   reboot, and backs off when something is wrong. [More](docs/remote-control.md)
-- **T3 threads and Aboard tasks from Claude.** An MCP server lets Claude start, message, stop and check agents in the
+- **T3 threads from Claude.** An MCP server lets Claude start, message, stop and check agents in the
   projects you approved, on this machine and on [other machines](docs/other-machines.md) that T3 is linked to and you
   approved. [The tools](docs/tools.md)
 - **Your mail.** Optionally, Claude can list, search and read your Proton mail, with the common kinds of hidden text
