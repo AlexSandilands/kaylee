@@ -211,6 +211,9 @@ Kaylee no longer has the four `kaylee_aboard_*` tools. [Aboard](https://github.c
 server of its own; connect Claude to that for tasks on the board. After the update, run `kaylee restart mcp` and
 reconnect the connector in Claude.
 
-Nothing else is needed. In `kaylee.env`, `KAYLEE_ABOARD_URL` and `KAYLEE_NEW_TASKS_PER_HOUR` are no longer read, and in
+**Kaylee's settings and limits do not cover Aboard's connector.** Set its tools that create, change or start tasks to
+"Always ask" (as in step E2), and keep them out of scheduled mail triage (step E5), as they can set an agent to work too.
+
+Nothing else has to change here. In `kaylee.env`, `KAYLEE_ABOARD_URL` and `KAYLEE_NEW_TASKS_PER_HOUR` are no longer read, and in
 `/etc/kaylee/disabled-tools` the names of the old tools do no harm. You can delete them, and the rules for the old
 tools in Claude Code (step G2).

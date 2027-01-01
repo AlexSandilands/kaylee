@@ -51,8 +51,8 @@ async fn a_caller_gets_every_area_and_no_aboard_tools() {
     }
     for gone in ["create_task", "get_task", "list_tasks", "run_task"].map(|name| format!("kaylee_aboard_{name}")) {
         assert!(!tools.contains(&gone), "{gone}");
-        let answer = kaylee.ask("tools/call", json!({ "name": gone, "arguments": {} })).await;
-        assert!(answer.is_null(), "{gone}: {answer}");
+        let (_, answer) = kaylee.ask_new("tools/call", json!({ "name": gone, "arguments": {} }), &[]).await;
+        assert_eq!(answer["error"]["message"], "tool not found", "{gone}: {answer}");
     }
 }
 
