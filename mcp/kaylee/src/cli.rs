@@ -8,7 +8,6 @@ use std::{
 
 use crate::{
     Refusal, Result,
-    aboard::Aboard,
     auth::Auth,
     config::{self, Config, MailConfig},
     finance::Finance,
@@ -107,7 +106,6 @@ pub fn sign_in_to_t3() -> Done {
 /// `kaylee check`. Read-only: lists threads, tool names and mailboxes, and prints only counts.
 pub async fn check(config: Config) -> Result<()> {
     let projects = Projects::system();
-    let aboard = Aboard::new(&config.aboard_url, projects.clone());
     let mut failed = false;
     let mut report = |what: &str, result: Result<String>| match result {
         Ok(text) => println!("ok      {what}: {text}"),
@@ -139,7 +137,6 @@ pub async fn check(config: Config) -> Result<()> {
             println!("{line}");
         }
     }
-    report("Aboard", aboard.check().await);
     match config.mail {
         Some(mail) => {
             let names = Mail::new(mail).list_mailboxes().await;

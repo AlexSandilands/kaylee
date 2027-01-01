@@ -2,7 +2,7 @@
 
 T3 on the host can be [linked](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md#link-another-environment) to
 T3 on another machine, and passes Kaylee's calls on to it. So one connector is enough, and the other machine needs no Kaylee, no
-public address and no monthly sign-in. Aboard, mail and requests for projects stay on the host.
+public address and no monthly sign-in. Mail and requests for projects stay on the host.
 
 **What you allow with this:** whoever can use the connector can then also start agents on that machine, in **every project that T3
 has there**, also in ones that are added later. An agent there runs as the user of T3 on that machine, and can reach all that this

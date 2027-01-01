@@ -28,7 +28,6 @@ pub struct Config {
     pub home: PathBuf,
     pub t3_url: String,
     pub model: String,
-    pub aboard_url: String,
     /// None until the owner has set mail up. The server runs without it.
     pub mail: Option<MailConfig>,
     /// Kaylee Finance's read service, once the owner has set it up: the socket it answers on.
@@ -38,11 +37,10 @@ pub struct Config {
 /// The most that callers can have done in any hour.
 #[derive(Debug, PartialEq)]
 pub struct Limits {
-    /// Agents started: new threads, and tasks run.
+    /// Agents started: new threads, scratch ones too.
     pub starts: usize,
     /// Messages to threads.
     pub messages: usize,
-    pub new_tasks: usize,
     /// Messages marked, starred, labelled or moved.
     pub mail_changes: usize,
 }
@@ -78,10 +76,6 @@ impl Config {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
             return refuse("set KAYLEE_OWNER_ID to your WorkOS user id, which starts with user_");
         }
-        let aboard_url = set("KAYLEE_ABOARD_URL").unwrap_or("http://127.0.0.1:4318/mcp".into());
-        if !aboard_url.starts_with("http://127.0.0.1:") {
-            return refuse("KAYLEE_ABOARD_URL must start with http://127.0.0.1:");
-        }
         let t3_url = t3_url(&get)?;
 
         let mail = match set("KAYLEE_MAIL_USERNAME") {
@@ -101,7 +95,6 @@ impl Config {
         let limits = Limits {
             starts: per_hour("KAYLEE_STARTS_PER_HOUR", 30)?,
             messages: per_hour("KAYLEE_MESSAGES_PER_HOUR", 60)?,
-            new_tasks: per_hour("KAYLEE_NEW_TASKS_PER_HOUR", 30)?,
             mail_changes: per_hour("KAYLEE_MAIL_CHANGES_PER_HOUR", 200)?,
         };
 
@@ -115,7 +108,6 @@ impl Config {
             t3_url,
             model: set("KAYLEE_T3_MODEL").unwrap_or("claude-opus-5-5".into()),
             home,
-            aboard_url,
             mail,
             finance,
         })

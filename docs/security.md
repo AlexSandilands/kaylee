@@ -101,10 +101,10 @@ Nothing in Kaylee can prevent that, so treat being able to start an agent as ful
 
 ### Who is asked before an agent starts
 
-- **The server does not decide this.** It does not mark the seven [acting tools](tools.md) with
+- **The server does not decide this.** It does not mark the five [acting tools](tools.md) with
   `anthropic/requiresUserInteraction`, and only labels them as possibly destructive, which is a hint. Approval is left to the settings for each tool in
   each client, so that it is easy to change later.
-- **In Claude Duet**, set the seven acting tools to "Always ask" in the connector's settings. A message counts as much as a
+- **In Claude Duet**, set the five acting tools to "Always ask" in the connector's settings. A message counts as much as a
   start: it can give a running agent a new job, or answer a question it should have asked you.
 - **Claude Code sessions** on your machines follow the permission mode that is set there.
 

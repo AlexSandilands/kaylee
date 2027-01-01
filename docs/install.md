@@ -43,7 +43,7 @@ goes on until you restart it or the machine reboots. `kaylee status` says when t
 
 ```sh
 kaylee restart       # all that is in use. Asks first: it ends the Remote Control sessions on this machine
-kaylee restart mcp   # only the MCP server; threads and tasks go on
+kaylee restart mcp   # only the MCP server; threads go on
 ```
 
 Kaylee Finance's read service is a system service, which `kaylee restart` leaves alone. An older one refuses a database

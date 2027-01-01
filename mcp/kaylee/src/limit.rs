@@ -34,10 +34,6 @@ impl Limit {
         self.take_many_at(count, Instant::now())
     }
 
-    pub(crate) fn check(&self) -> Result<()> {
-        self.check_at(Instant::now())
-    }
-
     /// Counts one more, if there is room for it.
     pub(crate) fn take_at(&self, now: Instant) -> Result<()> {
         self.take_many_at(1, now)
@@ -46,11 +42,6 @@ impl Limit {
     pub(crate) fn take_many_at(&self, count: usize, now: Instant) -> Result<()> {
         self.room_at(now, count)?.extend(std::iter::repeat_n(now, count));
         Ok(())
-    }
-
-    /// Whether there is room for one more, without counting it.
-    pub(crate) fn check_at(&self, now: Instant) -> Result<()> {
-        self.room_at(now, 1).map(drop)
     }
 
     /// What the last hour counted, still locked, if there is room for `count` more.
@@ -102,19 +93,16 @@ mod tests {
             )
         };
         let refused = |seconds| {
-            let Err(Refusal(why)) = limit.check_at(after(seconds)) else { panic!("room after {seconds}s") };
+            let Err(Refusal(why)) = limit.take_at(after(seconds)) else { panic!("room after {seconds}s") };
             why
         };
         limit.take_at(after(0)).ok().unwrap();
-        // Asking for room does not count.
-        limit.check_at(after(600)).ok().unwrap();
         limit.take_at(after(600)).ok().unwrap();
 
         // The oldest one counts for an hour. Part of a minute is a whole one.
         for (seconds, wait) in [(600, "50 minutes"), (601, "50 minutes"), (3540, "1 minute"), (3599, "1 minute")] {
             assert_eq!(refused(seconds), used_up(wait), "after {seconds}s");
         }
-        assert!(limit.take_at(after(3599)).is_err());
         // Now there is room for one, and then the second one is the oldest.
         limit.take_at(after(3600)).ok().unwrap();
         assert_eq!(refused(3600), used_up("10 minutes"));
@@ -141,9 +129,7 @@ mod tests {
         let limit = Limit::new(0, "agent starts", "KAYLEE_STARTS_PER_HOUR");
         let why = "Kaylee's limit of agent starts is 0 per hour (KAYLEE_STARTS_PER_HOUR), so none are allowed";
         let now = Instant::now();
-        for refused in [limit.check_at(now), limit.take_at(now)] {
-            let Err(Refusal(said)) = refused else { panic!("room for one") };
-            assert_eq!(said, why);
-        }
+        let Err(Refusal(said)) = limit.take_at(now) else { panic!("room for one") };
+        assert_eq!(said, why);
     }
 }

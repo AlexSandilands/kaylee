@@ -6,7 +6,7 @@
 pkgname=kaylee
 pkgver=0.0.0 # build-package.sh fills this in: the version lives in the release tag, not in a commit
 pkgrel=1
-pkgdesc="Always-on Claude Code for one Linux machine: Remote Control, an MCP server for T3, Aboard and mail, and read-only bank data"
+pkgdesc="Always-on Claude Code for one Linux machine: Remote Control, an MCP server for T3 and mail, and read-only bank data"
 arch=(x86_64)
 url="https://github.com/AlexSandilands/kaylee"
 license=(MIT)

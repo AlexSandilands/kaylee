@@ -55,7 +55,7 @@ trip in `finance/` needs `age`; without it, that one test says it skipped (CI ha
 
 ## What the tests do not cover
 
-The automated tests use fakes, so they do not cover the real services: Tailscale, AuthKit, Claude, T3, Aboard,
+The automated tests use fakes, so they do not cover the real services: Tailscale, AuthKit, Claude, T3,
 systemd, `sudo` and Proton's mail app. Check each in your own setup with the [setup steps](setup.md).
 
 - With T3 Code 0.1.16-nightly.20261211.6081, `kaylee t3-login` and `kaylee check` were tried by hand on a separate, empty

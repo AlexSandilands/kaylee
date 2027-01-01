@@ -14,14 +14,10 @@ use crate::{
 
 /// Old and new names of the tools that were renamed. A tool that was switched off by its old name stays
 /// off. The old names work nowhere else. The script has the same list.
-pub const RENAMED: [(&str, &str); 13] = [
+pub const RENAMED: [(&str, &str); 9] = [
     ("start_t3_thread", "kaylee_t3_start_thread"),
     ("list_t3_threads", "kaylee_t3_list_threads"),
     ("get_t3_thread", "kaylee_t3_get_thread"),
-    ("create_aboard_task", "kaylee_aboard_create_task"),
-    ("run_aboard_task", "kaylee_aboard_run_task"),
-    ("list_aboard_tasks", "kaylee_aboard_list_tasks"),
-    ("get_aboard_task", "kaylee_aboard_get_task"),
     ("list_projects", "kaylee_projects_list"),
     ("request_project", "kaylee_projects_request"),
     ("list_mailboxes", "kaylee_mail_list_mailboxes"),

@@ -2,7 +2,6 @@
 //! The package installs the script as /usr/bin/kaylee and this server as /usr/lib/kaylee/kaylee-server.
 //! `docs/mcp.md` in the repo explains the design and the setup, and `docs/architecture.md` the code.
 
-mod aboard;
 mod auth;
 mod cli;
 mod config;
