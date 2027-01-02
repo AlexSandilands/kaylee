@@ -229,19 +229,16 @@ offer_t3_service() {
     fi
 }
 
-# Whether there is a sign-in that has not ended. The server reads the same file, and checks more.
-t3_signed_in() {
-    /usr/bin/python3 -Ic 'import json, sys, time; sys.exit(json.load(open(sys.argv[1]))["expires_at"] <= time.time())' \
-        "$CONFIG/t3-token" 2>/dev/null
-}
-
 offer_t3_sign_in() {
-    if t3_signed_in; then
+    local ends
+    ends="$(t3_sign_in_ends)"
+    if [[ -n "$ends" ]] && ((ends > $(date +%s))); then
         echo "ok     Kaylee is signed in to T3"
         return
     fi
     echo
-    echo "Kaylee needs a sign-in to T3, which lasts 30 days. T3 has to be running, and you need a browser."
+    echo "Kaylee needs a sign-in to T3, which lasts 30 days. T3 has to be running. You need a browser only if"
+    echo "the t3 command cannot do it."
     if confirm "Sign in now?"; then
         mcp_server t3-login || fail "Kaylee is not signed in to T3. Run this again to go on from here."
     else

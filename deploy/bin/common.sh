@@ -9,6 +9,7 @@ VERSION="$(cat "$LIB/version" 2>/dev/null || echo dev)"
 # The services look in exactly these places, so XDG_CONFIG_HOME and the like do not move them.
 CONFIG="$HOME/.config/kaylee"
 MCP_ENV="$CONFIG/kaylee.env"
+T3_SIGN_IN="$CONFIG/t3-token"
 LOGS="$HOME/.local/state/kaylee"
 USER_UNITS="$HOME/.config/systemd/user"
 RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -79,6 +80,13 @@ older_units() {
 
 # Whether the MCP server's settings have mail in them.
 mail_is_set_up() { grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV" 2>/dev/null; }
+
+# t3_sign_in_ends: the unix time at which Kaylee's sign-in to T3 ends, or nothing if the file is missing or damaged.
+# Reads only that from the file, never the token. The server reads the same file, and checks more.
+t3_sign_in_ends() {
+    /usr/bin/python3 -Ic 'import json, sys; print("%d" % json.load(open(sys.argv[1]))["expires_at"])' \
+        "$T3_SIGN_IN" 2>/dev/null || true
+}
 
 # linger_state: yes if the user's services run while they are logged out and start at boot; otherwise no, or unknown.
 linger_state() { loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo unknown; }

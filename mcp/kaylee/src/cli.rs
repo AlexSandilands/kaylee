@@ -15,7 +15,7 @@ use crate::{
     projects::Projects,
     refuse,
     switches::Switches,
-    t3::{Login, T3, show_links, show_machine, shown, sign_in_file},
+    t3::{PATIENCE, T3, find_command, show_links, show_machine, shown, sign_in, sign_in_file},
 };
 
 /// systemd does not restart the server after this one: see `kaylee-mcp.service`.
@@ -73,34 +73,51 @@ fn show_machines(projects: &Projects) -> Result<()> {
 }
 
 /// `kaylee t3-login`. Needs none of the other settings, so it also works before they are all there.
+/// It asks for no yes: whoever can run it can also run the `t3` command that it uses.
 pub fn sign_in_to_t3() -> Done {
     let url = config::t3_url(setting).map_err(|why| (BAD_SETTINGS, why))?;
     let Some(home) = setting("HOME").filter(|home| !home.is_empty()) else {
         return Err((BAD_SETTINGS, Refusal("HOME is not set".into())));
     };
+    let home = Path::new(&home);
+    let file = sign_in_file(home);
+    let t3 = find_command(home, &setting("PATH").unwrap_or_default());
     run(async {
-        let login = Login::begin(&url).await?;
-        println!(
-            "Open this address in a browser on this machine. From another one, first run there:\n\
-             ssh -L {port}:127.0.0.1:{port} <this machine>\n\n{link}\n\n\
-             1. If T3 asks for a code, `t3 auth pairing create` on this machine gives one.\n\
-             2. Choose Full access, and approve.\n\
-             3. The browser then shows a page that cannot be reached. Copy its whole address, paste it here and \
-             press Enter. It is good for one minute.",
-            port = url.trim_start_matches("http://127.0.0.1:").trim_end_matches("/mcp"),
-            link = login.link,
-        );
-        let mut address = String::new();
-        if std::io::stdin().read_line(&mut address).is_err() {
-            return refuse("nothing could be read");
-        }
-        let sign_in = login.finish(&address, &sign_in_file(Path::new(&home))).await?;
+        let signed_in = sign_in(&url, &file, t3.as_deref(), PATIENCE, |why, link| {
+            println!("Signing in without a browser did not work: {why}.\n\n{}", in_a_browser(&url, link));
+            let mut address = String::new();
+            match std::io::stdin().read_line(&mut address) {
+                Ok(_) => Ok(address),
+                Err(_) => refuse("nothing could be read"),
+            }
+        })
+        .await?;
         println!(
             "Signed in to T3 for {} days. The server uses it from now on, without a restart.",
-            sign_in.days_left()
+            signed_in.days_left()
         );
         Ok(())
     })
+}
+
+/// What to do with the link. The port has to stay the same in the address, as T3 refuses a sign-in for another one.
+fn in_a_browser(url: &str, link: &str) -> String {
+    let port = url.trim_start_matches("http://127.0.0.1:").trim_end_matches("/mcp");
+    let other = port.parse::<u16>().ok().and_then(|port| port.checked_add(1)).unwrap_or(3774);
+    format!(
+        "Open this address in a browser on this machine:\n\n{link}\n\n\
+         From another machine, first run there:\n\
+         ssh -L {port}:127.0.0.1:{port} <this machine>\n\
+         If port {port} is taken there, as by a T3 of its own, run these instead, and open the address in the \
+         Chromium that the second one starts:\n\
+         ssh -L {other}:127.0.0.1:{port} <this machine>\n\
+         chromium --user-data-dir=\"$(mktemp -d)\" \
+         --host-resolver-rules='MAP 127.0.0.1:{port} 127.0.0.1:{other}'\n\n\
+         1. If T3 asks for a code, `t3 auth pairing create` on this machine gives one.\n\
+         2. Choose Full access, and approve.\n\
+         3. The browser then shows a page that cannot be reached. Copy its whole address, paste it here and \
+         press Enter. It is good for one minute."
+    )
 }
 
 /// `kaylee check`. Read-only: lists threads, tool names and mailboxes, and prints only counts.

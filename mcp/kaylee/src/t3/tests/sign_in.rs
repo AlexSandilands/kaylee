@@ -1,7 +1,26 @@
 //! Kaylee's sign-in to T3: how the owner gives it, what happens without it, and that its token goes nowhere
 //! else.
 
+use std::time::{Duration, Instant};
+
 use super::*;
+
+/// A `t3` command that does this, in a folder of its own.
+fn command(script: &str) -> (tempfile::TempDir, PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("t3");
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    (folder, path)
+}
+
+/// One that gives this pairing code, if it is asked as the real one has to be.
+fn gives(code: &str) -> (tempfile::TempDir, PathBuf) {
+    command(&format!(
+        r#"[ "$*" = "auth pairing create --ttl 1m --label Kaylee --json" ] || exit 1
+echo '{{"id":"1","credential":"{code}","label":"Kaylee","scopes":[],"expiresAt":"2027-01-02T00:00:00.000Z"}}'"#
+    ))
+}
 
 #[tokio::test]
 async fn the_owner_signs_kaylee_in_to_t3() {
@@ -163,4 +182,97 @@ fn a_damaged_sign_in_does_not_show_its_token() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let Err(Refusal(why)) = SignIn::read(&path) else { panic!("it was read") };
     assert!(!why.contains(TOKEN), "{why}");
+}
+
+#[tokio::test]
+async fn the_t3_command_signs_kaylee_in_without_a_browser() {
+    let kaylee = Kaylee::start(&[]).await;
+    let (t3, file) = (&kaylee.t3, file(&kaylee.t3.home));
+    let (_folder, t3_command) = gives(PAIRING);
+    let sign_in = async |file: &Path| {
+        pairing::sign_in(&t3.url, file, Some(&t3_command), pairing::PATIENCE, |why, _| panic!("a browser: {why}")).await
+    };
+    for _ in 0..2 {
+        let new = sign_in(&file).await.unwrap_or_else(|why| panic!("{why}"));
+        assert!([29, 30].contains(&new.days_left()));
+        kaylee.call("kaylee_t3_list_threads", json!({ "project_name": "kaylee" })).await.unwrap();
+    }
+    // Each ended the one before: the one that was there, and the first of these two.
+    assert_eq!(t3.lock().tokens.len(), 1);
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+
+    // Exactly what T3's own page sends.
+    let sent = t3.lock().decisions[0].clone();
+    let asked = &sent["authorization"];
+    let expected = json!({
+        "authorization": {
+            "response_type": "code", "client_id": "client-1", "redirect_uri": "http://127.0.0.1:38765/callback",
+            "code_challenge": asked["code_challenge"], "code_challenge_method": "S256", "state": asked["state"],
+            "resource": t3.url,
+        },
+        "decision": { "_tag": "pairing-code", "code": PAIRING, "access": "full-access" },
+    });
+    assert_eq!(sent, expected);
+    assert!(asked["code_challenge"].as_str().unwrap().len() == 43 && asked["state"].as_str().unwrap().len() == 43);
+
+    // A browser would not help here. The new sign-in does not stay behind in T3.
+    let in_the_way = file.parent().unwrap().join("t3-token/file");
+    let why = sign_in(&in_the_way).await.err().unwrap().0;
+    assert!(why.contains("could not be saved"), "{why}");
+    assert_eq!(t3.lock().tokens.len(), 1);
+}
+
+#[tokio::test]
+async fn the_browser_is_there_when_the_t3_command_cannot_do_it() {
+    let kaylee = Kaylee::start(&[]).await;
+    let (t3, file) = (&kaylee.t3, file(&kaylee.t3.home));
+    let (_works, works) = gives(PAIRING);
+    // Its reason, with the scope that T3 gives when the pairing code is used.
+    for ((_folder, path), reason, scope) in [
+        (gives("SECRETOTHER"), "refused the pairing code, with status 400", FULL),
+        (gives(""), "no pairing code", FULL),
+        (command(&format!("echo {PAIRING}; echo {PAIRING} >&2; exit 1")), "could not make a pairing code", FULL),
+        (command(&format!("echo {PAIRING}")), "no pairing code", FULL),
+        (command(&format!("echo {PAIRING}; exec sleep 60")), "did not finish in time", FULL),
+        ((tempfile::tempdir().unwrap(), "/nowhere/t3".into()), "did not start", FULL),
+        ((tempfile::tempdir().unwrap(), works), "no sign-in with Full access", "orchestration:read"),
+    ] {
+        t3.lock().scope = scope.into();
+        let begun = Instant::now();
+        let patience = if reason.contains("in time") { Duration::from_millis(300) } else { pairing::PATIENCE };
+        let signed_in = pairing::sign_in(&t3.url, &file, Some(&path), patience, |why, link| {
+            assert!(why.0.contains(reason), "{reason}: {why}");
+            assert!(!why.0.contains("SECRET") && !why.0.contains("secret"), "{why}");
+            t3.lock().scope = FULL.into();
+            Ok(t3.approve(link))
+        });
+        signed_in.await.unwrap_or_else(|why| panic!("{reason}: {why}"));
+        assert!(begun.elapsed() < Duration::from_secs(10), "{reason}");
+        assert_eq!(t3.lock().tokens.len(), 1, "{reason}");
+    }
+    let none = pairing::sign_in(&t3.url, &file, None, pairing::PATIENCE, |why, _| {
+        assert!(why.0.contains("not found"), "{why}");
+        crate::refuse("the owner gave up")
+    });
+    assert_eq!(none.await.err().unwrap().0, "the owner gave up");
+
+    // Without T3 there is no link to open either.
+    let nowhere = "http://127.0.0.1:1/mcp";
+    let gone = pairing::sign_in(nowhere, &file, None, pairing::PATIENCE, |_, _| panic!("there is no T3"));
+    assert!(gone.await.err().unwrap().0.contains("cannot reach T3"));
+}
+
+#[test]
+fn the_t3_command_is_found_as_setup_finds_it() {
+    let home = tempfile::tempdir().unwrap();
+    let (folder, on_path) = command("");
+    let path = format!("/nowhere:{}", folder.path().display());
+    assert_eq!(pairing::find(home.path(), "/nowhere"), None);
+    assert_eq!(pairing::find(home.path(), &path), Some(on_path));
+    let own = home.path().join(".local/bin/t3");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, "").unwrap();
+    assert_ne!(pairing::find(home.path(), &path), Some(own.clone()), "it cannot be run");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(pairing::find(home.path(), &path), Some(own));
 }

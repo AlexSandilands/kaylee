@@ -139,8 +139,33 @@ mcp_status() {
     unit_status kaylee-mcp.service
     [[ -r "$MCP_ENV" ]] || problems+=("there are no settings: $MCP_ENV")
     echo "   log:      journalctl --user -u kaylee-mcp"
+    t3_sign_in_status
     mail_status
     echo
+}
+
+# The sign-in to T3 lasts 30 days. The server needs no restart after a new one.
+t3_sign_in_status() {
+    local ends left again="To sign in again: kaylee t3-login"
+    ends="$(t3_sign_in_ends)"
+    if [[ ! -e "$T3_SIGN_IN" ]]; then
+        echo "   T3:       not signed in"
+        problems+=("Kaylee is not signed in to T3, so the T3 tools do nothing. To sign in: kaylee t3-login")
+        return
+    elif [[ -z "$ends" ]]; then
+        echo "   T3:       unknown"
+        problems+=("the file with Kaylee's T3 sign-in cannot be read: $T3_SIGN_IN. $again")
+        return
+    fi
+    left=$((ends - $(date +%s)))
+    if ((left <= 0)); then
+        echo "   T3:       the sign-in has ended"
+        problems+=("Kaylee's T3 sign-in has ended, so the T3 tools do nothing. $again")
+    else
+        echo "   T3:       signed in, $((left / 86400)) days left"
+        # As the T3 tools do, which warn in the last week.
+        if ((left <= 7 * 86400)); then notes+=("Kaylee's T3 sign-in ends soon. $again"); fi
+    fi
 }
 
 mail_status() {

@@ -1,7 +1,9 @@
 //! Kaylee's sign-in to T3 Code: OAuth with PKCE, as any MCP client does it. T3 gives a token for 30 days
-//! that cannot be renewed, so the owner runs `kaylee t3-login` about once a month.
+//! that cannot be renewed, so the owner runs `kaylee t3-login` about once a month. The approval comes from the owner's
+//! browser, or from `pairing`, which gives T3 a code instead.
 
 use std::{
+    collections::HashMap,
     fs::{self, DirBuilder, OpenOptions},
     io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -10,7 +12,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
-use reqwest::Url;
+use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -100,10 +102,12 @@ impl SignIn {
     }
 }
 
-/// A sign-in that waits for the owner.
+/// A sign-in that waits for the approval.
 pub struct Login {
     /// For the owner's browser.
     pub link: String,
+    /// What the link asks for, by name. `approve` sends the same.
+    asked: Vec<(&'static str, String)>,
     http: reqwest::Client,
     server: String,
     resource: String,
@@ -133,24 +137,46 @@ impl Login {
         };
         let (state, verifier) = (secret(), secret());
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
-        let link = Url::parse_with_params(
-            &format!("{server}/authorize"),
-            [
-                ("response_type", "code"),
-                ("client_id", &client),
-                ("redirect_uri", REDIRECT),
-                ("code_challenge", &challenge),
-                ("code_challenge_method", "S256"),
-                ("state", &state),
-                ("resource", url),
-            ],
-        );
+        let asked = vec![
+            ("response_type", "code".into()),
+            ("client_id", client.clone()),
+            ("redirect_uri", REDIRECT.into()),
+            ("code_challenge", challenge),
+            ("code_challenge_method", "S256".into()),
+            ("state", state.clone()),
+            ("resource", url.into()),
+        ];
+        let link = Url::parse_with_params(&format!("{server}/authorize"), &asked);
         let link = link.or_else(|_| refuse("KAYLEE_T3_URL is not an address"))?.into();
-        Ok(Login { link, http, server, resource: url.into(), client, state, verifier })
+        Ok(Login { link, asked, http, server, resource: url.into(), client, state, verifier })
+    }
+
+    /// Approves the sign-in with a pairing code of T3's, as T3's own page does. The answer is the address that page
+    /// would go to. It has a code in it, so it is as secret as the pairing code, and neither is in a refusal.
+    pub async fn approve(&self, code: &str) -> Result<String> {
+        let authorization: HashMap<_, _> = self.asked.iter().map(|(name, value)| (*name, value)).collect();
+        let decision = json!({ "_tag": "pairing-code", "code": code, "access": "full-access" });
+        let body = json!({ "authorization": authorization, "decision": decision });
+        let answer = match self.http.post(format!("{}/decision", self.server)).json(&body).send().await {
+            Ok(answer) if answer.status() == StatusCode::OK => answer.json::<Value>().await.unwrap_or_default(),
+            Ok(answer) => return refuse(format!("T3 refused the pairing code, with status {}", answer.status())),
+            Err(_) => return refuse("T3 did not answer"),
+        };
+        match answer["redirectTo"].as_str() {
+            Some(address) => Ok(address.into()),
+            None => refuse("T3 did not say whether it took the pairing code"),
+        }
     }
 
     /// `address` is what the browser showed after the approval. Saves the sign-in, and ends the one before.
-    pub async fn finish(self, address: &str, file: &Path) -> Result<SignIn> {
+    pub async fn finish(&self, address: &str, file: &Path) -> Result<SignIn> {
+        let new = self.redeem(address).await?;
+        self.keep(&new, file).await?;
+        Ok(new)
+    }
+
+    /// The sign-in that the approval is good for. It is not saved yet.
+    pub async fn redeem(&self, address: &str) -> Result<SignIn> {
         let code = self.code(address)?;
         let form = [
             ("grant_type", "authorization_code"),
@@ -177,15 +203,20 @@ impl Login {
             self.end(&new).await;
             return refuse("Kaylee needs Full access; run `kaylee t3-login` again and choose that on T3's page");
         }
+        Ok(new)
+    }
+
+    /// Saves the sign-in, and ends the one before.
+    pub async fn keep(&self, new: &SignIn, file: &Path) -> Result<()> {
         let before = SignIn::read(file).ok();
         if let Err(why) = new.save(file) {
-            self.end(&new).await;
+            self.end(new).await;
             return Err(why);
         }
         if let Some(before) = before {
             self.end(&before).await;
         }
-        Ok(new)
+        Ok(())
     }
 
     /// The code in the address, if that belongs to this sign-in.
