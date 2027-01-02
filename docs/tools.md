@@ -62,9 +62,9 @@ repository ([step H](setup.md#h-backups)). It only reads, takes no parameters, a
 ```
 
 - **`late`** is true if the newest backup is more than 36 hours old, if there is none, if the folder cannot be read, or if the
-  time is in the future. `problems` says which, in words to pass on. These are answers, not errors. The limit is
+  time is more than 5 minutes in the future. Up to 5 minutes ahead counts as now, as clocks differ a little. `problems` says which, in words to pass on. These are answers, not errors. The limit is
   for a nightly backup, and is not a setting.
-- **`newest_backup_at`** is null if no backup was found, and **`hours_ago`** also if the time is in the future.
+- **`newest_backup_at`** is null if no backup was found, and **`hours_ago`** also if the time is more than 5 minutes in the future.
 - **How it knows.** Each backup adds one file to `snapshots` in the repository, and the time of the newest is the answer.
   Removing old backups (`restic forget --prune`) leaves the times of the others alone, so it cannot make an old one look new.
 - **What it cannot tell.** The time shows that a backup arrived, not that it can be restored. What the other machine does
