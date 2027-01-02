@@ -12,7 +12,9 @@ By hand:
 
 1. Check that CI passed on the newest commit of `main`. The release builds whatever `main` is at when you publish.
 2. **Releases > Draft a new release**. Type a new tag, `vMAJOR.MINOR.PATCH`, with target `main`: patch for fixes, minor for
-   something new, major when something has to be redone by hand on each machine.
+   something new. A change is breaking when something has to be redone by hand on each machine, or a tool or command is
+   gone. While the last release is 0.x, a breaking change gets a minor version, and the notes say what breaks. Go to 1.0
+   only when the owner asks. From 1.0 on, a breaking change gets a major version.
 3. Write the notes, and **Publish release**.
 
 That starts `.github/workflows/release.yml`:

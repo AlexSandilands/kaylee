@@ -56,8 +56,10 @@ The body has two parts:
    The second command shows changes to the script that runs as root, and to the units. Tell the owner about each, with the diff
    of `mcp/kaylee/kaylee` in full.
 
-4. **Suggest the version**, and say which changes decided it: patch for fixes only, minor when something was added, major when
-   something has to be redone by hand on each machine, or a tool or command is gone.
+4. **Suggest the version**, and say which changes decided it: patch for fixes only, minor when something was added. A
+   change is breaking when something has to be redone by hand on each machine, or a tool or command is gone. While the
+   last release is 0.x, a breaking change gets a minor version, and the notes say what breaks; go to 1.0 only when the
+   owner asks. From 1.0 on, a breaking change gets a major version.
 
 5. **Get the Details.** Always pass the last release, or GitHub may pick `pacman`. Leave out its `## What's Changed` heading.
 
@@ -68,9 +70,10 @@ The body has two parts:
 
    For the very first release, leave out `previous_tag_name`.
 
-6. **Write the Highlights and After updating**, in plain words, one bullet per change that the owner would notice. Leave out
-   "After updating" when a `kaylee restart` is all there is to do. Show the whole body with the version and where CI
-   stands, and wait for a yes.
+6. **Write the Highlights and After updating**, in plain words, one bullet per change that the owner would notice. For a
+   breaking change, Highlights names what breaks and After updating says what to do about it. Leave out "After updating"
+   when a `kaylee restart` is all there is to do. Show the whole body with the version and where CI stands, and wait for
+   a yes.
 
 7. **Create the draft.** Check CI again if it had not passed, or if `origin/main` has moved.
 
