@@ -81,11 +81,15 @@ older_units() {
 # Whether the MCP server's settings have mail in them.
 mail_is_set_up() { grep -Eq '^[[:space:]]*KAYLEE_MAIL_' "$MCP_ENV" 2>/dev/null; }
 
-# t3_sign_in_ends: the unix time at which Kaylee's sign-in to T3 ends, or nothing if the file is missing or damaged.
-# Reads only that from the file, never the token. The server reads the same file, and checks more.
+# t3_sign_in_ends: the unix time at which Kaylee's sign-in to T3 ends, or nothing if the file is missing, damaged
+# or open to others: the server refuses those too. Never prints the token.
 t3_sign_in_ends() {
-    /usr/bin/python3 -Ic 'import json, sys; print("%d" % json.load(open(sys.argv[1]))["expires_at"])' \
-        "$T3_SIGN_IN" 2>/dev/null || true
+    /usr/bin/python3 -Ic '
+import json, os, sys
+file = open(sys.argv[1])
+sign_in = json.load(file)
+if os.fstat(file.fileno()).st_mode & 0o077 == 0 and isinstance(sign_in["token"], str):
+    print("%d" % sign_in["expires_at"])' "$T3_SIGN_IN" 2>/dev/null || true
 }
 
 # linger_state: yes if the user's services run while they are logged out and start at boot; otherwise no, or unknown.

@@ -154,7 +154,7 @@ t3_sign_in_status() {
         return
     elif [[ -z "$ends" ]]; then
         echo "   T3:       unknown"
-        problems+=("the file with Kaylee's T3 sign-in cannot be read: $T3_SIGN_IN. $again")
+        problems+=("the file with Kaylee's T3 sign-in is damaged, or others can read it: $T3_SIGN_IN. $again")
         return
     fi
     left=$((ends - $(date +%s)))

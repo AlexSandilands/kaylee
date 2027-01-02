@@ -77,6 +77,6 @@ async fn code(t3: &Path, patience: Duration) -> Result<String> {
     let answer = serde_json::from_slice::<Value>(&output.stdout).unwrap_or_default();
     match answer["credential"].as_str() {
         Some(code) if !code.is_empty() => Ok(code.into()),
-        _ => refuse("the t3 command gave no pairing code that Kaylee can read; is it another version?"),
+        _ => refuse("the t3 command gave no pairing code that Kaylee can read; it may be another version"),
     }
 }

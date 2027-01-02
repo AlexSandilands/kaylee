@@ -57,7 +57,7 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 - **Only `t3/client.rs` calls T3's tools**, and only those in its `Tool` list; `t3/login.rs` only does the sign-in. The
   arguments are built in the other files of `t3/`, never from what a caller sent as is. Every call about a thread or a
   project goes through a `Site`, so it reaches the machine meant.
-- **Only `t3/pairing.rs` starts the `t3` command**, to make a pairing code, and only `kaylee t3-login` in `cli.rs` calls it. It gives
+- **In the server, only `t3/pairing.rs` starts the `t3` command**, to make a pairing code, and only `kaylee t3-login` in `cli.rs` calls it. It gives
   full access to T3, so no tool may reach it. The code, and what the command prints, never leave it, except for the code to T3.
 - **Only `t3/open.rs` finds a single thread**, and only one that `t3/areas.rs` lets Kaylee see.
 - **Only `projects/` reads the approved lists**, and `switches.rs` the switched-off tools beside them, at fixed paths.

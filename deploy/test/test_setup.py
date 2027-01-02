@@ -51,7 +51,8 @@ case "$name $*" in
     "kaylee-server t3-login")
         [[ ! -e $FAKE/t3-refuses ]] || exit 1
         touch "$FAKE/t3-login"
-        echo '{"token": "x", "expires_at": 99999999999}' >"$HOME/.config/kaylee/t3-token" ;;
+        echo '{"token": "x", "expires_at": 99999999999}' >"$HOME/.config/kaylee/t3-token"
+        chmod 600 "$HOME/.config/kaylee/t3-token" ;;
     "kaylee-server projects")
         [[ -e $FAKE/no-projects ]] || echo "approved   garden  /home/me/garden"
         echo "machine    box  id-1, all projects  (sudo /usr/bin/kaylee approve-machine box id-1 scratch)" ;;
@@ -583,8 +584,11 @@ class Services(ScriptTest):
         self.assertIn("signed in, 3 days left", output)
         self.assertIn("note: Kaylee's T3 sign-in ends soon. To sign in again: kaylee t3-login", output)
         self.assertIn("PROBLEM: Kaylee's T3 sign-in has ended", status(ends_in(-1), works=False))
-        for damaged in ("secret", '{"token": "secret"}', '{"token": "secret", "expires_at": "secret"}', '["secret"]', ""):
-            self.assertIn("sign-in cannot be read", status(damaged, works=False))
+        for damaged in ("secret", '{"token": "secret"}', '{"token": "secret", "expires_at": "secret"}', '["secret"]', "",
+                        ends_in(11).replace('"secret"', "1")):
+            self.assertIn("sign-in is damaged, or others can read it", status(damaged, works=False))
+        file.chmod(0o644)
+        self.assertIn("sign-in is damaged, or others can read it", status(ends_in(11), works=False))
         file.unlink()
         self.assertIn("PROBLEM: Kaylee is not signed in to T3", self.run_script("status mcp", works=False))
 
