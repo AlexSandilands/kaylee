@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn every_tool_is_named_by_the_rule() {
     // The rule is in AGENTS.md. A new area is added here and there.
-    let rule = regex::Regex::new("^kaylee_(t3|projects|mail|finance)_[a-z0-9]+(_[a-z0-9]+)*$").unwrap();
+    let rule = regex::Regex::new("^kaylee_(t3|projects|mail|finance|backup)_[a-z0-9]+(_[a-z0-9]+)*$").unwrap();
     for tool in tools::all_tools() {
         assert!(rule.is_match(&tool), "{tool} is not named kaylee_<area>_<action>");
     }
@@ -41,12 +41,13 @@ async fn a_caller_gets_every_area_and_no_aboard_tools() {
     let temp = tempfile::tempdir().unwrap();
     let mut settings = mail_settings(temp.path());
     settings.push(("KAYLEE_FINANCE_SOCKET", "/nowhere/query.sock".into()));
+    settings.push(("KAYLEE_BACKUP_FOLDER", "/nowhere/backups".into()));
     let settings: Vec<_> = settings.iter().map(|(name, value)| (*name, value.as_str())).collect();
     let kaylee = Kaylee::start(&settings).await;
 
     let tools = kaylee.tools().await;
     assert_eq!(tools, tools::all_tools());
-    for area in ["t3", "projects", "mail", "finance"] {
+    for area in ["t3", "projects", "mail", "finance", "backup"] {
         assert!(tools.iter().any(|tool| tool.starts_with(&format!("kaylee_{area}_"))), "{area}");
     }
     for gone in ["create_task", "get_task", "list_tasks", "run_task"].map(|name| format!("kaylee_aboard_{name}")) {

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Always-on Claude Code ("Kaylee") for the owner's Linux machines: Remote Control as a systemd service, and an MCP server
-in Rust that starts T3 threads, reads and files mail, and reads bank data. Docs for users and for changing the code are in
+in Rust that starts T3 threads, reads and files mail, reads bank data, and says when a backup last arrived. Docs for users and for changing the code are in
 [docs/](docs/README.md); start with [docs/architecture.md](docs/architecture.md).
 
 ## Must
@@ -64,7 +64,7 @@ Run what CI runs for what you changed before a commit; the package tests in Dock
 ## Conventions
 
 - **Tools are named `kaylee_<area>_<action>`**, lowercase with underscores. The areas are `t3`, `projects`,
-  `mail` and `finance`; a new one goes here, in [docs/tools.md](docs/tools.md) and in `src/tests/tool_names.rs`. A renamed tool also
+  `mail`, `finance` and `backup`; a new one goes here, in [docs/tools.md](docs/tools.md) and in `src/tests/tool_names.rs`. A renamed tool also
   goes into `RENAMED` in `src/switches.rs` and `OLD_NAMES` in the root script, so a tool switched off stays off.
 - Comments say why, in short plain sentences. Every file opens with what it is for ([architecture](docs/architecture.md#comments)).
 - `main` takes only pull requests, merged by squash or rebase once CI's `check` job passes. A new CI job goes in the

@@ -3,6 +3,7 @@
 //! `docs/mcp.md` in the repo explains the design and the setup, and `docs/architecture.md` the code.
 
 mod auth;
+mod backup;
 mod cli;
 mod config;
 mod error;

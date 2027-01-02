@@ -13,11 +13,12 @@
 | `kaylee_projects_list`, `kaylee_projects_request` | Approved and requested projects, and the other machines with theirs; leaves a request for the owner |
 | `kaylee_mail_list_mailboxes`, `kaylee_mail_list`, `kaylee_mail_search`, `kaylee_mail_read` | Reads mail, once it is set up |
 | `kaylee_finance_accounts`, `kaylee_finance_balances`, `kaylee_finance_transactions`, `kaylee_finance_summary`, `kaylee_finance_subscriptions`, `kaylee_finance_cards`, `kaylee_finance_holdings`, `kaylee_finance_health` | [Read bank data and brokerage holdings](finance.md#kaylees-finance-tools) from Kaylee Finance, once it is set up. Never move money or change anything at a bank |
+| `kaylee_backup_status` | Says [when the newest backup of another machine arrived](#backups), and whether it is late, once its folder is set |
 | `kaylee_mail_mark_read`, `kaylee_mail_mark_unread`, `kaylee_mail_star`, `kaylee_mail_unstar`, `kaylee_mail_add_label`, `kaylee_mail_remove_label`, `kaylee_mail_move`, `kaylee_mail_archive` | [Change mail](mail.md#changing-mail): flags, labels, and moves between INBOX, Archive and your folders. Never send, delete, trash or mark as spam |
 
 - **Names.** Every tool is called `kaylee_<area>_<action>`, in lowercase with underscores, so that it is clear whose it
-  is next to the tools of other connectors. The areas are `t3`, `projects`, `mail` and `finance`. New tools follow
-  this too, and a test checks it.
+  is next to the tools of other connectors. The areas are `t3`, `projects`, `mail`, `finance` and
+  `backup`. New tools follow this too, and a test checks it.
 - **Which threads.** All those of approved projects, and those outside any project that were started through MCP or the
   `t3` command, as Kaylee's are. Of the threads without a project, she never shows or touches the ones that you opened in
   the app, their forks and subagents, or those that came from another machine. A separate thread that an agent in one of
@@ -49,6 +50,28 @@
   of the server clears it.
 - **Log.** Tool names, outcomes and times, and for the mail change tools how many messages changed. Never prompts,
   replies, mail, message ids, addresses or tokens.
+
+## Backups
+
+If another machine backs up to the host with [restic](https://restic.net), `kaylee_backup_status` says when the newest
+backup arrived, so that a scheduled task can tell you when they stop. It is there once `KAYLEE_BACKUP_FOLDER` names the
+repository ([step H](setup.md#h-backups)). It only reads, takes no parameters, and needs no password.
+
+```json
+{"ok": true, "problems": [], "late": false, "newest_backup_at": "2027-01-02T03:08:54+13:00", "hours_ago": 12}
+```
+
+- **`late`** is true if the newest backup is more than 36 hours old, if there is none, if the folder cannot be read, or if the
+  time is in the future. `problems` says which, in words to pass on. These are answers, not errors. The limit is
+  for a nightly backup, and is not a setting.
+- **`newest_backup_at`** is null if no backup was found, and **`hours_ago`** also if the time is in the future.
+- **How it knows.** Each backup adds one file to `snapshots` in the repository, and the time of the newest is the answer.
+  Removing old backups (`restic forget --prune`) leaves the times of the others alone, so it cannot make an old one look new.
+- **What it cannot tell.** The time shows that a backup arrived, not that it can be restored. What the other machine does
+  after that, such as removing old backups or `restic check`, can fail without any sign here. If it then tries again with a new
+  backup each time, the newest one even looks fresh.
+
+`kaylee check` shows the same in one line. A late backup does not make the check fail.
 
 ## Switching a tool off
 

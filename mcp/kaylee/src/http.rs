@@ -28,6 +28,7 @@ use tokio::{net::TcpListener, sync::Semaphore};
 use crate::{
     Refusal, Result, VERSION,
     auth::{Auth, Denied},
+    backup::Backup,
     config::{Config, MCP_PATH},
     finance::Finance,
     mail::Mail,
@@ -90,7 +91,8 @@ pub fn kaylee(config: &Config, projects: Projects) -> Kaylee {
     let t3 = T3::new(config, projects.clone());
     let mail = config.mail.clone().map(Mail::new);
     let finance = config.finance.clone().map(Finance::new);
-    Kaylee::with_work(projects, t3, &config.limits, config.home.join("Projects"), mail, finance)
+    let backup = config.backup.as_deref().map(Backup::new);
+    Kaylee::with_work(projects, t3, &config.limits, config.home.join("Projects"), mail, finance, backup)
 }
 
 pub fn app(config: &Config, auth: Auth, kaylee: Kaylee) -> Router {

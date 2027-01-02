@@ -4,11 +4,13 @@
 use std::{
     io::{IsTerminal, Write},
     path::Path,
+    time::SystemTime,
 };
 
 use crate::{
     Refusal, Result,
     auth::Auth,
+    backup::Backup,
     config::{self, Config, MailConfig},
     finance::Finance,
     mail::Mail,
@@ -157,6 +159,9 @@ pub async fn check(config: Config) -> Result<()> {
         }
         None => report("Kaylee Finance", Ok("not set up".into())),
     }
+    // A late backup is the other machine's trouble, not the server's, so it does not fail the check.
+    let backup = config.backup.as_deref().map(|folder| Backup::new(folder).status(SystemTime::now()));
+    report("backup", Ok(backup.map_or("not set up".into(), |status| status.summary())));
     if failed { refuse("some checks failed") } else { Ok(()) }
 }
 

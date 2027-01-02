@@ -33,6 +33,7 @@ USAGE = """usage: sudo /usr/bin/kaylee approve NAME [FOLDER]
        sudo /usr/bin/kaylee tool off|on TOOL"""
 # All tools of the server. A test there fails if this differs.
 TOOLS = """
+    kaylee_backup_status
     kaylee_finance_accounts kaylee_finance_balances kaylee_finance_cards kaylee_finance_health
     kaylee_finance_holdings kaylee_finance_subscriptions kaylee_finance_summary kaylee_finance_transactions
     kaylee_mail_add_label kaylee_mail_archive kaylee_mail_list kaylee_mail_list_mailboxes kaylee_mail_mark_read
