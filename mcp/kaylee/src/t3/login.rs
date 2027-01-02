@@ -60,6 +60,13 @@ impl SignIn {
         Ok(sign_in)
     }
 
+    /// The token in the file, only to end it. It is there too when `read` refuses the file: others may have copied a
+    /// token that they could read, so that one above all has to end.
+    fn token_to_end(file: &Path) -> Option<String> {
+        let held: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+        held["token"].as_str().map(str::to_owned)
+    }
+
     pub fn token(&self) -> &str {
         &self.token
     }
@@ -200,17 +207,17 @@ impl Login {
         };
         let new = SignIn { token: token.into(), expires_at: now().saturating_add(seconds) };
         if !answer["scope"].as_str().unwrap_or_default().split(' ').any(|scope| scope == FULL_ACCESS) {
-            self.end(&new).await;
+            self.end(&new.token).await;
             return refuse("Kaylee needs Full access; run `kaylee t3-login` again and choose that on T3's page");
         }
         Ok(new)
     }
 
-    /// Saves the sign-in, and ends the one before.
+    /// Saves the sign-in, and ends the one before, also when that one could no longer be used.
     pub async fn keep(&self, new: &SignIn, file: &Path) -> Result<()> {
-        let before = SignIn::read(file).ok();
+        let before = SignIn::token_to_end(file);
         if let Err(why) = new.save(file) {
-            self.end(new).await;
+            self.end(&new.token).await;
             return Err(why);
         }
         if let Some(before) = before {
@@ -237,8 +244,8 @@ impl Login {
     }
 
     /// Best effort: a token that stays behind ends by itself within a month.
-    async fn end(&self, sign_in: &SignIn) {
-        self.post("revoke", &[("token", &sign_in.token)]).await;
+    async fn end(&self, token: &str) {
+        self.post("revoke", &[("token", token)]).await;
     }
 
     async fn post(&self, path: &str, form: &[(&str, &str)]) -> Option<reqwest::Response> {

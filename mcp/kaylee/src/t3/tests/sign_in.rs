@@ -223,6 +223,26 @@ async fn the_t3_command_signs_kaylee_in_without_a_browser() {
 }
 
 #[tokio::test]
+async fn a_new_sign_in_ends_one_that_others_could_read() {
+    let kaylee = Kaylee::start(&[]).await;
+    let (t3, file) = (&kaylee.t3, file(&kaylee.t3.home));
+    let (_folder, t3_command) = gives(PAIRING);
+    let list = async || kaylee.call("kaylee_t3_list_threads", json!({ "project_name": "kaylee" })).await;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(list().await.unwrap_err().contains("can be read by others"));
+
+    let new = pairing::sign_in(&t3.url, &file, Some(&t3_command), pairing::PATIENCE, |why, _| panic!("{why}")).await;
+    let new = new.unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(t3.lock().tokens, [new.token()]);
+    list().await.unwrap();
+
+    // Whoever copied the old one cannot use it.
+    t3.sign_in(TOKEN, DAY);
+    assert!(list().await.unwrap_err().contains("no longer accepts"));
+}
+
+#[tokio::test]
 async fn the_browser_is_there_when_the_t3_command_cannot_do_it() {
     let kaylee = Kaylee::start(&[]).await;
     let (t3, file) = (&kaylee.t3, file(&kaylee.t3.home));
