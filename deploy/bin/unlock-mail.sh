@@ -9,4 +9,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 unlock_mail_keyring
 systemctl --user start protonmail-bridge
-echo "Proton's mail app: $(systemctl --user is-active protonmail-bridge)"
+echo "Waiting for Proton's mail app to answer..."
+mail_comes_up || fail \
+    "Proton's mail app does not answer on port $MAIL_PORT; its unit is $(systemctl --user is-active protonmail-bridge || true)." \
+    "To see why: journalctl --user -u protonmail-bridge"
+echo "Proton's mail app is running and answering."

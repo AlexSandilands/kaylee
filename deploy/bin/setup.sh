@@ -400,7 +400,8 @@ setup_mail() {
     add_mail_settings
 
     step "Unlocking the keyring, and starting Proton's mail app"
-    "$LIB/unlock-mail.sh"
+    "$LIB/unlock-mail.sh" ||
+        fail "mail was not checked, as Proton's mail app is not ready. Correct that, then run this again: kaylee setup mail"
     echo
     mcp_server check || fail "some checks failed. Correct that, then run this again."
     echo
