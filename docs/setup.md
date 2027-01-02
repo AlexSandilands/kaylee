@@ -132,11 +132,12 @@ the app shows, and saves it.
 5. Keeps the certificate as `~/.config/kaylee/mail-cert.pem`, deletes the key next to it, and asks for the password from
    `info`, for `~/.config/kaylee/mail-password`.
 6. Shows the three mail settings, and after a yes adds them at the end of `kaylee.env`.
-7. Unlocks the keyring, starts the app, and runs `kaylee check`.
+7. Unlocks the keyring, starts the app, waits up to 30 seconds for it to answer, and runs `kaylee check`.
 
 Then check step E2 once more, run `kaylee restart mcp`, and reconnect the connector. From here on, Claude can read mail, and change it [within limits](mail.md#changing-mail).
 
-**After each reboot**, over SSH: `kaylee unlock-mail`. It asks for the passphrase and then starts the app.
+**After each reboot**, over SSH: `kaylee unlock-mail`. It asks for the passphrase, starts the app and waits up to
+30 seconds for it to answer. If it does not, `journalctl --user -u protonmail-bridge` says why.
 
 For mail in Claude Code on the host, run `kaylee claude-mail`. That session has the four mail
 tools that read and nothing else: it starts in an empty folder of its own, `~/.local/share/kaylee-claude`, and loads no settings, so

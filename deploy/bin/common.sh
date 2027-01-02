@@ -34,6 +34,10 @@ ME="$(id -un)"
 MAIL="$HOME/.local/share/kaylee-mail"
 # Keeps Proton's mail app from starting with a locked keyring, which would make it throw away its accounts.
 MAIL_GUARD="$USER_UNITS/protonmail-bridge.service.d/10-only-when-unlocked.conf"
+# The IMAP port of Proton's mail app, as in mcp/kaylee/src/config.rs. Only the tests change it here.
+MAIL_PORT="${KAYLEE_TEST_MAIL_PORT:-1143}"
+# How many seconds to give it to listen there. Only the tests change it here.
+MAIL_WAIT="${KAYLEE_TEST_MAIL_WAIT:-30}"
 
 # fail <what went wrong> [more lines...]
 fail() { printf 'kaylee: '; printf '%s\n' "$@"; exit 1; } >&2
@@ -141,6 +145,20 @@ running_version() {
 comes_up() {
     for _ in {1..20}; do
         if is_active "$1" && [[ "$1" != kaylee-mcp.service || -n "$(running_version "$1")" ]]; then return 0; fi
+        sleep 0.25
+    done
+    return 1
+}
+
+# Whether Proton's mail app accepts connections. Its unit is active as soon as the process exists, a few seconds
+# before it listens. One that is not going to start, as when the guard skipped it, is not waited for.
+mail_comes_up() {
+    local tries
+    for ((tries = MAIL_WAIT * 4; tries > 0; tries--)); do
+        case "$(systemctl --user is-active protonmail-bridge.service 2>/dev/null || true)" in
+            inactive | failed) return 1 ;;
+        esac
+        if (exec 3<>"/dev/tcp/127.0.0.1/$MAIL_PORT") 2>/dev/null; then return 0; fi
         sleep 0.25
     done
     return 1

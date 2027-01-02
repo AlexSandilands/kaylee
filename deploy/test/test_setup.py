@@ -13,6 +13,7 @@ import os
 import pathlib
 import pty
 import re
+import socket
 import subprocess
 import tempfile
 import threading
@@ -47,7 +48,14 @@ case "$name $*" in
     "pass init "*) echo kaylee-mail >"$PASSWORD_STORE_DIR/.gpg-id" ;;
     "protonmail-bridge-core --cli") touch "$HOME/.config/kaylee/cert.pem" "$HOME/.config/kaylee/key.pem" ;;
     "tmux "*) exit 1 ;;
-    "kaylee-server check") echo "ok      KAYLEE_PUBLIC_URL=$KAYLEE_PUBLIC_URL"; [[ ! -e $FAKE/check-fails ]] ;;
+    "kaylee-server check")
+        echo "ok      KAYLEE_PUBLIC_URL=$KAYLEE_PUBLIC_URL"
+        # As the server does, it says that mail is locked while Proton's app does not answer.
+        if [[ -n $KAYLEE_MAIL_USERNAME ]] && ! (exec 3<>"/dev/tcp/127.0.0.1/$KAYLEE_TEST_MAIL_PORT") 2>/dev/null; then
+            echo "FAILED  mail: Mail is locked"
+            exit 1
+        fi
+        [[ ! -e $FAKE/check-fails ]] ;;
     "kaylee-server t3-login")
         [[ ! -e $FAKE/t3-refuses ]] || exit 1
         touch "$FAKE/t3-login"
@@ -93,7 +101,10 @@ case "$name $*" in
         case "$verb" in
             enable) mkdir -p "$HOME/.config/systemd/user/default.target.wants"
                 ln -sf "/usr/lib/systemd/user/$unit" "$HOME/.config/systemd/user/default.target.wants/$unit" ;;
-            start | restart) touch "$FAKE/active-$unit"
+            start | restart)
+                # As when the guard's condition fails: systemd skips the start, and calls that a success.
+                [[ $unit == protonmail-bridge.service && -e $FAKE/guard-skips ]] && exit 0
+                touch "$FAKE/active-$unit"
                 mkdir -p "$XDG_RUNTIME_DIR/kaylee-mcp"
                 version=$(cat "$FAKE/version")
                 [[ $unit == kaylee-mcp* && ! -e $FAKE/never-listens ]] && echo "$version" >"$XDG_RUNTIME_DIR/kaylee-mcp/version"
@@ -176,6 +187,18 @@ class ScriptTest(unittest.TestCase):
             "KAYLEE_TEST_AGE": str(self.bin / "age"),
             "TERM": "dumb",
         }
+        self.mail_app()
+
+    def mail_app(self, *, listens=True):
+        """A port of this test's own in place of the one of Proton's mail app, which may run on this machine. Without
+        `listens`, connections are refused there until the socket that is returned listens."""
+        app = socket.socket()
+        self.addCleanup(app.close)
+        app.bind(("127.0.0.1", 0))
+        if listens:
+            app.listen(128)
+        self.environment["KAYLEE_TEST_MAIL_PORT"] = str(app.getsockname()[1])
+        return app
 
     def set(self, name, text):
         (self.fake / name).write_text(text + "\n")
@@ -204,6 +227,8 @@ class ScriptTest(unittest.TestCase):
         if words[0] == "finance":
             # The kaylee command passes on only what follows the command's name.
             arguments = [self.lib / "finance.sh", *words[1:]]
+        elif words[0] == "unlock-mail":
+            arguments = [self.lib / "unlock-mail.sh", *words[1:]]
         else:
             arguments = [self.lib / ("setup.sh" if words[0] == "setup" else "service.sh"), *words]
         if terminal:
@@ -541,6 +566,50 @@ class MailSetup(ScriptTest):
         output = self.run_script("setup mail", MAIL_ALL)
         self.assertIn("kept   the keyring", output)
         self.assertTrue(self.unlocked_before_the_app(self.calls()))
+
+    def test_mail_waits_for_protons_app(self):
+        self.run_script("setup mcp", MCP_NO_FUNNEL)
+        app = self.mail_app(listens=False)
+        over = threading.Event()
+
+        def listen_a_second_after_the_start():
+            while not (self.fake / "active-protonmail-bridge.service").exists():
+                if over.wait(0.05):
+                    return
+            if not over.wait(1):
+                app.listen(128)
+
+        later = threading.Thread(target=listen_a_second_after_the_start)
+        later.start()
+        self.addCleanup(later.join)
+        self.addCleanup(over.set)
+
+        output = self.run_script("setup mail", MAIL_ALL)
+        self.assertIn("Proton's mail app is running and answering.", output)
+        self.assertIn("kaylee restart mcp", output)
+        self.assertIn("After each reboot: kaylee unlock-mail", output)
+
+    def test_mail_is_not_checked_when_protons_app_never_answers(self):
+        self.run_script("setup mcp", MCP_NO_FUNNEL)
+        self.mail_app(listens=False)
+        self.environment["KAYLEE_TEST_MAIL_WAIT"] = "1"
+        for command, answers in (("setup mail", MAIL_ALL), ("unlock-mail", [])):
+            output = self.run_script(command, answers, works=False)
+            self.assertIn("does not answer on port", output)
+            self.assertIn("its unit is active.", output)
+            self.assertIn("journalctl --user -u protonmail-bridge", output)
+            self.assertNotIn("running and answering", output)
+            # What the check would have printed.
+            self.assertNotIn("KAYLEE_PUBLIC_URL=", output)
+            self.assertEqual("run this again: kaylee setup mail" in output, command == "setup mail")
+
+    def test_a_skipped_start_is_not_waited_for(self):
+        self.mail_app(listens=False)
+        self.set("guard-skips", "")
+        started = time.monotonic()
+        output = self.run_script("unlock-mail", works=False)
+        self.assertLess(time.monotonic() - started, 10)  # not the 30 seconds that a slow start gets
+        self.assertIn("its unit is inactive.", output)
 
 
 class Services(ScriptTest):
