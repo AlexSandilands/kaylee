@@ -22,7 +22,7 @@ package installs all of these in `/usr/share/doc/kaylee/docs/`.
 - [Mail](mail.md): reading Proton mail, and marking, labelling and moving it
 - [Finance](finance.md): reading bank accounts from Redbark, and a brokerage account from Interactive Brokers, into a
   database on the host, read only
-- [Setup](setup.md): steps A to G, and what to do after an update
+- [Setup](setup.md): steps A to H, and what to do after an update
 
 ### Changing Kaylee
 
@@ -35,7 +35,7 @@ package installs all of these in `/usr/share/doc/kaylee/docs/`.
 - **Docs describe the code as it is now.** Planned work belongs on the board, not here.
 - **Docs change in the same pull request as what they describe.** A new tool, setting, step or file updates its page.
 - **Say each thing once**, on the page it belongs to, and link to it from elsewhere. The setup steps keep their letters
-  (A to G), as `deploy/bin/setup.sh` and other pages refer to them.
+  (A to H), as `deploy/bin/setup.sh` and other pages refer to them.
 - **Link with relative paths**, and name code by its path (`mcp/kaylee/src/t3/client.rs`).
 - **A new page** goes in this index, in the table in [AGENTS.md](../AGENTS.md#docs), and in the list in
   `packaging/test-package.sh`; `packaging/install-files.sh` installs every page in `docs/`.

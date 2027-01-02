@@ -2,6 +2,7 @@
 //! test file below uses. `fixtures` runs the root script on folders of the test's own.
 
 mod access;
+mod backup;
 mod finance;
 pub mod fixtures;
 mod root_script;

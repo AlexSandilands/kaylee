@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 publish = false
-description = "Kaylee's MCP server: T3 threads, mail and read-only bank data"
+description = "Kaylee's MCP server: T3 threads, mail, read-only bank data and backup times"
 
 [dependencies]
 # Web server, MCP and sign-in

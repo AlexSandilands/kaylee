@@ -169,6 +169,23 @@ own entry in WorkOS.
 If Claude Code is signed in to the same Claude account, it [also offers the connector](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claude-ai)
 from step E, through Anthropic. A server added as above takes its place.
 
+## H. Backups
+
+Optional: for when another machine backs up to this one with restic every night, and you want to hear when that stops.
+
+1. Pause the scheduled tasks in Claude that use the connector, as they may get the new tool, `kaylee_backup_status`, too.
+2. Add a line to `~/.config/kaylee/kaylee.env`, with the full path of the repository, the folder that has `snapshots` in
+   it: `KAYLEE_BACKUP_FOLDER=/home/<you>/backups/<name>`. Your user must be able to read that folder.
+3. `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`. The `backup` line should say when the newest backup arrived.
+4. `kaylee restart mcp`, and reconnect the connector in Claude.
+5. Check which tools the scheduled tasks have (step E5), and only then let them run.
+6. Have Claude create a scheduled task that calls the tool once a day, after the backup should have arrived, and that
+   writes to you only if `late` is true or the backup could not be checked. Create it from a chat where every other tool of
+   the connector is turned off, as in step E5.
+
+The newest backup counts as late [after 36 hours](tools.md#backups). So if one night is missed, a check early the next
+morning does not notice yet, and one in the evening does.
+
 ## Updating
 
 [Installing](install.md#update-go-back-remove) covers updating, going back a version and removing. An update from one of
@@ -218,3 +235,8 @@ reconnect the connector in Claude.
 Nothing else has to change here. In `kaylee.env`, `KAYLEE_ABOARD_URL` and `KAYLEE_NEW_TASKS_PER_HOUR` are no longer read, and in
 `/etc/kaylee/disabled-tools` the names of the old tools do no harm. You can delete them, and the rules for the old
 tools in Claude Code (step G2).
+
+### After the backup tool was added
+
+Nothing changes until you set `KAYLEE_BACKUP_FOLDER`. To use the tool, update the package and then do [step H](#h-backups),
+which pauses the scheduled tasks first.

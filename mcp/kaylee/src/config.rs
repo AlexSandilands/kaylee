@@ -32,6 +32,8 @@ pub struct Config {
     pub mail: Option<MailConfig>,
     /// Kaylee Finance's read service, once the owner has set it up: the socket it answers on.
     pub finance: Option<PathBuf>,
+    /// The folder of a restic repository that backups arrive in, if the owner wants to hear when they stop.
+    pub backup: Option<PathBuf>,
 }
 
 /// The most that callers can have done in any hour.
@@ -90,6 +92,11 @@ impl Config {
             Some(path) if !path.is_absolute() => return refuse("KAYLEE_FINANCE_SOCKET must be a full path"),
             socket => socket,
         };
+        // Whether the folder is there is not checked here: the tool reports that, and the rest still works.
+        let backup = match set("KAYLEE_BACKUP_FOLDER").map(PathBuf::from) {
+            Some(path) if !path.is_absolute() => return refuse("KAYLEE_BACKUP_FOLDER must be a full path"),
+            folder => folder,
+        };
 
         let per_hour = |name: &str, default| number(set(name), default, name);
         let limits = Limits {
@@ -110,6 +117,7 @@ impl Config {
             home,
             mail,
             finance,
+            backup,
         })
     }
 }
