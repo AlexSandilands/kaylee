@@ -74,5 +74,8 @@ systemd, `sudo` and Proton's mail app. Check each in your own setup with the [se
 - Kaylee Finance was built and tested against a fake Redbark and a fake IBKR, and has read one real IBKR account. What
   that leaves open is in finance.md, for [Redbark](finance.md#not-checked-against-the-real-redbark) and for
   [IBKR](finance.md#not-checked-against-the-real-ibkr).
+- That removing old backups leaves the times of the others alone, which [the backup tool](tools.md#backups) relies on, was
+  tried by hand with restic 0.20.0 on a throwaway repository, in January 2027: `forget --keep-daily 3 --prune` removed
+  three of six snapshots, and the files of the other three kept their times. No pack had to be rewritten in that run.
 - `kaylee setup` was checked with fakes for what it calls, and Remote Control's part also with real systemd in a
   container. `kaylee setup mail` has not run against the real Proton app yet.

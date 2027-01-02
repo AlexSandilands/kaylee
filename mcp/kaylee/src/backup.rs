@@ -57,8 +57,10 @@ impl Backup {
         }
         let hours = age.num_hours().max(0);
         let late = age > LATE_AFTER;
-        let why =
-            format!("the newest backup arrived {hours} hours ago, more than the {} allowed", LATE_AFTER.num_hours());
+        let why = format!(
+            "the newest backup is more than {} hours old: it arrived {hours} hours ago",
+            LATE_AFTER.num_hours()
+        );
         Status::new(late.then_some(why), at, Some(hours))
     }
 }
