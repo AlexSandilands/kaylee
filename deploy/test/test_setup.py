@@ -59,7 +59,8 @@ case "$name $*" in
     "kaylee-server t3-login")
         [[ ! -e $FAKE/t3-refuses ]] || exit 1
         touch "$FAKE/t3-login"
-        echo '{"token": "x", "expires_at": 99999999999}' >"$HOME/.config/kaylee/t3-token" ;;
+        echo '{"token": "x", "expires_at": 99999999999}' >"$HOME/.config/kaylee/t3-token"
+        chmod 600 "$HOME/.config/kaylee/t3-token" ;;
     "kaylee-server projects")
         [[ -e $FAKE/no-projects ]] || echo "approved   garden  /home/me/garden"
         echo "machine    box  id-1, all projects  (sudo /usr/bin/kaylee approve-machine box id-1 scratch)" ;;
@@ -469,6 +470,7 @@ class McpSetup(ScriptTest):
         self.set("t3-refuses", "")
         output = self.run_script("setup mcp", MCP_ALL, works=False)
         self.assertIn("not signed in to T3", output)
+        self.assertIn("a browser only if", output)
         self.assertEqual(self.calls("systemctl --user start"), [])
         (self.fake / "t3-refuses").unlink()
         self.run_script("setup mcp", ["y"] * 7)
@@ -630,6 +632,34 @@ class Services(ScriptTest):
         self.assertIn("kaylee-mcp.service is inactive", self.run_script("status mcp", works=False))
         # The fake tmux has no sessions.
         self.assertIn("session claude-rc-kaylee is missing", self.run_script("status", works=False))
+
+    def test_status_shows_the_t3_sign_in(self):
+        self.set_up()
+        file = self.config / "t3-token"
+
+        def status(text, works=True):
+            file.write_text(text)
+            output = self.run_script("status mcp", works=works)
+            self.assertNotIn("secret", output)
+            return output
+
+        def ends_in(days):
+            return '{"token": "secret", "expires_at": %d}' % (time.time() + days * 86400 + 60)
+
+        output = status(ends_in(11))
+        self.assertIn("T3:       signed in, 11 days left", output)
+        self.assertNotIn("kaylee t3-login", output)
+        output = status(ends_in(3))
+        self.assertIn("signed in, 3 days left", output)
+        self.assertIn("note: Kaylee's T3 sign-in ends soon. To sign in again: kaylee t3-login", output)
+        self.assertIn("PROBLEM: Kaylee's T3 sign-in has ended", status(ends_in(-1), works=False))
+        for damaged in ("secret", '{"token": "secret"}', '{"token": "secret", "expires_at": "secret"}', '["secret"]', "",
+                        ends_in(11).replace('"secret"', "1")):
+            self.assertIn("sign-in is damaged, or others can read it", status(damaged, works=False))
+        file.chmod(0o644)
+        self.assertIn("sign-in is damaged, or others can read it", status(ends_in(11), works=False))
+        file.unlink()
+        self.assertIn("PROBLEM: Kaylee is not signed in to T3", self.run_script("status mcp", works=False))
 
     def test_status_sees_the_trust_prompt(self):
         self.set_up()

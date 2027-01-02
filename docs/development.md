@@ -58,8 +58,9 @@ trip in `finance/` needs `age`; without it, that one test says it skipped (CI ha
 The automated tests use fakes, so they do not cover the real services: Tailscale, AuthKit, Claude, T3,
 systemd, `sudo` and Proton's mail app. Check each in your own setup with the [setup steps](setup.md).
 
-- With T3 Code 0.1.16-nightly.20261211.6081, `kaylee t3-login` and `kaylee check` were tried by hand on a separate, empty
-  T3 server. Starting, messaging and stopping a real thread through Kaylee was not.
+- With T3 Code 0.1.19-nightly.20270101.7146, `kaylee t3-login` and the T3 lines of `kaylee check` were tried by hand on a separate,
+  empty T3 server: without a browser, and in headless Chrome through another local port, with a small forwarder in place of
+  `ssh -L`. With 0.1.16-nightly.20261211.6081, only in a browser. Starting, messaging and stopping a real thread through Kaylee was not.
 - Of [other machines](other-machines.md), only `kaylee projects` was tried with a real link, and it listed the machine.
   Everything else about them comes from T3's source and from tests with a fake T3: no thread was started on one yet.
 - WorkOS does not document whether it accepts the changing port that Claude Code signs in on. If it refuses,

@@ -42,7 +42,7 @@ Rust, and a short Python script that is all that runs as root.
 | `tools/`, `limit.rs` | Every tool Claude can see, one file per area, and the log; the hourly limits |
 | `projects/` | The approved projects and machines, and requests; `git.rs` runs Git in an approved folder |
 | `switches.rs` | The tools that are switched off |
-| `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines, `cleanup.rs` finds the worktrees that `kaylee cleanup` removes; `client.rs` calls T3, only the tools it names; `login.rs` signs in; `models.rs` and `questions.rs` check what a caller chooses and answers |
+| `t3/` | `start.rs`, `threads.rs` and `open.rs` have the thread tools, `areas.rs` decides which threads Kaylee may see, `machines.rs` lists the other machines, `cleanup.rs` finds the worktrees that `kaylee cleanup` removes; `client.rs` calls T3, only the tools it names; `login.rs` signs in, and `pairing.rs` does that without a browser for `kaylee t3-login`; `models.rs` and `questions.rs` check what a caller chooses and answers |
 | `mail/` | `mod.rs` lists, searches and reads; `change.rs` marks, labels and moves; `imap.rs` talks to the app; `text.rs` and `html.rs` clean messages |
 | `finance.rs` | Asks Kaylee Finance's read service over its socket |
 | `backup.rs` | Finds when the newest backup arrived, from the times of the files in the backup folder |
@@ -58,6 +58,8 @@ Each rule keeps a security property in one place, where a reviewer can see it.
 - **Only `t3/client.rs` calls T3's tools**, and only those in its `Tool` list; `t3/login.rs` only does the sign-in. The
   arguments are built in the other files of `t3/`, never from what a caller sent as is. Every call about a thread or a
   project goes through a `Site`, so it reaches the machine meant.
+- **In the server, only `t3/pairing.rs` starts the `t3` command**, to make a pairing code, and only `kaylee t3-login` in `cli.rs` calls it. It gives
+  full access to T3, so no tool may reach it. The code, and what the command prints, never leave it, except for the code to T3.
 - **Only `t3/open.rs` finds a single thread**, and only one that `t3/areas.rs` lets Kaylee see.
 - **Only `projects/` reads the approved lists**, and `switches.rs` the switched-off tools beside them, at fixed paths.
   No setting or environment variable moves them.

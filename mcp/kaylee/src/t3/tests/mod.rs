@@ -43,7 +43,7 @@ use super::{
     T3,
     client::Client,
     login::{Login, SignIn, file},
-    show_links, show_machine,
+    pairing, show_links, show_machine,
 };
 use crate::{
     Refusal, config,
@@ -52,6 +52,8 @@ use crate::{
 };
 
 const TOKEN: &str = "t3-secret-token";
+/// The pairing code that the fake T3 takes, once.
+const PAIRING: &str = "SECRETPAIRING";
 /// T3's id for the other machine.
 const BRIDGE: &str = "291830e0-c85c-4b9b-be22-95f586487e55";
 const DAY: u64 = 24 * 60 * 60;
@@ -107,6 +109,8 @@ struct State {
     /// The launches and messages that were done, by request id.
     done: HashMap<String, Value>,
     tokens: Vec<String>,
+    /// How many tokens it has given, so that no two are the same.
+    given: usize,
     /// So many times this tool does its work and then says that it failed.
     fail: (String, usize),
     /// So many answers to this tool get lost on the way, after it has done its work.
@@ -121,6 +125,8 @@ struct State {
     projects: Vec<(&'static str, &'static str)>,
     /// What the owner chooses on the approval page.
     scope: String,
+    /// What was sent to approve a sign-in with a pairing code.
+    decisions: Vec<Value>,
     /// What the owner approved, by the names that the token request uses, with the challenge for its verifier.
     approved: Option<HashMap<&'static str, String>>,
 }
@@ -150,7 +156,7 @@ impl FakeT3 {
             Arc::new(LocalSessionManager::default()),
             StreamableHttpServerConfig::default(),
         );
-        let (gate, token, revoke) = (t3.clone(), t3.clone(), t3.clone());
+        let (gate, token, revoke, decide) = (t3.clone(), t3.clone(), t3.clone(), t3.clone());
         let app = Router::new()
             .route_service("/mcp", service)
             .route_layer(middleware::from_fn(move |request, next| gate.clone().gate(request, next)))
@@ -161,6 +167,7 @@ impl FakeT3 {
                     (StatusCode::CREATED, Json(json!({ "client_id": "client-1" })))
                 }),
             )
+            .route("/oauth/mcp/decision", post(async move |Json(asked): Json<Value>| decide.decide(asked)))
             .route("/oauth/mcp/token", post(async move |Form(form)| token.token(&form)))
             .route(
                 "/oauth/mcp/revoke",
@@ -307,6 +314,21 @@ impl FakeT3 {
         format!("{back}?code=code-1&state={}&iss=x", get["state"])
     }
 
+    /// T3's answer to an approval with a pairing code. It repeats the code in a refusal, which Kaylee must not.
+    fn decide(&self, asked: Value) -> Response {
+        self.lock().decisions.push(asked.clone());
+        let decision = json!({ "_tag": "pairing-code", "code": PAIRING, "access": "full-access" });
+        if asked["decision"] != decision {
+            return (StatusCode::BAD_REQUEST, format!("no such code: {}", asked["decision"])).into_response();
+        }
+        // The address was not known yet when the routes were made.
+        let here = FakeT3 { url: asked["authorization"]["resource"].as_str().unwrap().into(), ..self.clone() };
+        let asked = asked["authorization"].as_object().unwrap();
+        let asked = asked.iter().map(|(name, value)| (name, value.as_str().unwrap()));
+        let link = Url::parse_with_params(&here.url.replace("/mcp", "/oauth/mcp/authorize"), asked).unwrap();
+        Json(json!({ "redirectTo": here.approve(link.as_str()) })).into_response()
+    }
+
     fn token(&self, form: &HashMap<String, String>) -> Response {
         let mut state = self.lock();
         let Some(approved) = state.approved.take() else {
@@ -318,7 +340,8 @@ impl FakeT3 {
         if form != approved {
             return StatusCode::BAD_REQUEST.into_response();
         }
-        let token = format!("t3-secret-token-{}", state.tokens.len() + 1);
+        state.given += 1;
+        let token = format!("t3-secret-token-{}", state.given);
         state.tokens.push(token.clone());
         let scope = state.scope.clone();
         Json(json!({ "access_token": token, "token_type": "Bearer", "expires_in": 30 * DAY, "scope": scope }))

@@ -49,11 +49,10 @@ first, and runs only after a yes. You can also do them by hand.
    service waits, and takes over once that server stops.
 5. **[sudo]** `sudo /usr/bin/loginctl enable-linger "$USER"`, unless it is on already. Without it, your services, and the mail
    keyring of step F, stop when you log out, and nothing starts at boot.
-6. `kaylee t3-login`, unless Kaylee is signed in to T3 already. T3 has to be running. It prints a link. Open it in a browser
-   on the host, or on another machine after the `ssh -L` command that it prints. If T3 asks for a code,
-   `t3 auth pairing create` on the host makes one. Choose **Full access** and approve. The browser then shows a page that cannot
-   be reached: paste its whole address into the terminal within a minute. By hand, also every month: `kaylee t3-login`, or, if
-   you changed `KAYLEE_T3_URL`, `(set -a; . ~/.config/kaylee/kaylee.env; kaylee t3-login)`.
+6. `kaylee t3-login`, unless Kaylee is signed in to T3 already. T3 has to be running. It signs in by itself, with a code
+   from the host's `t3` command. If that cannot do it, it says why and prints a link, and what to do
+   [in a browser](t3.md#in-a-browser). By hand, also every month: `kaylee t3-login`, or, if you changed `KAYLEE_T3_URL`,
+   `(set -a; . ~/.config/kaylee/kaylee.env; kaylee t3-login)`.
 7. `kaylee check`, with the settings from the file. No line should say `FAILED`. If one does, it stops here. By hand:
    `(set -a; . ~/.config/kaylee/kaylee.env; kaylee check)`
 8. `systemctl --user enable --now kaylee-mcp`

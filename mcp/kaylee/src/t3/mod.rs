@@ -8,7 +8,7 @@
 //! `client` is the only way to T3, and names the only T3 tools Kaylee calls. `areas` decides which of T3's projects
 //! Kaylee may look into, and `open` which single threads. `start` and `threads` are what the tools do, `machines`
 //! is about the other machines, and `login`, `models` and `questions` handle the sign-in and what callers choose.
-//! `cleanup` is for `kaylee cleanup` on the host only, and no tool reaches it.
+//! `cleanup` is for `kaylee cleanup` and `pairing` for `kaylee t3-login`, on the host only, and no tool reaches them.
 
 mod areas;
 mod cleanup;
@@ -17,6 +17,7 @@ mod login;
 mod machines;
 mod models;
 mod open;
+mod pairing;
 mod questions;
 mod start;
 #[cfg(test)]
@@ -34,9 +35,10 @@ use serde_json::Value;
 use self::client::{CHANGED, Client, Site};
 pub use self::{
     cleanup::shown,
-    login::{Login, file as sign_in_file},
+    login::file as sign_in_file,
     machines::{show_links, show_machine},
     models::{Models, Wanted},
+    pairing::{PATIENCE, find as find_command, sign_in},
     questions::Answer,
     start::Place,
 };
